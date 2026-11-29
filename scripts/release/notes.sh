@@ -8,7 +8,7 @@ VERSION="${1:?usage: $0 X.Y.Z DMG_NAME [DMG_SHA256]}"
 DMG="${2:?usage: $0 X.Y.Z DMG_NAME [DMG_SHA256]}"
 SHA256="${3:-}"
 RELEASE_REPO=${RELEASE_REPO:-gregorymfoster/argus-releases}
-cd "$(git rev-parse --show-toplevel)"
+cd "$(dirname "$0")/../.."  # Argus root inside Hydra
 highlights="docs/release-notes/$VERSION.md"
 # Screenshots of the app on public-domain photos live in the public repo, so the page shows them
 # for every version; refresh them with prototype/scripts/release-shots.mjs (docs/release.md).

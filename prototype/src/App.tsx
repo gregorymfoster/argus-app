@@ -8,10 +8,10 @@ import { RemoveDialog, askRemove, showRemoved } from './ui/Remove';
 import { PasteSettingsDialog } from './ui/PasteSettings';
 import { ApplyEditHost, askAuto } from './ui/ApplyEdit';
 import { CreatePresetDialog } from './ui/CreatePreset';
-import { LIVE, inCollection, exportAfterLoad, noteImportFinished, takeNoteAfterLoad, refreshLivePhotos, runningImport, takeCullAfterLoad } from './data/live';
+import { useDamagedWarning } from './data/damaged';
+import { LIVE, inCollection, exportAfterLoad, noteImportFinished, watchImportEnd, importFailureText, importDoneText, takeNoteAfterLoad, refreshLivePhotos, runningImport, takeCullAfterLoad, watchLiveStacks } from './data/live';
 import { zoom } from './ui/zoom';
-import { initialCull } from './agent/agent';
-import { liveCullChat, useAgentRunner } from './agent/AgentPanel';
+import { runDemoCull, runLiveCull } from './ui/CullRun';
 import { recipeOf, useLibrary } from './store/library';
 import { runAuto } from './data/auto';
 import { usePref, type Screen } from './store/variants';
@@ -54,7 +54,6 @@ export function App() {
   const [cullPref, setCullPref] = usePref<'1' | '0'>('import-cull', '1');
   const autoCull = cullPref === '1';
   const setAutoCull = (v: boolean) => setCullPref(v ? '1' : '0');
-  const runCull = useAgentRunner('cull');
   // Check for Updates… by hand says what it found; the background check stays quiet.
   const askedUpdate = useRef(false);
   useUpdateToasts(askedUpdate);
@@ -64,10 +63,9 @@ export function App() {
     if (LIVE) return;
     const ready = state.imported === PHOTOS.length && !state.importing;
     if (ready && autoCull && !state.culling && Object.keys(state.aiVerdicts).length === 0) {
-      dispatch({ type: 'cull/start' });
-      runCull(initialCull(state));
+      runDemoCull(state, dispatch);
     }
-  }, [state, autoCull, dispatch, runCull]);
+  }, [state, autoCull, dispatch]);
 
   // Live: an Import opened its Shoot early; Photos pop into the grid as they land.
   useEffect(() => {
@@ -94,10 +92,31 @@ export function App() {
     };
   }, [dispatch]);
 
+  // Live: bursts Stacked after the grid opened (the analyze job) show without a reload.
+  useEffect(() => (LIVE ? watchLiveStacks(() => dispatch({ type: 'stacks/changed' })) : undefined), [dispatch]);
+
+  // Live: an Import ended: say what came in, and keep saying what failed (say, a split Shoot's damaged files).
+  useEffect(() => {
+    if (!LIVE) return;
+    let live = true;
+    void watchImportEnd(() => live).then((end) => {
+      if (!live || !end) return;
+      if (end.failed.length) toast.error(importFailureText(end.failed), { id: 'import-failed', duration: Infinity, closeButton: true });
+      // The finish line: without it a split card landed in its first, smallest Shoot and nothing
+      // said the other 80 Photos had come in too (Greg, 2026-11-27).
+      if (end.all && (end.all.imported > 0 || !end.failed.length)) toast.success(importDoneText(end.all), { id: 'import-done', duration: 12000, closeButton: true });
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  useDamagedWarning();
+
   // Live: a real import asked to cull the Shoot it just opened.
   useEffect(() => {
-    if (LIVE && takeCullAfterLoad()) void liveCullChat('Cull this shoot', dispatch);
-  }, [dispatch]);
+    if (LIVE && takeCullAfterLoad()) void runLiveCull();
+  }, []);
 
   // Live: removing a Shoot reloaded the page; say so, with Undo.
   useEffect(() => {
@@ -168,10 +187,9 @@ export function App() {
   // The AI cull of the whole open Shoot: Verdicts, stars, Stacks and Best Photos.
   const cullShoot = () => {
     if (inCollection()) return void toast('Open a Shoot to cull it', { id: 'argus', description: 'The AI cull compares the Photos of one Shoot.' });
-    if (LIVE) return void liveCullChat('Cull this shoot', dispatch);
+    if (LIVE) return void runLiveCull();
     if (state.culling) return;
-    dispatch({ type: 'cull/start' });
-    runCull(initialCull(state));
+    runDemoCull(state, dispatch);
   };
 
   const commands: Command[] = useMemo(() => [

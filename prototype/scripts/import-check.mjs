@@ -108,6 +108,9 @@ try {
   // Back to the Splits (the moved photo stays moved), and import them as two Shoots.
   await p.getByRole('radio', { name: /^Split/ }).click();
   check(/into 2 Shoots/.test(await p.getByTestId('import-start').innerText()), 'Import names how many Shoots it makes');
+  // A grid filter left on from the last Shoot must not hide the new Photos (2026-11-27: Picks
+  // was on, and a finished 84-Photo Import read "No Picks yet").
+  await p.evaluate(() => localStorage.setItem('argus-pref-grid-filter', 'pick'));
   await p.getByTestId('import-start').click();
   // The Shoot opens while the engine is still importing (a few sample RAWs go fast, so
   // watch the engine's task and the page together).
@@ -126,6 +129,8 @@ try {
   await p.getByTestId('import-strip').waitFor({ state: 'detached', timeout: 600000 });
   await p.waitForTimeout(800);
   for (const t0 = Date.now(); Date.now() - t0 < 120000 && (await fetch('http://127.0.0.1:7878/api/import_result').then((r) => r.json())).running; ) await p.waitForTimeout(300);
+  const doneToast = await p.getByText(new RegExp(`Imported ${raws.length} Photos into 2 Shoots`)).waitFor({ timeout: 15000 }).then(() => true, () => false);
+  check(doneToast, `the Import ends by saying what came in ("Imported ${raws.length} Photos into 2 Shoots")`);
   const made = (await fetch('http://127.0.0.1:7878/api/list_shoots').then((r) => r.json())).map((s) => s.photos).sort();
   check(made.length === 2 && made[0] === before - 1 && made[0] + made[1] === raws.length, `two Shoots, the moved photo in the first (${made.join(' + ')})`);
   for (const t0 = Date.now(); Date.now() - t0 < 10000 && (await p.locator('.tile').count()) < made[1]; ) await p.waitForTimeout(200);

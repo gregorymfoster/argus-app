@@ -1,15 +1,16 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { useHotkeys } from 'react-hotkeys-hook';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { Award, Check, ChevronDown, Columns2, Copy, Download, Flag, Folder, FolderInput, FolderPlus, Grid2x2, Grid3x3, Layers, Scissors, SlidersHorizontal, Sparkles, Square, Star, Trash2, Wand2, X } from 'lucide-react';
+import { Award, Check, ChevronDown, Columns2, Copy, Download, Flag, FileWarning, Folder, FolderInput, FolderPlus, Grid2x2, Grid3x3, Layers, Scissors, SlidersHorizontal, Sparkles, Square, Star, Trash2, Wand2, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { acceptMany } from '../data/suggestions';
-import { undoBatch } from '../data/liveAgent';
+import { undoBatch } from '../data/batches';
 import { LIVE, importingBytes, inCollection, movePhotos, revealInFinder } from '../data/live';
 import { call } from '../data/backend';
 import { type AiState } from '../data/aiStatus';
 import { useEyeFlags, type EyeFlags } from '../data/facts';
 import { EyeBadges } from '../ui/EyeBadges';
+import { damagedTitle, useDamaged, type DamagedPhoto } from '../data/damaged';
 import { askRemove } from '../ui/Remove';
 import { OTHER_SHOOTS, PHOTOS, PHOTO_BY_ID, SHOOT, STACK_BY_ID, stackOf } from '../data/dummy';
 import type { Photo, Suggestion, Verdict } from '../domain/types';
@@ -22,7 +23,6 @@ import { keeperRank, keepersAt, keepersReset, useKeepers } from '../data/keepers
 import { acceptCropOffers, dismissCropOffers, useCropOffers, type CropOffers } from '../data/cropOffer';
 import { sortToString } from '../domain/sort';
 import { go } from '../router';
-import { Agent } from '../agent/AgentPanel';
 import { PhotoView } from '../ui/PhotoView';
 import { eta } from '../ui/Progress';
 import { FlagButtons, VerdictChip } from '../ui/Flags';
@@ -70,10 +70,11 @@ interface TileProps {
   ai?: AiState;
   /** Closed eyes or soft focus from the eyes model. */
   eyes?: EyeFlags | null;
+  /** The RAW is partly noise or another photo (a failing card). */
+  damaged?: DamagedPhoto | null;
   onStars: (n: number) => void;
   selected: boolean;
   current: boolean;
-  highlighted: boolean;
   /** Frames in this Photo's Stack, when the tile stands for it (0 otherwise). */
   stackSize: number;
   expanded: boolean;
@@ -111,7 +112,6 @@ interface TileMenu {
   onPaste: () => void;
   onSync: () => void;
   onCompare: () => void;
-  onAsk: () => void;
   onExport: () => void;
   onRemove: () => void;
   /** Its Stack's size and whether it is expanded, for the Stack items. */
@@ -141,7 +141,7 @@ const sameTile = (a: TileProps, b: TileProps) =>
   );
 
 /** What an empty grid says, with Greg's art and the one next step (docs/design.md, Feedback and motion). */
-function GridEmpty({ library, shoot, filter, stars, showAll }: { library: boolean; shoot: boolean; filter: Filter; stars: number; showAll: () => void }) {
+function GridEmpty({ library, shoot, hidden, filter, stars, showAll }: { library: boolean; shoot: boolean; hidden: number; filter: Filter; stars: number; showAll: () => void }) {
   if (!library || !shoot)
     return (
       <EmptyState art="tray" title={library ? 'This Shoot is empty' : 'No photos yet'} testId="grid-empty">
@@ -166,7 +166,10 @@ function GridEmpty({ library, shoot, filter, stars, showAll }: { library: boolea
   const what = { all: 'Photos', pick: 'Picks', reject: 'Rejects', unflagged: 'Unflagged Photos', best: 'Best Photos' }[filter];
   return (
     <EmptyState art="tray" title={stars ? `No ${what} with ${stars}★ or more` : `No ${what} yet`} testId="grid-empty">
-      {filter === 'pick' && !stars ? <span>P picks the Photo under the cursor.</span> : null}
+      {/* Say the Shoot isn't empty: a filter left on reads as "nothing imported" (Greg, 2026-11-27). */}
+      <span data-testid="empty-hidden">
+        {hidden.toLocaleString()} {hidden === 1 ? 'Photo is' : 'Photos are'} hidden by the filter.{filter === 'pick' && !stars ? ' Z picks the Photo under the cursor.' : ''}
+      </span>
       {all}
     </EmptyState>
   );
@@ -189,9 +192,9 @@ function useArrivals(imported: number, importing: boolean) {
   return map;
 }
 
-const Tile = memo(function Tile({ p, arrive, v, you, stars, best, round, hero, takes, ai, eyes, onStars, selected, current, highlighted, stackSize, expanded, stackPos, stackFirst, stackLast, stackCover, culling, onToggleStack, onClick, onSet, menu, small }: TileProps) {
+const Tile = memo(function Tile({ p, arrive, v, you, stars, best, round, hero, takes, ai, eyes, damaged, onStars, selected, current, stackSize, expanded, stackPos, stackFirst, stackLast, stackCover, culling, onToggleStack, onClick, onSet, menu, small }: TileProps) {
   const stk = stackSize > 1 ? ['stk', expanded ? 'stk-open' : 'stk-shut', stackCover && 'stk-cover', stackFirst && 'stk-first', stackLast && 'stk-last'] : [];
-  const cls = ['tile', arrive != null && 'arrive', hero && 'hero', selected && 'sel', current && 'cur', highlighted && 'hl', v === 'reject' && 'faded', ...stk].filter(Boolean).join(' ');
+  const cls = ['tile', arrive != null && 'arrive', hero && 'hero', selected && 'sel', current && 'cur', v === 'reject' && 'faded', ...stk].filter(Boolean).join(' ');
   return (
     <ContextMenu>
       <ContextMenuTrigger asChild>
@@ -247,6 +250,13 @@ const Tile = memo(function Tile({ p, arrive, v, you, stars, best, round, hero, t
               </Tip>
             )}
             <EyeBadges flags={eyes ?? null} />
+            {damaged && (
+              <Tip label={damagedTitle(damaged)}>
+                <span className="eye-badge damaged-badge" data-testid="damaged-badge" aria-label="Damaged">
+                  <FileWarning size={11} strokeWidth={2.2} />
+                </span>
+              </Tip>
+            )}
             {culling && <div className="shimmer" />}
             {!culling && <FlagButtons v={v} onSet={onSet} />}
           </div>
@@ -318,9 +328,6 @@ function TileMenuItems({ p, stars, onStars, onSet, menu: menuOf }: Pick<TileProp
           </ContextMenuItem>
         </>
       )}
-      <ContextMenuItem onSelect={menu.onAsk}>
-        <Sparkles size={13} /> Ask Agent about this photo <MenuKeys keys={['⌘', 'L']} />
-      </ContextMenuItem>
       <ContextMenuSeparator />
       <ContextMenuSub>
         <ContextMenuSubTrigger disabled={!LIVE} data-testid="tile-move">
@@ -414,6 +421,7 @@ export function CullScreen({ onExport, onCull }: { onExport: (ids?: string[]) =>
     [all, culled, state.overrides],
   );
   const eyesOf = useEyeFlags();
+  const damagedOf = useDamaged();
   // A collapsed Stack shows the frame that was kept (its best Pick, the one that went furthest in
   // the Cull Rounds), else its best frame.
   const cover = useMemo(() => {
@@ -722,12 +730,6 @@ export function CullScreen({ onExport, onCull }: { onExport: (ids?: string[]) =>
       onPaste: () => pasteCopied(sel.has(p.id) && sel.size > 1 ? [...sel] : [p.id]),
       onSync: () => pasteSettings(state, dispatch, p.id, others, lastGroups(), 'sync'),
       onCompare: () => go({ name: 'compare', ids: others.length ? [p.id, ...others] : stackOf(p).map((x) => x.id) }),
-      onAsk: () => {
-        const i = visible.findIndex((x) => x.id === p.id);
-        if (i >= 0) setCur(i);
-        setSel(new Set());
-        requestAnimationFrame(() => document.getElementById('ask-cull')?.focus());
-      },
       onExport: () => onExport(sel.has(p.id) && sel.size > 1 ? [...sel] : [p.id]),
       selected: sel.has(p.id),
       onRemove: () => askRemove({ photos: sel.has(p.id) ? [...sel] : [p.id] }),
@@ -756,7 +758,6 @@ export function CullScreen({ onExport, onCull }: { onExport: (ids?: string[]) =>
   const pasteCopied = (to: string[]) => pasteClip(state, dispatch, to);
   useSettingsKeys(current?.id ?? null, [...sel]);
   useHotkeys('mod+shift+a', () => current && copyEdit(current.id, [...sel].filter((id) => id !== current.id)), { preventDefault: true }, [current, sel, state]);
-  useHotkeys('mod+l', () => current && menuFor(current).onAsk(), { preventDefault: true }, [current, visible]);
   // ⌘R as Lightroom Classic's Show in Finder; ⇧⌘R is Run it all.
   useHotkeys('mod+r', () => current && LIVE && void revealInFinder({ photo_id: Number(current.id) }).catch(() => {}), { preventDefault: true }, [current]);
 
@@ -960,12 +961,12 @@ export function CullScreen({ onExport, onCull }: { onExport: (ids?: string[]) =>
                 takes={openTakes(p.id)}
                 ai={aiOf(p.id)}
                 eyes={eyesOf(p.id)}
+                damaged={damagedOf(p.id)}
                 best={p.best}
                 hero={i === 0}
                 onStars={(n) => act.current.stars(p.id, n)}
                 selected={sel.has(p.id)}
                 current={i === cur}
-                highlighted={state.highlight.includes(p.id)}
                 stackSize={0}
                 expanded={false}
                 culling={state.culling}
@@ -1010,12 +1011,12 @@ export function CullScreen({ onExport, onCull }: { onExport: (ids?: string[]) =>
                 takes={openTakes(p.id)}
                 ai={aiOf(p.id)}
                 eyes={eyesOf(p.id)}
+                damaged={damagedOf(p.id)}
                 best={culled ? p.best : undefined}
                 round={roundIn(state, p.id).round}
                 onStars={(n) => act.current.stars(p.id, n)}
                 selected={sel.has(p.id)}
                 current={i === cur}
-                highlighted={state.highlight.includes(p.id)}
                 stackSize={p.stackId && (cover[p.stackId] === p.id || stackPos[p.id]) ? STACK_BY_ID[p.stackId].photoIds.length : 0}
                 expanded={!!stackPos[p.id]}
                 stackPos={stackPos[p.id]?.n}
@@ -1038,6 +1039,7 @@ export function CullScreen({ onExport, onCull }: { onExport: (ids?: string[]) =>
             <GridEmpty
               library={PHOTOS.length > 0}
               shoot={all.length > 0}
+              hidden={all.length}
               filter={filter}
               stars={minStars}
               showAll={() => {
@@ -1072,17 +1074,6 @@ export function CullScreen({ onExport, onCull }: { onExport: (ids?: string[]) =>
           </span>
         </StatusFoot>
       </main>
-      <Agent
-        ctx="cull"
-        chips={[`@ ${SHOOT.name}`, culled ? `${counts.pick} Picks` : `${state.imported} photos`, ...(sel.size > 1 ? [`${sel.size} selected`] : current ? [current.file] : [])]}
-        placeholder="Cull, fix or explain anything…"
-        selected={current}
-        onReview={(ids) => {
-          setFilter('all');
-          dispatch({ type: 'highlight', ids });
-          setSel(new Set(ids));
-        }}
-      />
     </>
   );
 }
@@ -1217,11 +1208,16 @@ function CropOfferLine({ crops, onAccept, onShow }: { crops: CropOffers; onAccep
   );
 }
 
+/** "Stars learn from you: 2/5 Picks, 0/5 Rejects": how close learning is, never a bare "0, 0". */
+function learnsAfter(l: Learning): string {
+  return `Stars learn from you: ${Math.min(l.picks, MIN_FLAGS)}/${MIN_FLAGS} Picks, ${Math.min(l.rejects, MIN_FLAGS)}/${MIN_FLAGS} Rejects`;
+}
+
 function LearnHint({ l, moved = 0 }: { l: Learning; moved?: number }) {
   const fresh = Date.now() - l.at < 8000;
   const text = l.learning
     ? `Learning from ${l.picks} Picks, ${l.rejects} Rejects${l.changed && fresh ? ` · ${l.changed} re-rated` : ''}${moved && fresh ? ` · ${moved} ahead moved up` : ''}`
-    : `Learns after ${MIN_FLAGS} Picks, ${MIN_FLAGS} Rejects · ${Math.min(l.picks, MIN_FLAGS)}, ${Math.min(l.rejects, MIN_FLAGS)}`;
+    : learnsAfter(l);
   return (
     <Tip label="As you flag, the AI's stars on the rest of this Shoot refresh from your Picks and Rejects. Your own flags and stars never change.">
       <span className="foot-learn" data-testid="learn-hint" data-learning={l.learning}>

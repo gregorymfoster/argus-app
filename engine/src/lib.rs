@@ -8,18 +8,17 @@
 //! - [`embedded_preview`] -> the camera's largest embedded JPEG, unchanged
 //! - [`cull::cull_shoot`] -> AI Verdicts, star Ratings, Stacks and Best Photos for a whole Shoot via a [`cull::Provider`]
 //! - [`library::Library`] -> Shoots, Photos, Verdicts and Recipes in SQLite
-//! - [`tools::Tools`] -> the tool layer as data (JSON Schemas + one `call`), for the Agent and MCP
-//! - [`agent::run`] -> the Agent's tool-use loop: a request in plain words, carried out with the tools
+//! - [`tools::Tools`] -> the tool layer as data (JSON Schemas + one `call`), for the UI and MCP
 //! - [`commands::dispatch`] -> the UI's calls: every tool, plus person-made flags and edits
 //!
 //! Each pipeline stage is a separate pure function in [`pipeline`] so it can be
 //! ported to a WGSL shader later.
 
-pub mod agent;
 pub mod analyzers;
 pub mod apply_preview;
 pub mod auto;
 pub mod bursts;
+pub mod chat;
 pub mod color;
 pub mod commands;
 pub mod compute;
@@ -38,6 +37,7 @@ pub mod geometry;
 pub mod google_photos;
 pub mod heal;
 pub mod icc;
+pub mod integrity;
 pub mod jobs;
 pub mod lens;
 pub mod lens_blur;
@@ -80,6 +80,7 @@ pub mod technical;
 pub mod tools;
 pub mod usage;
 pub mod variant;
+pub mod watchdog;
 pub mod watermark;
 pub mod white_balance;
 
@@ -448,6 +449,26 @@ impl Demosaiced {
             orientation: raw.orientation,
             scale: w.max(h) as f32 / cw.max(ch) as f32,
             lens: lens::Lens::new(raw.lens.clone()),
+        })
+    }
+
+    /// This image at a smaller long edge (area-averaged), or None when it is no bigger. The
+    /// Edit screen's drag previews come from the cached 1536 px image this way instead of a
+    /// second RAW decode.
+    pub fn downsized(&self, long_edge: usize) -> Option<Self> {
+        if self.width.max(self.height) <= long_edge.max(1) {
+            return None;
+        }
+        let (rgb, width, height) =
+            pipeline::resize_area(&self.rgb, self.width, self.height, long_edge.max(1));
+        Some(Self {
+            scale: self.scale * width.max(height) as f32 / self.width.max(self.height) as f32,
+            width,
+            height,
+            rgb,
+            camera_to_srgb: self.camera_to_srgb,
+            orientation: self.orientation,
+            lens: self.lens.fresh(),
         })
     }
 

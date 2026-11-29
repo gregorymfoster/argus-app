@@ -1,7 +1,7 @@
 //! Exemplars: a fresh Suggestion shows the model the person's own finished edit of a
 //! similar scene, and only that.
 
-use argus_engine::agent::{Chat, Msg};
+use argus_engine::chat::{Chat, Msg};
 use argus_engine::commands::dispatch;
 use argus_engine::compute::Compute;
 use argus_engine::jobs;

@@ -210,7 +210,7 @@ export function MaskingPanel({ photo: p, recipe, overlay, onOverlay, sel, onSel,
         })}
       </div>
       <div className="mask-rows" role="listbox" aria-label="Masks">
-        {!recipe.local.length && <div className="faint" style={{ fontSize: 12, padding: '4px 0' }}>No Masks yet. Make one above, or ask the Agent.</div>}
+        {!recipe.local.length && <div className="faint" style={{ fontSize: 12, padding: '4px 0' }}>No Masks yet. Make one above.</div>}
         {recipe.local.map((l, i) => {
           const Icon = kindIcon(l.mask);
           const comps = l.mask.components ?? [];

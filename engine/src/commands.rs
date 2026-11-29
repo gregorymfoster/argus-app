@@ -31,13 +31,12 @@
 //! | `suggest_name` | {paths? \| shoot_id?, captured_at?, provider?} | {name, by, note}       |
 //! | `shoot_name`   | {title, captured_at?}                  | {shoot_name, originals}       |
 //! | `reveal`       | {shoot_id? \| photo_id? \| path?}      | {path, shown}                 |
-//! | `agent`  | {prompt, shoot_id?, photo_id?, history?, provider?} | [`crate::agent::Reply`] |
 //! | `progress` | {}                                      | `queue_status` plus `tasks` (scan, import) |
 //! | `focus_photo` | {photo_id, next_ids?}                | {raised}                      |
 //! | `render_previews` | {shoot_id?, compute?}           | [`crate::library::PreviewReport`] |
 //! | `pending_previews` | {shoot_id?}                    | {pending}                     |
-//! | `start_import` | as `import_folder`, or `shoots: [{shoot_name, files}]` for a card split into Shoots | {started: true} |
-//! | `import_result` | {}                                    | {running, report?, error?}    |
+//! | `start_import` | as `import_folder` (`shoot_id` adds to that Shoot), or `shoots: [{shoot_name, files}]` for a card split into Shoots | {started: true} |
+//! | `import_result` | {}                                    | {running, report?, error?}: a split Import's report lists every Shoot's `failed`, and `all` totals the whole Import ({shoots, found, imported, duplicates}) |
 //! | `render_detail` | as `render_photo`, long_edge up to full size | as `render_photo`: the zoomed view's sharp render |
 //! | `cancel_import` | {}                                    | {cancelled}: stops after the files in hand, keeping them |
 //! | `google_photos_status` | {}                              | {client, client_id, connected, waiting, waited_s, auth_url, error}: Settings › Export ([`crate::google_photos`]) |
@@ -66,9 +65,6 @@
 //! (the Splits the person kept, from `scan_folder`) it imports each as its own Shoot, in
 //! order, with the other arguments shared; `report` is the last one's, and a cancel stops
 //! before the next Shoot.
-//!
-//! `agent` runs the Agent's tool-use loop ([`crate::agent`]): a request in plain words,
-//! carried out through the same tools, as one undoable batch (`undo_batch`).
 //!
 //! A tool that returns images (`render_photo`, `get_preview`, `get_contact_sheet`) comes
 //! back as its JSON object plus `images`: the JPEGs as `data:` URLs, so they travel over
@@ -522,13 +518,35 @@ fn run(tools: &Tools, command: &str, a: Value) -> Result<Value> {
                 let run = std::panic::AssertUnwindSafe(|| match split_import(a) {
                     Ok(parts) => {
                         let mut last = Ok(json!(null));
+                        // Every Shoot's failures, so the report of a split card says what
+                        // didn't come in across all of them, not just the last Shoot.
+                        let mut failed = Vec::new();
+                        // What the whole Import brought in, so the app can say "84 Photos
+                        // in 3 Shoots" when it ends rather than only the last Shoot's count.
+                        let (mut shoots, mut found, mut imported, mut duplicates) = (0, 0, 0, 0);
                         for part in parts {
                             if IMPORT_STOP.load(std::sync::atomic::Ordering::Relaxed) {
                                 break;
                             }
                             last = dispatch(&tools, "import_folder", part).map_err(|e| e.0);
-                            if last.is_err() {
-                                break;
+                            match &last {
+                                Ok(r) => {
+                                    failed.extend(
+                                        r["failed"].as_array().cloned().unwrap_or_default(),
+                                    );
+                                    shoots += u64::from(!r["shoot_id"].is_null());
+                                    found += r["found"].as_u64().unwrap_or(0);
+                                    imported += r["imported"].as_u64().unwrap_or(0);
+                                    duplicates += r["duplicates"].as_u64().unwrap_or(0);
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                        if let Ok(r) = &mut last {
+                            if r.is_object() {
+                                r["failed"] = Value::Array(failed);
+                                r["all"] = json!({ "shoots": shoots, "found": found,
+                                    "imported": imported, "duplicates": duplicates });
                             }
                         }
                         last
@@ -709,10 +727,13 @@ fn run(tools: &Tools, command: &str, a: Value) -> Result<Value> {
         "shoot_name" => {
             let a: ShootNameArgs = args(command, a)?;
             let today = crate::library::time::now();
+            // The capture date, else a date the title already starts with (a split card's
+            // dated names), and only then today.
             let date = a
                 .captured_at
                 .as_deref()
                 .and_then(crate::naming::capture_date)
+                .or_else(|| crate::naming::capture_date(&a.title))
                 .unwrap_or(&today[..10]);
             let name = crate::naming::shoot_name(date, &a.title);
             Ok(json!({ "shoot_name": name, "originals": crate::naming::originals_folder(&name) }))
@@ -797,11 +818,6 @@ fn run(tools: &Tools, command: &str, a: Value) -> Result<Value> {
             let a: A = args(command, a)?;
             crate::providers::store_api_key(&a.key)?;
             Ok(json!({ "ok": true }))
-        }
-        "agent" => {
-            let ask: crate::agent::Ask = args(command, a)?;
-            let reply = crate::agent::run(tools, &ask)?;
-            serde_json::to_value(reply).map_err(|e| Error(format!("agent: {e}")))
         }
         "photos" => {
             let a: PhotosArgs = args(command, a)?;

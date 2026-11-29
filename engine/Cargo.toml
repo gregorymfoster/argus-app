@@ -14,15 +14,18 @@ path = "tests/main.rs"
 tempfile = "3"
 rawler = "0.8"
 rayon = "1"
-rusqlite = { version = "0.37", features = ["bundled", "backup"] }
+rusqlite = { version = "0.43", features = ["bundled", "backup"] }
 blake3 = "1"
 flate2 = "1"
 kamadak-exif = "0.6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Held on ureq 2 (2026-11-23): ureq 3 has no per-read timeout, which ends the reading thread
+# that Ollama's stream_within gives up on; under 3 that thread and its socket would live until
+# the 12-hour cull limit. Move when ureq 3 gains an idle-read timeout or streaming moves off it.
 ureq = { version = "2", features = ["json"] }
-sha2 = "0.10"
-base64 = "0.22"
+sha2 = "0.11"
+base64 = "0.23"
 libc = "0.2"
 jpeg-encoder = { version = "0.7.1", features = ["simd"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "tiff"] }
@@ -36,8 +39,8 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 objc2-core-ml = { version = "0.3", default-features = false, features = ["std", "MLModel", "MLModelConfiguration", "MLModel_MLModelCompilation", "MLMultiArray", "MLFeatureValue", "MLFeatureProvider", "MLDictionaryFeatureProvider", "MLArrayBatchProvider", "MLBatchProvider"] }
 
 [dev-dependencies]
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 jpeg-encoder = "0.7.1"
-png = "0.17"
+png = "0.18"
 tempfile = "3"
 

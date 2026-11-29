@@ -14,7 +14,7 @@ Notes for any agent working on Argus. Update this file the moment a new preferen
 - **AI providers.** Local Ollama is the default and slow is fine (Greg, 2026-10-18). Cloud use should run on his Claude or ChatGPT subscription rather than API keys, where the provider's terms allow it (ADR 0006).
 - **Share the Mac.** Local models must not make Greg's Mac unusable while he works (2026-10-18). Gentle compute is the default. Heavy runs happen overnight or when he says go, and the compute level is configurable (ADR 0007).
 - **Performance and beauty.** When trading off, favor maximum performance first, then the most beautiful UI AI can produce.
-- **Self-maintenance.** Keep CLAUDE.md, this file, the glossary, ADRs and skills current as you go, unprompted.
+- **Self-maintenance.** Keep AGENTS.md, this file, the glossary, ADRs and skills current as you go, unprompted.
 - **Naming.** Two hard syllables, clear in a loud room, no spelling help needed. Latin, Roman or Greek in flavor.
 - **Writing for humans.** Varied sentences, no buzzwords, no em-dashes, plain paragraphs over bullet piles.
 - **Git.** Never open PRs. Commit to main and push without asking (solo private project).

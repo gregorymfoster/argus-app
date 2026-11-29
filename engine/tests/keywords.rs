@@ -3,7 +3,7 @@
 //! never the AI's to name, a dismissed suggestion isn't offered again, and what is kept
 //! goes into the XMP sidecar and the exported JPEG and leaves and comes back with its Photo.
 
-use argus_engine::agent::{Chat, Msg};
+use argus_engine::chat::{Chat, Msg};
 use argus_engine::commands::dispatch;
 use argus_engine::compute::Compute;
 use argus_engine::jobs;
@@ -27,17 +27,28 @@ fn write_jpeg(path: &Path, seed: u8) {
 /// Answers every Photo the same way, and keeps what it was asked.
 struct Fake {
     asked: Arc<Mutex<Vec<String>>>,
+    cap: Option<u32>,
 }
 
 impl Chat for Fake {
     fn next(&self, _system: &str, convo: &[Msg]) -> Result<String> {
         assert_eq!(convo[0].images.len(), 1, "the model sees the Photo");
+        // qwen3-vl 2B looped for 11 minutes on one uncapped Keywords reply (2026-11-28).
+        assert_eq!(
+            self.cap,
+            Some(argus_engine::tagging::MAX_REPLY_TOKENS),
+            "every Keywords request caps its reply"
+        );
         self.asked.lock().unwrap().push(convo[0].text.clone());
         Ok(json!({
             "caption": "A wooden pier on a calm lake at dusk.",
             "keywords": ["Places|USA|Lake Tahoe", "Subjects|pier", "lake", "People|Greg", "Subjects|Nature|sunset"]
         })
         .to_string())
+    }
+
+    fn cap_output(&mut self, tokens: u32) {
+        self.cap = Some(tokens);
     }
 }
 
@@ -56,8 +67,12 @@ fn setup() -> (tempfile::TempDir, Tools, Vec<i64>, Arc<Mutex<Vec<String>>>) {
     }
     let asked: Arc<Mutex<Vec<String>>> = Arc::default();
     let a = asked.clone();
-    let tools = Tools::new(tmp.path().join("lib"))
-        .with_chats(move |_, _, _| Ok(Box::new(Fake { asked: a.clone() }) as Box<dyn Chat>));
+    let tools = Tools::new(tmp.path().join("lib")).with_chats(move |_, _, _| {
+        Ok(Box::new(Fake {
+            asked: a.clone(),
+            cap: None,
+        }) as Box<dyn Chat>)
+    });
     let r = json1(&tools, "import_folder", json!({ "folder": src }));
     for j in json1(&tools, "list_jobs", json!({ "status": "queued" }))
         .as_array()

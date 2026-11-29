@@ -50,15 +50,39 @@ function useBaseStamp() {
 }
 
 /**
- * Render `recipe` whenever it changes, latest wins: at most one render runs at a time, and
- * slider drags in between collapse into the newest Recipe. Returns the newest render as a data URL (null until the first one lands) and
- * whether a render is in flight.
+ * Long edge of the Drag preview (GLOSSARY.md): while a slider (or anything else) keeps changing the
+ * Recipe, the engine renders this small, about 4x cheaper than EDGE, and the full render
+ * follows once the change rests (Lightroom's drag preview). Measured with
+ * `just drag-latency` (docs/agents/performance.md).
+ */
+export const DRAG_PREVIEW_EDGE = 768;
+/** How long the Recipe rests before the full-size render replaces the drag preview. */
+export const SETTLE_MS = 120;
+
+type Job = { photoId: string; recipe: Recipe; seq: number };
+
+/**
+ * Render `recipe` whenever it changes, latest wins. Two lanes, each running at most one
+ * render with drags in between collapsing into the newest Recipe: every change goes out at
+ * DRAG_PREVIEW_EDGE first, so the photo follows a drag, and SETTLE_MS after the last change the
+ * full EDGE render replaces it. Opening a Photo (or its AI Denoise base landing) goes
+ * straight to the full render. A render older than what is on screen is dropped. Returns the
+ * newest render as a data URL (null until the first one lands) and whether a render is in
+ * flight.
  */
 export function useLiveRender(photoId: string, recipe: Recipe | null, enabled: boolean) {
   // Tagged with its Photo: a render still out when the person moves on is not shown on the next one.
-  const [out, setOut] = useState<{ photoId: string; url: string | null } | null>(null);
+  const [out, setOut] = useState<{ photoId: string; url: string | null; seq: number } | null>(null);
   const [busy, setBusy] = useState(false);
-  const state = useRef({ running: false, next: null as { photoId: string; recipe: Recipe } | null });
+  const state = useRef({
+    seq: 0,
+    shown: 0,
+    lanes: { draft: { running: false, next: null as Job | null }, full: { running: false, next: null as Job | null } },
+    settle: 0,
+    // A full render is waiting for the Recipe to rest: still busy, so checks don't take the Drag preview for the end state.
+    waiting: false,
+    last: null as { photoId: string; stamp: number } | null,
+  });
   // Compared by content: the store hands out a fresh empty Recipe on every render.
   const json = recipe ? JSON.stringify(recipe) : null;
   const stamp = useBaseStamp();
@@ -66,27 +90,53 @@ export function useLiveRender(photoId: string, recipe: Recipe | null, enabled: b
   useEffect(() => {
     if (!enabled || !json) return;
     const s = state.current;
-    s.next = { photoId, recipe: JSON.parse(json) as Recipe };
-    // Each run takes the Photo from the queue, never from this effect's closure.
-    const pump = async () => {
-      if (s.running || !s.next) return;
-      const job = s.next;
-      s.next = null;
-      s.running = true;
+    const job: Job = { photoId, recipe: JSON.parse(json) as Recipe, seq: ++s.seq };
+    const idle = () => !s.waiting && !s.lanes.draft.running && !s.lanes.full.running && !s.lanes.draft.next && !s.lanes.full.next;
+    // Each run takes its job from the lane, never from this effect's closure.
+    const pump = async (lane: 'draft' | 'full') => {
+      const l = s.lanes[lane];
+      if (l.running || !l.next) return;
+      const j = l.next;
+      l.next = null;
+      l.running = true;
       setBusy(true);
       try {
-        const r = await call<Rendered>('render_photo', { photo_id: Number(job.photoId), recipe: job.recipe, long_edge: EDGE });
-        setOut({ photoId: job.photoId, url: r.images[0] ?? null });
+        const r = await call<Rendered>('render_photo', { photo_id: Number(j.photoId), recipe: j.recipe, long_edge: lane === 'draft' ? DRAG_PREVIEW_EDGE : EDGE });
+        // A draft never replaces the full render of the same Recipe or anything newer.
+        const seq = lane === 'full' ? j.seq + 0.5 : j.seq;
+        if (seq > s.shown) {
+          s.shown = seq;
+          setOut({ photoId: j.photoId, url: r.images[0] ?? null, seq });
+        }
       } catch (e) {
         console.error('render failed', e);
       } finally {
-        s.running = false;
-        setBusy(Boolean(s.next));
-        void pump();
+        l.running = false;
+        void pump(lane);
+        setBusy(!idle());
       }
     };
-    void pump();
+    clearTimeout(s.settle);
+    s.waiting = false;
+    // A new Photo, or its Denoise base, renders full at once; an edit drafts first.
+    const fresh = !s.last || s.last.photoId !== photoId || s.last.stamp !== stamp;
+    s.last = { photoId, stamp };
+    if (fresh) {
+      s.lanes.draft.next = null;
+      s.lanes.full.next = job;
+      void pump('full');
+      return;
+    }
+    s.lanes.draft.next = job;
+    s.waiting = true;
+    void pump('draft');
+    s.settle = window.setTimeout(() => {
+      s.waiting = false;
+      s.lanes.full.next = job;
+      void pump('full');
+    }, SETTLE_MS);
   }, [photoId, json, enabled, stamp]);
+  useEffect(() => () => clearTimeout(state.current.settle), []);
 
   return { url: out?.photoId === photoId ? out.url : null, busy };
 }

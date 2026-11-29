@@ -129,6 +129,24 @@ pub fn label_here(label: &str) {
     }
 }
 
+/// The task this thread works for, to report on from another thread (a job's rayon pool).
+#[derive(Clone, Copy)]
+pub struct Here(Option<u64>);
+
+/// [`Here`] for this thread.
+pub fn here() -> Here {
+    Here(CURRENT.with(Cell::get))
+}
+
+impl Here {
+    /// [`waiting_here`], from any thread.
+    pub fn waiting(&self, what: Option<&str>) {
+        if let Some(id) = self.0 {
+            edit(id, |e| e.waiting = what.map(str::to_owned));
+        }
+    }
+}
+
 /// Tell the task this thread works for (if any) what it waits on, or None once it goes on.
 pub fn waiting_here(what: Option<&str>) {
     if let Some(id) = CURRENT.with(Cell::get) {
@@ -226,7 +244,11 @@ mod tests {
     fn tasks_report_progress_and_vanish_when_done() {
         let t = Task::start("test", "Counting", 4);
         t.tick();
-        let s = snapshot().into_iter().find(|s| s.kind == "test").unwrap();
+        // The task registry is global and other tests run beside this one: match the label too.
+        let s = snapshot()
+            .into_iter()
+            .find(|s| s.kind == "test" && s.label == "Counting")
+            .unwrap();
         assert_eq!((s.done, s.total), (1, 4));
         assert!(s.eta_s.is_some());
         let stop = t.stop_flag();

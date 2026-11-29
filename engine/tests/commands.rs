@@ -300,6 +300,17 @@ fn card_import_finds_the_card_skips_what_is_imported_and_imports_a_pick() {
     .unwrap();
     assert_eq!(s["shoot_name"], json!("2026-10-12_Mayas-Birthday"));
     assert_eq!(s["originals"], json!("originals/2026-10-12_Mayas-Birthday"));
+
+    // A name that already carries its date keeps it when no capture time comes along: a card
+    // split into Shoots sends the dated names the dialog showed, and they must not become
+    // today's (2026-11-07: "2025-03-22_Spring-Walk" imported as "2026-11-07_Spring-Walk").
+    let s = dispatch(
+        &tools,
+        "shoot_name",
+        json!({ "title": "2025-03-22_Spring-Walk" }),
+    )
+    .unwrap();
+    assert_eq!(s["shoot_name"], json!("2025-03-22_Spring-Walk"));
 }
 
 #[test]
@@ -729,6 +740,8 @@ fn flag_and_rate_with_no_ids_make_no_undo_step_and_repeats_count_once() {
 
 #[test]
 fn start_import_with_shoots_imports_each_split_as_its_own_shoot() {
+    // One Import runs at a time per process (`start_import`'s global state).
+    let _one = crate::env_lock();
     let dir = tempfile::tempdir().unwrap();
     let card = dir.path().join("card/DCIM");
     let files: Vec<String> = (0..4)
@@ -777,6 +790,194 @@ fn start_import_with_shoots_imports_each_split_as_its_own_shoot() {
             ("2026-10-25_Morning".to_string(), 2)
         ]
     );
+}
+
+/// Greg's 2026-11-27 card: three split Shoots, two of which ended up with the same name
+/// ("2026-11-27_Afternoon" twice, one of them in `originals/..._Afternoon-3`), and nothing
+/// said how many Photos the whole Import brought in. A Shoot's name is now unique in the
+/// Library and equal to its originals folder, and the report totals every Shoot.
+#[test]
+fn split_shoots_get_unique_names_and_the_report_totals_the_whole_import() {
+    let _one = crate::env_lock();
+    let dir = tempfile::tempdir().unwrap();
+    let card = dir.path().join("card/DCIM");
+    let files: Vec<String> = (0..5)
+        .map(|i| {
+            let p = card.join(format!("DSC{i:05}.JPG"));
+            write_jpeg(&p, 64, 48, i as u8 + 3);
+            p.to_string_lossy().into_owned()
+        })
+        .collect();
+    let tools = Tools::new(dir.path().join("lib"));
+    dispatch(
+        &tools,
+        "start_import",
+        json!({ "folder": card, "copy": true, "shoots": [
+            { "shoot_name": "2026-10-25_Afternoon", "files": files[..2] },
+            { "shoot_name": "2026-10-25_Afternoon", "files": files[2..3] },
+            { "shoot_name": "2026-10-25_Afternoon", "files": files[3..] } ] }),
+    )
+    .unwrap();
+    let t0 = std::time::Instant::now();
+    let last = loop {
+        let r = dispatch(&tools, "import_result", Value::Null).unwrap();
+        if !r["running"].as_bool().unwrap() {
+            break r;
+        }
+        assert!(t0.elapsed().as_secs() < 60, "import never finished");
+        std::thread::sleep(std::time::Duration::from_millis(50)); // sleep-ok: polls the app's own import_result, as the UI does
+    };
+    assert_eq!(last["report"]["all"]["shoots"], 3, "{last}");
+    assert_eq!(last["report"]["all"]["imported"], 5, "{last}");
+    assert_eq!(last["report"]["all"]["found"], 5, "{last}");
+    let shoots = dispatch(&tools, "list_shoots", Value::Null).unwrap();
+    let mut names: Vec<String> = shoots
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap().to_string())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "2026-10-25_Afternoon",
+            "2026-10-25_Afternoon-2",
+            "2026-10-25_Afternoon-3"
+        ]
+    );
+    // Each Shoot's originals folder carries the Shoot's own name.
+    let mut folders: Vec<String> = std::fs::read_dir(dir.path().join("lib/originals"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    folders.sort();
+    assert_eq!(folders, names);
+}
+
+/// Greg's 2026-11-06 card, replayed: the card split into two Shoots, and every file of the
+/// second was scrambled on the card. Before, the second Shoot vanished, its 2 GB of copies
+/// stayed in `originals/` unreferenced, and nothing said so. Now the scan marks the damaged
+/// files and leaves them out, the Import report lists every Shoot's failures, no copy is left,
+/// and the rest of a card can be added to the first Shoot (`shoot_id`).
+#[test]
+fn a_card_with_damaged_files_says_so_and_leaves_nothing_behind() {
+    // One Import runs at a time per process (`start_import`'s global state).
+    let _one = crate::env_lock();
+    let dir = tempfile::tempdir().unwrap();
+    let card = dir.path().join("card/DCIM");
+    let good: Vec<String> = (0..2)
+        .map(|i| {
+            let p = card.join(format!("DSC0{i:04}.JPG"));
+            write_jpeg(&p, 64, 48, i as u8 + 3);
+            p.to_string_lossy().into_owned()
+        })
+        .collect();
+    let bad: Vec<String> = (2..4u8)
+        .map(|i| {
+            let p = card.join(format!("DSC0{i:04}.ARW"));
+            let noise: Vec<u8> = (0..4096u32)
+                .map(|j| (j.wrapping_mul(2654435761) >> 13) as u8 ^ i)
+                .collect();
+            std::fs::write(&p, noise).unwrap();
+            p.to_string_lossy().into_owned()
+        })
+        .collect();
+    let tools = Tools::new(dir.path().join("lib"));
+
+    let scan = dispatch(&tools, "scan_folder", json!({ "folder": card })).unwrap();
+    assert_eq!(
+        (scan["new"].clone(), scan["damaged"].clone()),
+        (json!(2), json!(2)),
+        "{scan}"
+    );
+    let damaged: Vec<_> = scan["photos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["damaged"].is_string())
+        .collect();
+    assert_eq!(damaged.len(), 2);
+
+    let wait = || {
+        let t0 = std::time::Instant::now();
+        loop {
+            let r = dispatch(&tools, "import_result", Value::Null).unwrap();
+            if !r["running"].as_bool().unwrap() {
+                break r;
+            }
+            assert!(t0.elapsed().as_secs() < 60, "import never finished");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    };
+    // As the app did that night: the damaged ones as a second Shoot, imported last.
+    dispatch(
+        &tools,
+        "start_import",
+        json!({ "folder": card, "copy": true, "shoots": [
+            { "shoot_name": "2026-11-06_Birthday", "files": good[..1] },
+            { "shoot_name": "2026-11-06_Night", "files": bad } ] }),
+    )
+    .unwrap();
+    let last = wait();
+    let failed = last["report"]["failed"].as_array().unwrap();
+    assert_eq!(failed.len(), 2, "{last}");
+    assert!(failed
+        .iter()
+        .all(|f| f["error"].as_str().unwrap().starts_with("damaged file")));
+    let lib = dir.path().join("lib/originals");
+    let copies: Vec<String> = walk(&lib);
+    assert_eq!(
+        copies,
+        ["2026-11-06_Birthday/DSC00000.JPG"],
+        "no copy of a damaged file"
+    );
+
+    // The rest of the card, added to the Shoot that already exists.
+    let shoots = dispatch(&tools, "list_shoots", Value::Null).unwrap();
+    assert_eq!(shoots.as_array().unwrap().len(), 1, "{shoots}");
+    let id = shoots[0]["id"].clone();
+    dispatch(
+        &tools,
+        "start_import",
+        json!({ "folder": card, "copy": true, "shoot_id": id, "files": good[1..] }),
+    )
+    .unwrap();
+    let last = wait();
+    assert_eq!(last["report"]["imported"], 1, "{last}");
+    let shoots = dispatch(&tools, "list_shoots", Value::Null).unwrap();
+    assert_eq!(
+        (
+            shoots.as_array().unwrap().len(),
+            shoots[0]["photos"].clone()
+        ),
+        (1, json!(2))
+    );
+    assert_eq!(
+        walk(&lib),
+        [
+            "2026-11-06_Birthday/DSC00000.JPG",
+            "2026-11-06_Birthday/DSC00001.JPG"
+        ]
+    );
+}
+
+/// Every file under `dir`, relative to it, sorted.
+fn walk(dir: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                out.push(p.strip_prefix(dir).unwrap().to_string_lossy().into_owned());
+            }
+        }
+    }
+    out.sort();
+    out
 }
 
 /// Cull Rounds (GLOSSARY: Round): pass 2 and on mark the Picks kept or cut. A Photo's Round is

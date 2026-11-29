@@ -8,7 +8,6 @@ import { toast } from 'sonner';
 import type { SlowCall } from '../data/backend';
 
 const NAMES: Record<string, string> = {
-  agent: 'the Agent',
   cull_shoot: 'the AI cull',
   export_photos: 'Export',
   shoot_look_preview: 'Apply look preview',

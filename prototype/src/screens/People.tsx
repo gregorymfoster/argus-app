@@ -14,7 +14,6 @@ import { LIVE, openShoot } from '../data/live';
 import { call, libraryUrl } from '../data/backend';
 import { PHOTO_BY_ID } from '../data/dummy';
 import { previewUrl } from '../data/painter';
-import { Agent } from '../agent/AgentPanel';
 import { useLibrary } from '../store/library';
 import { StatusFoot } from '../ui/StatusBar';
 import {
@@ -37,7 +36,6 @@ export function PeopleScreen({ id }: { id?: string }) {
   return (
     <>
       <main className="panel main people-view">{id ? <PersonPage id={id} /> : <Overview />}</main>
-      <Agent ctx="people" chips={['@ People']} placeholder="Ask about your photos…" />
     </>
   );
 }

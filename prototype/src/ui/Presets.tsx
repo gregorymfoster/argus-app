@@ -60,7 +60,7 @@ export function PresetsPanel({ photo, recipe, look, onHover, onSet, onAuto }: Pr
     const preview = active ? applyPreset(recipe, p, 0) : applyPreset(recipe, p, slot(p) === 'look' && on ? on.amount : 1);
     const title = [hint, p.why, p.settings ? `Your Preset: ${p.settings.map((g) => GROUPS.find((x) => x.id === g)?.label ?? g).join(', ')}` : null, p.local?.length ? `Adds ${p.local.map((l) => l.mask.kind).join(' and ')} Masks` : null].filter(Boolean).join('\n');
     return (
-      <button key={p.id} className={`preset ${active ? 'on' : ''}`} aria-pressed={active} onMouseEnter={() => onHover(preview)} onFocus={() => onHover(preview)} onClick={() => pick(p)} data-testid={`preset-${p.id}`} title={title}>
+      <button key={p.id} className={`preset ${active ? 'on' : ''}`} aria-pressed={active} onMouseEnter={() => onHover(preview)} onFocus={() => onHover(preview)} onClick={() => pick(p)} data-testid={`preset-${p.id}`} data-slot={slot(p) === 'look' ? 'look' : 'adds'} title={title}>
         <PhotoView photo={photo} recipe={preview} look={look} />
         <span>{p.name}</span>
       </button>

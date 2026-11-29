@@ -126,7 +126,7 @@ fn develop_photo(
                 Some(d) => {
                     let d = match &base {
                         Some(b) => {
-                            let den = denoised(b, d.width.max(d.height))?;
+                            let den = denoised(b, d.width, d.height)?;
                             Arc::new(blended(&d, &den.rgb, amount)?)
                         }
                         None => d,
@@ -157,7 +157,7 @@ fn develop_photo(
                             lens: crate::lens::Lens::new(raw.lens.clone()),
                         };
                         drop(raw);
-                        let (den, ..) = crate::denoise::base_at(b, None)?;
+                        let den = crate::denoise::base_for(b, w, h)?;
                         let d = blended(&d, &den, amount)?;
                         Ok(d.finish_in(
                             &crate::pipeline::Look::DEFAULT,
@@ -259,9 +259,9 @@ fn demosaiced(path: &Path, long_edge: usize) -> Result<Option<Arc<Demosaiced>>> 
 
 /// The denoised base `file` at the size of a [`demosaiced`] image with long edge
 /// `long_edge` (only `rgb`, `width` and `height` are meaningful).
-fn denoised(file: &Path, long_edge: usize) -> Result<Arc<Demosaiced>> {
-    cached(file, long_edge, || {
-        let (rgb, width, height) = crate::denoise::base_at(file, Some(long_edge))?;
+fn denoised(file: &Path, width: usize, height: usize) -> Result<Arc<Demosaiced>> {
+    cached(file, width.max(height), || {
+        let rgb = crate::denoise::base_for(file, width, height)?;
         Ok(Some(Demosaiced {
             width,
             height,
@@ -297,7 +297,29 @@ fn cached(
             return Ok(Some(d));
         }
     }
-    let Some(d) = make()?.map(Arc::new) else {
+    // A bigger image of the same file already in memory, a whole multiple of this size: shrink
+    // it instead (~3 ms against a RAW decode of ~0.3 s), so the Edit screen's first Drag
+    // preview (768 from 1536) is quick. Only whole multiples: an area resize by 2 of an area
+    // resize is the same image, while 1024 to 800 would soften it (exports, denoise checks).
+    let bigger = DEMOSAICED
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(k, _)| {
+            k.path == key.path
+                && k.len == key.len
+                && k.modified == key.modified
+                && long_edge > 0
+                && k.long_edge > long_edge
+                && k.long_edge % long_edge == 0
+        })
+        .min_by_key(|(k, _)| k.long_edge)
+        .map(|(_, d)| d.clone());
+    let made = match bigger.and_then(|b| b.downsized(long_edge)) {
+        Some(d) => Some(d),
+        None => make()?,
+    };
+    let Some(d) = made.map(Arc::new) else {
         return Ok(None);
     };
     let mut cache = DEMOSAICED.lock().unwrap();

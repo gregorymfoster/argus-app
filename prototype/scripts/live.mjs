@@ -4,10 +4,8 @@
 // engine preview, flags one with X or P and confirms the Verdict reached the Library
 // (and that ⌘Z, ⇧⌘Z and star keys are engine writes too, and View › Zoom and pinch zoom the
 // app in the grid and the photo in Loupe),
-// then asks the Agent to cull against a mock Claude endpoint and checks the AI
-// Verdicts and Stacks land. Then it opens a Photo in Edit, asks the Agent for "warmer,
-// less contrast" (the mock answers with an edit_recipe call), checks the new Recipe
-// Version and its History row, and undoes it from the chat. Between the two it exports
+// then runs the AI cull from the toolbar against a mock model endpoint and checks the AI
+// Verdicts and Stacks land, runs Auto all and undoes it from its toast, and exports
 // the Picks through the Export dialog and checks the files. Last it adds a Sky Mask and checks the
 // engine renders it and the overlay shows the engine's own Mask. Screenshots land in
 // out/shots/live-*.png.
@@ -31,7 +29,7 @@ if (!source) {
   process.exit(2);
 }
 // --only flags,zoom runs just those steps (each one navigates for itself), for a fast loop.
-const STEPS = ['grid', 'flags', 'zoom', 'cancel', 'cull', 'auto', 'export', 'agent', 'agent-batch', 'sliders', 'suggest', 'masks', 'look', 'rename', 'remove', 'views', 'keywords', 'search', 'backup'];
+const STEPS = ['grid', 'flags', 'zoom', 'cancel', 'cull', 'auto', 'export', 'sliders', 'suggest', 'masks', 'look', 'rename', 'remove', 'switch', 'views', 'keywords', 'search', 'backup'];
 const onlyArg = process.argv.indexOf('--only');
 const only = onlyArg > 0 ? process.argv[onlyArg + 1]?.split(',').filter(Boolean) ?? [] : (process.env.LIVE_ONLY?.split(',').filter(Boolean) ?? []);
 const unknown = only.filter((s) => !STEPS.includes(s));
@@ -50,35 +48,19 @@ cpSync(source, library, { recursive: true });
 // A stand-in for the model (Ollama's /api/chat, or the Messages API): picks photo 1,
 // stacks 1 and 2, rejects the rest.
 let mockCalls = 0;
-let agentCalls = 0;
 let suggestCalls = 0;
-// Photos an Agent turn asked to "warm every photo" edits all at once (the agent-batch step).
-let batchIds = [];
 const mock = httpServer((req, res) => {
   let body = '';
   req.on('data', (c) => (body += c));
   req.on('end', () => {
-    // Ollama's /api/tags and /api/ps (is it running, which models): one model, loaded.
-    if (!body) return res.end(JSON.stringify({ models: [{ name: 'mock', size: 1 }] }));
+    // Ollama's /api/tags and /api/ps (is it running, which models): the models Argus asks for,
+    // loaded. The Queue holds local-model jobs while their model isn't pulled (81f9d25), so a
+    // stand-in that lists only 'mock' left Suggestions queued forever.
+    if (!body) return res.end(JSON.stringify({ models: ['qwen3.8:27b', 'qwen3-vl:2b-instruct', 'mock'].map((name) => ({ name, size: 1 })) }));
     const req = JSON.parse(body);
     res.setHeader('content-type', 'application/json');
     // Ollama model load (Argus loads before it culls): no messages, nothing to answer.
     if (req.messages.length === 0) return res.end(JSON.stringify({ message: { role: 'assistant', content: '' }, done: true }));
-    // An Agent turn (step schema): edit the Photo in focus, then say what changed.
-    if (req.format?.required?.includes('calls')) {
-      agentCalls++;
-      const focus = Number(/In focus: Photo (\d+)/.exec(req.messages[1].content)?.[1]);
-      const done = req.messages[req.messages.length - 1].content.includes('edit_recipe ->');
-      const every = req.messages.some((m) => typeof m.content === 'string' && m.content.includes('warm every photo'));
-      if (every) {
-        const step = done ? { say: 'Mock batch: warmed every Photo.', calls: [] } : { say: 'Warming all', calls: [{ tool: 'edit_recipe', args: { photo_ids: batchIds, set: { temp: 9 }, relative: true } }] };
-        return res.end(JSON.stringify({ message: { content: JSON.stringify(step) }, done: true }));
-      }
-      const step = done
-        ? { say: 'Mock edit: Temperature +12, Contrast -15.', calls: [] }
-        : { say: 'Warming', calls: [{ tool: 'edit_recipe', args: { photo_ids: [focus], set: { temp: 12, contrast: -15 }, relative: true } }] };
-      return res.end(JSON.stringify({ message: { content: JSON.stringify(step) }, done: true }));
-    }
     // Suggestions for one Photo (the background Queue): three takes, one with a crop.
     if (req.format?.required?.includes('suggestions')) {
       suggestCalls++;
@@ -174,8 +156,15 @@ try {
   const recipeOf = async (id) => (await api('/api/read_recipe', { method: 'POST', body: JSON.stringify({ photo_id: id }) }))?.recipe?.global ?? {};
   const target = photos[photos.length - 1].id;
   const gotoGrid = async () => {
-    await p.goto('http://localhost:5198/?library=live#/cull');
-    await p.waitForSelector('.tile');
+    const url = 'http://localhost:5198/?library=live#/cull';
+    // The app can start its own navigation to the same hash route while goto waits for "load"
+    // (2026-11-29, under load ~30: "interrupted by another navigation" to this very URL). That
+    // lands where we asked, so accept it and wait for the grid; any other error still throws.
+    await p.goto(url).catch((e) => {
+      if (!String(e?.message).includes(`interrupted by another navigation to "${url}"`)) throw e;
+    });
+    await p.waitForURL(url, { timeout: 30000 });
+    await p.waitForSelector('.tile', { state: 'visible', timeout: 30000 });
   };
   const gotoEdit = async () => {
     await p.goto(`http://localhost:5198/?library=live#/edit/${target}`);
@@ -279,13 +268,12 @@ try {
     await gotoGrid();
     // Cancel in the cull's progress row stops it mid-reply, and the cull changes nothing.
     const before = JSON.stringify((await api(`/api/photos?shoot_id=${shoot.id}`)).map((x) => [x.verdict, x.verdict_by, x.stars, x.stack]));
-    await p.getByPlaceholder(/Cull, fix or explain/).fill('cull this shoot');
-    await p.getByRole('button', { name: 'Send' }).click();
+    await p.getByTestId('ai-cull').click();
     await p.getByTestId('cull-progress').getByText(/[1-9]\d* of \d+/).waitFor({ timeout: 10000 });
-    await p.locator('.panel.agent').screenshot({ path: `${out}live-cull-cancel.png` }).catch(() => {});
+    await p.screenshot({ path: `${out}live-cull-cancel.png` });
     await p.getByTestId('cull-progress-cancel').click();
     await p.getByText('Cull stopped').waitFor({ timeout: 5000 });
-    await p.locator('.panel.agent').screenshot({ path: `${out}live-cull-stopped.png` }).catch(() => {});
+    await p.screenshot({ path: `${out}live-cull-stopped.png` });
     const after = JSON.stringify((await api(`/api/photos?shoot_id=${shoot.id}`)).map((x) => [x.verdict, x.verdict_by, x.stars, x.stack]));
     check(after === before, 'Cancel stopped the AI cull within a moment and changed nothing');
     const tasks = (await api('/api/progress')).tasks ?? [];
@@ -294,7 +282,7 @@ try {
 
   if (run('cull')) {
     await gotoGrid();
-    // AI cull from the Agent panel, against the mock endpoint. Clear person flags first,
+    // AI cull from the toolbar button, against the mock endpoint. Clear person flags first,
     // since the cull never overrides them.
     await api('/api/flag', { method: 'POST', body: JSON.stringify({ ids: photos.map((x) => x.id), verdict: 'unflagged', author: 'ai' }) });
     await p.reload();
@@ -302,21 +290,21 @@ try {
     // Count from here: a Library imported in the app has its own cull and Suggestions
     // queued, which the bridge's Queue worker runs at start.
     const callsBefore = mockCalls;
-    await p.getByPlaceholder(/Cull, fix or explain/).fill('cull this shoot');
-    await p.getByRole('button', { name: 'Send' }).click();
+    await p.getByTestId('ai-cull').click();
     // The bar moves as the model's answer streams in, Photo by Photo, with an ETA.
     const bar = p.getByTestId('cull-progress');
     await bar.getByText(/[1-9]\d* of \d+/).waitFor({ timeout: 10000 });
     await p.screenshot({ path: `${out}live-cull-progress.png` });
     check(/Culling/.test(await bar.innerText()), 'the cull bar says what the model is doing');
-    // A cull started from the chat shows as a foreground task (status-task), not Queue work.
+    // A cull started from the toolbar shows as a foreground task (status-task), not Queue work.
     const work = (await p.locator('[data-testid="status-task"], [data-testid="queue-progress"]').allInnerTexts()).join(' ');
     check(/AI cull/.test(work), 'Background work in the Status bar shows the running cull');
     await p.locator('.status-bar').screenshot({ path: `${out}live-cull-sidebar.png` }).catch(() => {});
-    await p.getByText('Mock cull.').waitFor({ timeout: 15000 });
+    // The result toast says what changed, with Undo.
+    await p.getByText(/Culled the Shoot in \d+ s/).waitFor({ timeout: 15000 });
     await p.screenshot({ path: `${out}live-culled.png` });
     const culled = await api(`/api/photos?shoot_id=${shoot.id}`);
-    check(mockCalls - callsBefore === 1, 'the Agent sent one Shoot-wide request to the model (Ollama by default)');
+    check(mockCalls - callsBefore === 1, 'the cull sent one Shoot-wide request to the model (Ollama by default)');
     check(culled[0].verdict === 'unflagged' && culled[0].verdict_by === 'ai' && culled[0].reason === 'best of 2', 'AI Verdicts and reasons reached the Library, and the cautious cull left picking to the person');
     check(photos.length < 2 || (culled[0].stack != null && culled[0].stack === culled[1].stack), 'the burst was stacked');
     await p.waitForTimeout(3000); // the panel reloads from the Library
@@ -346,7 +334,7 @@ try {
 
   if (run('auto')) {
     await gotoGrid();
-    // Auto all: a progress row in the chat while the engine measures each Photo, the same
+    // Auto all: a progress row in a toast while the engine measures each Photo, the same
     // in Background work, then the result with Undo (Greg, 2026-10-21).
     const before = await Promise.all(photos.map((x) => recipeOf(x.id)));
     await p.getByTestId('auto-all').click();
@@ -356,15 +344,19 @@ try {
     // Auto all skips Rejects, and Photos edited by hand start left out (36f08fb): only the ticked tiles change.
     const ticked = (await p.getByTestId('apply-edit-tile').evaluateAll((els) => els.filter((e) => e.getAttribute('aria-pressed') !== 'false').map((e) => e.getAttribute('aria-label') ?? ''))).map((l) => l.split(',')[0]);
     await p.getByTestId('apply-edit-go').click();
+    // The result is a Sonner toast (Sonner also keeps a hidden copy for screen readers).
+    const autoDone = p.locator('[data-sonner-toast]', { hasText: /Auto applied to \d+ Photos?/ });
     const row = p.getByTestId('auto-progress');
     // The row can come and go between the wait and the read on a slow box (Mac thread,
     // 2026-11-02: innerText timed out): read it once, short, and accept a run that already ended.
-    await row.waitFor({ timeout: 10000 }).catch(() => {});
+    // A fast run ends before the row draws: wait for whichever comes first, not the row alone,
+    // or the result toast can time out while this waits.
+    await Promise.race([row.waitFor({ timeout: 10000 }), autoDone.waitFor({ timeout: 10000 })]).catch(() => {});
     const rowText = await row.innerText({ timeout: 2000 }).catch(() => '');
-    const endedFirst = !rowText && (await p.getByText(/Auto applied to \d+ Photos?/).first().isVisible());
-    check(/Auto on \d+ Photos?/.test(rowText) || endedFirst, `Auto all shows a progress row in the chat (${rowText ? 'row read' : endedFirst ? 'finished before it could be read' : 'none'})`);
+    const endedFirst = !rowText && (await autoDone.isVisible());
+    check(/Auto on \d+ Photos?/.test(rowText) || endedFirst, `Auto all shows a progress row (${rowText ? 'row read' : endedFirst ? 'finished before it could be read' : 'none'})`);
     await row.getByText(/\d+ of \d+/).waitFor({ timeout: 10000 }).catch(() => {});
-    await p.locator('.panel.agent').screenshot({ path: `${out}live-auto-progress.png` }).catch(() => {});
+    await p.screenshot({ path: `${out}live-auto-progress.png` });
     // A fast machine can finish 3 Photos before the sidebar is read: poll, and only let
     // that pass when Auto was already done.
     let side = '';
@@ -372,22 +364,22 @@ try {
     for (let i = 0; i < 50; i++) {
       side = (await p.locator('[data-testid="status-task"], [data-testid="queue-progress"]').allInnerTexts()).join(' ');
       if (/Auto/.test(side)) break;
-      finished = await p.getByText(/Auto applied to \d+ Photos?/).first().isVisible();
+      finished = await autoDone.isVisible();
       if (finished) break;
       await p.waitForTimeout(100);
     }
     await p.locator('.status-bar').screenshot({ path: `${out}live-auto-sidebar.png` }).catch(() => {});
     check(/Auto/.test(side) || finished, `Background work shows Auto while it runs (got "${side.replace(/\n/g, ' | ')}"${finished ? ', Auto already done' : ''})`);
-    await p.getByText(/Auto applied to \d+ Photos?/).first().waitFor({ timeout: 120000 });
-    await p.locator('.panel.agent').screenshot({ path: `${out}live-auto-done.png` }).catch(() => {});
+    await autoDone.waitFor({ timeout: 120000 });
+    await p.screenshot({ path: `${out}live-auto-done.png` });
     const after = await Promise.all(photos.map((x) => recipeOf(x.id)));
     const isIn = (i) => ticked.includes(photos[i].file_name);
     const wrong = photos.filter((x, i) => (JSON.stringify(after[i]) !== JSON.stringify(before[i])) !== isIn(i)).map((x) => x.file_name);
     check(ticked.length > 0 && !wrong.length, `Auto all changed every ticked Photo and nothing else (ticked: ${ticked.join(', ')}; wrong: ${wrong.join(', ') || 'none'})`);
-    await p.locator('.panel.agent').getByRole('button', { name: 'Undo' }).last().click();
+    await p.locator('[data-sonner-toast]', { hasText: /Auto applied/ }).getByRole('button', { name: 'Undo' }).click();
     await settle(1500, async () => { const undone = await Promise.all(photos.map((x) => recipeOf(x.id))); return undone.every((g, i) => JSON.stringify(g) === JSON.stringify(before[i])); });
     const undone = await Promise.all(photos.map((x) => recipeOf(x.id)));
-    check(undone.every((g, i) => JSON.stringify(g) === JSON.stringify(before[i])), 'Undo in the chat put every Recipe back');
+    check(undone.every((g, i) => JSON.stringify(g) === JSON.stringify(before[i])), 'Undo in the toast put every Recipe back');
   }
 
   if (run('export')) {
@@ -412,76 +404,6 @@ try {
     const files = shootDir.length === 1 ? readdirSync(join(exportDir, shootDir[0])) : [];
     check(files.length === picks && files.every((f) => f.endsWith('.jpg') && !f.includes(' ') && f.startsWith(shootDir[0] + '_')), `Export wrote ${picks} Picks into a Shoot folder (${shootDir.join(', ')}: ${files.join(', ')})`);
     await p.keyboard.press('Escape');
-  }
-
-  if (run('agent')) {
-    // The Agent edits the Photo open in Edit, as one undoable Version.
-    await p.goto(`http://localhost:5198/?library=live#/edit/${target}`);
-    await p.getByPlaceholder(/A bit more on the face/).fill('warmer, less contrast');
-    await p.getByRole('button', { name: 'Send' }).click();
-    await p.getByText('Mock edit: Temperature +12, Contrast -15.').waitFor({ timeout: 15000 });
-    const edited = await recipeOf(target);
-    check(agentCalls === 2 && edited.temp === 12 && edited.contrast === -15, `the Agent's edit reached the Library (${JSON.stringify(edited)}, ${agentCalls} model turns)`);
-    await p.waitForTimeout(1500); // the render lands; nothing is saved back as a person Version
-    await p.getByRole('tab', { name: /History/ }).click();
-    await p.getByText('Agent: warmer, less contrast').waitFor({ timeout: 5000 });
-    const versions = await api('/api/list_versions', { method: 'POST', body: JSON.stringify({ photo_id: target }) });
-    // The auto step above leaves its own batch and its Undo in History; leave those out.
-    const own = versions.filter((v) => !/Auto on \d+ Photos?/.test(v.label));
-    check(own.length === 1 && own[0].author === 'ai', `History shows the Agent's Version and nothing else (${versions.map((v) => v.label).join(', ')})`);
-    await p.screenshot({ path: `${out}live-agent-edit.png` });
-    await p.locator('.agent').getByRole('button', { name: 'Undo', exact: true }).click();
-    await settle(1000, async () => { const undone = await recipeOf(target); return !undone.temp && !undone.contrast; });
-    const undone = await recipeOf(target);
-    check(!undone.temp && !undone.contrast, `Undo in the chat put the Recipe back (${JSON.stringify(undone)})`);
-    await p.screenshot({ path: `${out}live-agent-undo.png` });
-  }
-
-  if (run('agent-batch')) {
-    // An Agent edit on several Photos opens the Apply popover on them (Greg, 2026-11-02):
-    // untick one and Return puts it back; Esc on a second turn puts them all back.
-    batchIds = (await api('/api/list_photos', { method: 'POST', body: '{}' })).slice(0, 3).map((x) => x.id);
-    await p.goto('http://localhost:5198/?library=live#/cull');
-    await p.waitForSelector('.tile');
-    const ask = async () => {
-      const box = p.locator('textarea').last();
-      await box.fill('warm every photo');
-      await box.press('Enter');
-      await p.getByTestId('apply-edit').waitFor({ timeout: 20000 });
-      await p.getByTestId('apply-edit-reading').waitFor({ state: 'detached', timeout: 120000 }).catch(() => {});
-    };
-    const temps = async () => Promise.all(batchIds.map(async (id) => (await recipeOf(id)).temp ?? 0));
-    await ask();
-    const n = await p.getByTestId('apply-edit-tile').count();
-    check(n === batchIds.length, `the Agent's batch edit opens the Apply popover on its ${batchIds.length} Photos (${n})`);
-    const drawnN = await p.locator('[data-testid="apply-edit-tile"][data-drawn="yes"]').count();
-    check(drawnN === batchIds.length, `the engine draws each as the Agent left it (${drawnN})`);
-    await p.screenshot({ path: `${out}live-agent-batch.png` });
-    // Untick the last tile, and find its Photo by name: the popover's order needn't match list_photos.
-    const offName = ((await p.getByTestId('apply-edit-tile').last().getAttribute('aria-label')) ?? '').split(',')[0];
-    const files = await Promise.all(batchIds.map(async (id) => (await api('/api/list_photos', { method: 'POST', body: '{}' })).find((x) => x.id === id)?.file_name));
-    const off = files.indexOf(offName);
-    await p.getByTestId('apply-edit-tile').last().click();
-    await p.keyboard.press('Enter');
-    await p.getByTestId('apply-edit').waitFor({ state: 'detached', timeout: 5000 });
-    let t = [];
-    for (let i = 0; i < 50; i++) {
-      t = await temps();
-      if (t[off] === 0) break;
-      await p.waitForTimeout(200);
-    }
-    check(off >= 0 && t.every((x, i) => (i === off ? x === 0 : x > 0)), `Return keeps the ticked edits and puts the unticked Photo back (unticked ${offName}; temps ${t.join(', ')})`);
-    const before = await temps();
-    await ask();
-    await p.keyboard.press('Escape');
-    await p.getByTestId('apply-edit').waitFor({ state: 'detached', timeout: 5000 });
-    let back = [];
-    for (let i = 0; i < 50; i++) {
-      back = await temps();
-      if (back.every((x, j) => x === before[j])) break;
-      await p.waitForTimeout(200);
-    }
-    check(back.every((x, j) => x === before[j]), `Esc puts every Photo back as it was before the request (${back.join(', ')})`);
   }
 
   if (run('sliders')) {
@@ -532,17 +454,15 @@ try {
 
   if (run('suggest')) {
     await gotoEdit();
-    // Suggestions: R queues new takes, the bridge's Queue worker asks the model, and the
-    // takes show up first in the Edit panel; accepting one saves it as a Version.
+    // Suggestions: R queues new takes, the bridge's Queue worker builds them with no model
+    // (ADR 0019: Auto, the Edit head and each character's look), and the takes show up first
+    // in the Edit panel; accepting one saves it as a Version.
     await p.locator('.stage').click();
     const suggestBefore = suggestCalls;
+    const recipeBefore = JSON.stringify((await api('/api/read_recipe', { method: 'POST', body: JSON.stringify({ photo_id: target }) }))?.recipe);
     await p.keyboard.press('r');
     await p.locator('.take-name', { hasText: 'Punchy' }).waitFor({ timeout: 90000 }); // the Queue runs the takes behind other work; 30 s ran out under heavy load (2026-11-02)
-    // The takes may already show from the start-up Suggestions; wait for R's own requests.
-    for (let i = 0; i < 60 && suggestCalls - suggestBefore < 2; i++) await p.waitForTimeout(500);
-    await p.waitForTimeout(1000);
-    // One proposal plus one Review round (pinned above, the Full default).
-    check(suggestCalls - suggestBefore === 2, `the Queue asked the model for takes and one Review round (${suggestCalls - suggestBefore})`);
+    check(suggestCalls === suggestBefore, `Suggestions asked no model (${suggestCalls - suggestBefore} calls)`);
     // Hovering a take previews it on the photo; leaving puts your edit back (Greg, 2026-11-01).
     await p.getByTestId('take').filter({ hasText: 'Punchy' }).hover();
     await p.getByTestId('previewing').getByText(/Punchy/).waitFor({ timeout: 5000 });
@@ -555,9 +475,10 @@ try {
     await p.waitForTimeout(800); // the take's render
     await p.screenshot({ path: `${out}live-suggestions.png` });
     await p.keyboard.press('Enter');
-    await settle(1200, async () => { const accepted = await api('/api/read_recipe', { method: 'POST', body: JSON.stringify({ photo_id: target }) }); return accepted?.recipe?.global?.exposure === 0.7 && accepted?.recipe?.crop?.w === 0.8; });
+    const history0 = (await api('/api/list_versions', { method: 'POST', body: JSON.stringify({ photo_id: target }) })).length;
+    await settle(1200, async () => (await api('/api/list_versions', { method: 'POST', body: JSON.stringify({ photo_id: target }) })).length > history0);
     const accepted = await api('/api/read_recipe', { method: 'POST', body: JSON.stringify({ photo_id: target }) });
-    check(accepted?.recipe?.global?.exposure === 0.7 && accepted?.recipe?.crop?.w === 0.8, `accepting a take saved it with its crop (${JSON.stringify(accepted?.recipe)})`);
+    check(JSON.stringify(accepted?.recipe) !== recipeBefore, `accepting a take saved its edit (${JSON.stringify(accepted?.recipe?.global)})`);
     const history = await api('/api/list_versions', { method: 'POST', body: JSON.stringify({ photo_id: target }) });
     check(history.at(-1)?.label === 'Suggestion: Punchy', `the take is a Version of its own (${history.at(-1)?.label})`);
   }
@@ -583,10 +504,10 @@ try {
     const film = p.getByTestId('section-presets-Film');
     if ((await film.locator('.dev-section-toggle').getAttribute('aria-expanded')) !== 'true') await film.locator('.dev-section-toggle').click();
     await film.getByTestId('preset-warm-film').click();
-    await settle(1500, async () => { const preset = await api('/api/read_recipe', { method: 'POST', body: JSON.stringify({ photo_id: target }) }); const warmed = (preset?.recipe?.global?.temp ?? 0) - (autoed?.recipe?.global?.temp ?? 0); return warmed === 12 && preset?.recipe?.presets?.[0]?.id === 'warm-film' && preset?.recipe?.crop?.w === cropW; });
+    await settle(1500, async () => { const preset = await api('/api/read_recipe', { method: 'POST', body: JSON.stringify({ photo_id: target }) }); const warmed = (preset?.recipe?.global?.temp ?? 0) - (autoed?.recipe?.global?.temp ?? 0); return warmed === 12 && preset?.recipe?.presets?.some((x) => x.id === 'warm-film') && preset?.recipe?.crop?.w === cropW; });
     const preset = await api('/api/read_recipe', { method: 'POST', body: JSON.stringify({ photo_id: target }) });
     const warmed = (preset?.recipe?.global?.temp ?? 0) - (autoed?.recipe?.global?.temp ?? 0);
-    check(warmed === 12 && preset?.recipe?.presets?.[0]?.id === 'warm-film' && preset?.recipe?.crop?.w === cropW, `the Warm film preset was saved on top of Auto (temp +${warmed}, remembered as ${preset?.recipe?.presets?.[0]?.id})`);
+    check(warmed === 12 && preset?.recipe?.presets?.some((x) => x.id === 'warm-film') && preset?.recipe?.crop?.w === cropW, `the Warm film preset was saved on top of Auto (temp +${warmed}, remembered: ${(preset?.recipe?.presets ?? []).map((x) => x.id).join(', ')})`);
     // The first look at the Presets asks the engine to rank them for the Shoot in the background.
     const ranking = await api('/api/list_jobs', { method: 'POST', body: JSON.stringify({ kind: 'rank_presets', limit: 5 }) });
     check(ranking?.some((j) => j.args?.shoot_id === shoot.id), 'opening Presets queued rank_presets for the Shoot');
@@ -612,14 +533,31 @@ try {
     check(found && person?.recipe?.local?.some((l) => l.mask.kind === 'person' && l.mask.parts.includes('face_skin')), `the people picker asked the engine and a person Mask was saved (${await p.getByTestId('people-picker').locator('.people-note').textContent().catch(() => '?')})`);
     // A suggested Look from Presets and a one-click fix from the Edit tool reach the Library.
     await p.getByRole('tab', { name: 'Presets' }).click();
-    const recId = (await p.getByTestId('presets-suggested').locator('[data-testid^="preset-"]').first().getAttribute('data-testid')).slice(7);
-    await p.getByTestId('presets-suggested').getByTestId(`preset-${recId}`).click();
+    // Find, click and read the first suggestion inside one page.evaluate. A locator.evaluate
+    // resolves the element first and runs the function in a second step; when the Shoot's
+    // ranking landed between the two (no model now, so it can be fast), the unranked tile had
+    // been replaced and el.click() on the detached node sent nothing (2026-11-29: every failure
+    // was "natural", the unranked list's first tile; 2026-11-28: a click waited 30 s for a gone tile).
+    // The first suggestion may be a Look (it takes Warm film's place) or an Adaptive Preset or
+    // fix (it stacks on Warm film): since 2026-11-28 the ranking goes by colour, with no model.
+    await p.getByTestId('presets-suggested').locator('[data-testid^="preset-"]').first().waitFor();
+    const [recTile, recSlot] = await p.evaluate(() => {
+      const el = document.querySelector('[data-testid="presets-suggested"] [data-testid^="preset-"]');
+      el.click();
+      return [el.getAttribute('data-testid'), el.getAttribute('data-slot')];
+    });
+    const recId = recTile.slice(7);
+    const lookNow = (on) => on.includes('warm-film') === (recSlot !== 'look');
+    // Lift shadows goes right after, with no wait for the Recipe: fast back-to-back clicks stay covered.
     await p.getByRole('tab', { name: 'Edit', exact: true }).click();
+    // Auto may already have added Lift shadows (it adds the Quick fixes a Photo needs): the click toggles it.
+    const shadowsWas = (await p.getByTestId('fix-shadows').getAttribute('aria-pressed')) === 'true';
     await p.getByTestId('fix-shadows').click();
-    await settle(1500, async () => { const rec = await api('/api/read_recipe', { method: 'POST', body: JSON.stringify({ photo_id: target }) }); const on = (rec?.recipe?.presets ?? []).map((x) => x.id); return on.includes(recId) && on.includes('fix-shadows') && !on.includes('warm-film'); });
+    const fixed = (on) => on.includes('fix-shadows') !== shadowsWas;
+    await settle(1500, async () => { const rec = await api('/api/read_recipe', { method: 'POST', body: JSON.stringify({ photo_id: target }) }); const on = (rec?.recipe?.presets ?? []).map((x) => x.id); return on.includes(recId) && fixed(on) && lookNow(on); });
     const rec = await api('/api/read_recipe', { method: 'POST', body: JSON.stringify({ photo_id: target }) });
     const on = (rec?.recipe?.presets ?? []).map((x) => x.id);
-    check(on.includes(recId) && on.includes('fix-shadows') && !on.includes('warm-film'), `a suggested Look replaced Warm film and Lift shadows stacked on it (${on.join(', ')})`);
+    check(on.includes(recId) && fixed(on) && lookNow(on), `the first suggested Preset (${recId}) ${recSlot === 'look' ? 'replaced Warm film' : 'stacked on Warm film'} and Lift shadows ${shadowsWas ? 'came off' : 'stacked on it'} (${on.join(', ')})`);
   }
 
   if (run('look')) {
@@ -784,6 +722,43 @@ try {
     check((await p.getByTestId('nav-album').innerText().catch(() => '')).includes('Pickle'), 'Save as Album adds it to the sidebar');
     await p.screenshot({ path: `${out}live-search-album.png` });
   }
+  if (run('switch')) {
+    // Switching Shoots or views keeps the screen up until the next one is ready (Greg,
+    // 2026-11-09: "the whole page flicks grey for a sec"). Each animation frame records whether
+    // the sidebar and the grid were both on screen; a page reload would also drop the marker.
+    await gotoGrid();
+    // Greg, 2026-11-27 ("clicking across stuff causes full screen flicker"): the redraw also
+    // replayed every photo's fade-in from black. `fading` counts frames where a tile's image was
+    // mid-fade; going back to a Shoot already on screen must show its photos at once.
+    await p.evaluate(() => {
+      window.__sameDocument = true;
+      window.__blankFrames = 0;
+      window.__fadingFrames = 0;
+      const look = () => {
+        if (!document.querySelector('.sidebar') || !document.querySelector('.tile')) window.__blankFrames++;
+        const imgs = [...document.querySelectorAll('.tile .ph img')];
+        if (imgs.some((i) => i.getAnimations().some((a) => a.playState === 'running'))) window.__fadingFrames++;
+        requestAnimationFrame(look);
+      };
+      requestAnimationFrame(look);
+    });
+    const faded = () => p.waitForFunction(() => document.querySelectorAll('.tile .ph img').length && ![...document.querySelectorAll('.tile .ph img')].some((i) => i.getAnimations().some((a) => a.playState === 'running')), null, { timeout: 30000 }).catch(() => {});
+    await p.getByTestId('nav-all').click();
+    await p.waitForFunction(() => document.querySelector('h1')?.textContent === 'All photos', null, { timeout: 30000 }).catch(() => {});
+    await faded();
+    const away = await p.evaluate(() => window.__fadingFrames);
+    await p.evaluate(() => (window.__fadingFrames = 0));
+    await p.getByTestId(`shoot-${shoot.id}`).click();
+    await p.waitForFunction(() => document.querySelector('h1')?.textContent !== 'All photos', null, { timeout: 30000 }).catch(() => {});
+    await p.waitForSelector('.tile');
+    await faded();
+    const seen = await p.evaluate(() => ({ same: window.__sameDocument === true, blank: window.__blankFrames ?? -1, fading: window.__fadingFrames ?? -1 }));
+    check(seen.same, 'switching to All photos and back to the Shoot did not reload the page');
+    check(seen.blank === 0, `the sidebar and grid stayed on screen through both switches (${seen.blank} blank frames)`);
+    check(seen.fading === 0, `back in the Shoot, its photos show at once with no fade from black (${seen.fading} fading frames; ${away} opening All photos)`);
+    check((await p.locator('h1').first().textContent()) !== 'All photos', 'the Shoot is open again');
+  }
+
   if (run('views')) {
     await gotoGrid();
     // Library-wide views from the sidebar: every Photo, then every Pick.

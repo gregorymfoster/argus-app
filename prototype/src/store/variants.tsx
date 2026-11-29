@@ -15,8 +15,8 @@ export interface Decision {
 }
 
 // Example shape, kept for the next round:
-// { id: 'agent', screens: ['cull'], question: 'Where does the Agent live?',
-//   options: [{ id: 'side', label: 'Side panel', note: '…' }, { id: 'dock', label: 'Bottom dock', note: '…' }] }
+// { id: 'grid', screens: ['cull'], question: 'How dense is the grid?',
+//   options: [{ id: 'cozy', label: 'Cozy', note: '…' }, { id: 'dense', label: 'Dense', note: '…' }] }
 export const DECISIONS: Decision[] = [];
 
 const DECISION_BY_ID: Record<string, Decision> = Object.fromEntries(DECISIONS.map((d) => [d.id, d]));

@@ -39,12 +39,32 @@ What made the difference, biggest first:
 7. `eye_flags` reads one query for the Shoot instead of one per Photo (10 ms to under 1 ms at 1,000 Photos).
 8. Memoised grid tiles. A P or X re-rendered every tile on screen with its context menu and tooltips; now only the tiles whose flag, stars or selection changed do. Flagging 30 Photos in a row: 1,480 ms of script down to 540 ms (about 50 to 18 ms a keypress in the cloud). Tile handlers go through the screen's latest state (`act` in Cull.tsx) and the context menu is built when it opens, so a tile that skipped a render never acts on an old selection.
 
+## Edit sliders: drag-to-pixel, 2026-11-09
+
+Greg (2026-11-09): moving the Color mixer Hue slider, the photo lagged behind. Every change re-rendered the full 1536 px edit view, one render at a time; with Clarity, Texture and Sharpening on, that render alone is 190 to 250 ms in the cloud (60 ms without them), so the photo updated two or three times a second.
+
+Now every change first renders a **Drag preview** at 768 px (`DRAG_PREVIEW_EDGE`, `useLiveRender` in `prototype/src/data/liveEdit.ts`), shrunk from the 1536 px image already in memory (`Demosaiced::downsized`, ~3 ms, no second RAW decode), and the full render replaces it 120 ms after the change rests (`SETTLE_MS`). The two run in separate lanes and a render older than what's on screen is dropped. Opening a Photo goes straight to the full render.
+
+`just drag-latency` measures it: real pointer drags on the orange Hue slider in Chromium against `argus serve`, each frame timed from the pointer move that made its value to its pixels on screen, 5 drags x 2 sample RAWs per Recipe. Playwright only delivers ~12 to 20 moves a second on the 4-core cloud box, so frames/s is capped by the input rate there. Cloud, 2026-11-09, median of 10 drags (min to max of the per-drag medians):
+
+| | before | after |
+|---|---|---|
+| Plain Recipe: frame age | 234 ms (215 to 266) | 129 ms (120 to 140) |
+| Plain Recipe: photo updates / s | 8 (7 to 9) | 15 (14 to 17) |
+| Greg's look + Clarity, Texture, Sharpening: frame age | 487 ms (439 to 556) | 193 ms (172 to 208) |
+| Same: photo updates / s | 3 (2 to 3) | 9 (8 to 10) |
+| Look: let go to the sharp render | 529 ms (331 to 746) | 529 ms (445 to 575) |
+| Plain: let go to the sharp render | 178 ms (119 to 284) | 261 ms (224 to 321) |
+
+The limiter during a drag is now the browser side (data URL transfer and JPEG decode) plus the engine's effects at 768 px. Letting go costs one 120 ms rest more for cheap Recipes. Not yet measured on the Mac (WebKit, M4 Max).
+
 ## Rules
 
 - Poll through `usePoll` or `whileShown`, never a bare `setInterval`: they pause while the window is hidden and skip unchanged answers.
 - Grid-sized images use `size="tile"` on `PhotoView` (the 480 px thumbnail). Large views keep `thumb` or `full`.
 - No `backdrop-filter` or CSS `filter` on anything repeated per tile. An identity filter is left off the `<img>`.
 - A command a screen calls for a whole Shoot does one query, not one per Photo.
+- Anything that re-renders the Edit photo on every change goes through `useLiveRender`, so drags get the Drag preview; measure with `just drag-latency` before and after.
 - Grid tiles stay memoised: pass data props that keep their identity (no fresh objects or arrays per render) and route handlers through `act`.
 
 ## Not done yet, with what they'd buy

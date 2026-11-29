@@ -1,5 +1,5 @@
 use argus_engine::compute::Compute;
-use argus_engine::library::{Author, ImportOptions, Library, PhotoFilter, Verdict};
+use argus_engine::library::{Author, Library, PhotoFilter, Verdict};
 use argus_engine::recipe::Recipe;
 use argus_engine::tools::Tools;
 use argus_engine::{decode, develop, embedded_preview, jpeg_dimensions, DevelopOptions, RgbImage};
@@ -87,7 +87,8 @@ enum Cmd {
         #[arg(long)]
         naming: Option<String>,
     },
-    /// Call any tool-layer tool (as the Agent and MCP do) with JSON arguments. Prints JSON
+    /// Call any tool-layer tool (as the UI and MCP do), or an app command such as
+    /// `suggest_name` (as `argus serve` does), with JSON arguments. Prints JSON
     /// parts; JPEG parts are written to --out (numbered when there are several).
     /// e.g. `argus tool render_photo '{"photo_id":3}' --library L --out out/p3.jpg`
     Tool {
@@ -245,24 +246,6 @@ enum Cmd {
         shoot: Option<i64>,
         /// How much of the Mac a local model may take: gentle (default, for while you work),
         /// balanced, or full (overnight). Default: $ARGUS_COMPUTE or gentle.
-        #[arg(long)]
-        compute: Option<Compute>,
-    },
-    /// Ask the Agent to do something in plain words ("warmer, less contrast"); it edits
-    /// through the tool layer as one undoable batch and prints what it did (JSON).
-    Agent {
-        prompt: String,
-        #[arg(long)]
-        library: PathBuf,
-        /// The Photo in focus (as if open in Edit).
-        #[arg(long)]
-        photo: Option<i64>,
-        /// Shoot id; defaults to the Photo's Shoot, else the newest.
-        #[arg(long)]
-        shoot: Option<i64>,
-        /// ollama | claude-code | claude-api (default: $ARGUS_PROVIDER or ollama)
-        #[arg(long)]
-        provider: Option<String>,
         #[arg(long)]
         compute: Option<Compute>,
     },
@@ -450,20 +433,23 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             compute,
         } => {
             let mut lib = Library::open(&library)?;
-            let report = lib.import(
-                &folder,
-                &ImportOptions {
-                    shoot_name: shoot,
-                    preview_long_edge,
-                    max_in_flight,
-                    files: None,
-                    raw_only,
-                    copy: copy || (!in_place && argus_engine::library::is_on_card(&folder)),
-                    camera_previews: true,
-                    run: None,
-                    resume: None,
-                },
-            )?;
+            // The same Import as the app's: a resumable Run, then the work that follows
+            // queued for the app's Queue (Analyzers, Backup places).
+            let request = argus_engine::tools::ImportRequest {
+                folder: folder.to_string_lossy().into_owned(),
+                shoot_name: shoot,
+                raw_only,
+                copy: Some(copy || (!in_place && argus_engine::library::is_on_card(&folder))),
+                preview_long_edge,
+                max_in_flight: Some(max_in_flight),
+                ..Default::default()
+            };
+            let report = match argus_engine::tools::import_files(&mut lib, request)? {
+                argus_engine::tools::ImportOutcome::Imported(r) => r,
+                argus_engine::tools::ImportOutcome::WaitingForCard { .. } => {
+                    return Err("the folder is not connected".into())
+                }
+            };
             let mut out = serde_json::to_value(&report)?;
             if let (false, Some(id)) = (camera_previews, report.shoot_id) {
                 let compute = compute.unwrap_or_else(Compute::from_env);
@@ -627,7 +613,14 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             out,
         } => {
             let args: serde_json::Value = serde_json::from_str(&args)?;
-            print_parts(Tools::new(&library).call(&name, args)?, &out)?;
+            let tools = Tools::new(&library);
+            if Tools::specs().iter().any(|s| s.name == name) {
+                print_parts(tools.call(&name, args)?, &out)?;
+            } else {
+                // The app's own commands (suggest_name, thumbnail, ...), as `argus serve` runs them.
+                let v = argus_engine::commands::dispatch(&tools, &name, args)?;
+                println!("{}", serde_json::to_string_pretty(&v)?);
+            }
         }
         Cmd::Cull {
             library,
@@ -660,28 +653,6 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             v["total_ms"] = serde_json::json!(ms(t));
             println!("{v}");
         }
-        Cmd::Agent {
-            prompt,
-            library,
-            photo,
-            shoot,
-            provider,
-            compute,
-        } => {
-            let ask = argus_engine::agent::Ask {
-                prompt,
-                shoot_id: shoot,
-                photo_id: photo,
-                provider,
-                compute,
-                ..Default::default()
-            };
-            let t = Instant::now();
-            let reply = argus_engine::agent::run(&Tools::new(&library), &ask)?;
-            let mut v = serde_json::to_value(&reply)?;
-            v["total_ms"] = serde_json::json!(ms(t));
-            println!("{}", serde_json::to_string_pretty(&v)?);
-        }
         Cmd::Work {
             library,
             once,
@@ -693,7 +664,11 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             Library::open(&library)?.requeue_stale_jobs()?;
             let pause = || std::thread::sleep(std::time::Duration::from_secs(2));
             let mut rounds = Rounds::default();
-            let opts = TickOptions { drain, compute };
+            let opts = TickOptions {
+                drain,
+                compute,
+                ..Default::default()
+            };
             loop {
                 match rounds.tick(&tools, opts)? {
                     Tick::Ran { job, .. } => println!("{}", serde_json::to_string(&job)?),
@@ -842,7 +817,6 @@ fn main() -> ExitCode {
         Cmd::Serve { .. }
             | Cmd::Mcp { .. }
             | Cmd::Cull { .. }
-            | Cmd::Agent { .. }
             | Cmd::Work { .. }
             | Cmd::Tool { .. }
             | Cmd::Import { .. }

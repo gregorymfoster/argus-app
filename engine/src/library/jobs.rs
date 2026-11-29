@@ -81,6 +81,12 @@ pub struct Claim<'a> {
     pub held_below: i64,
     /// Shoots whose jobs go first and skip `held`, save the kinds listed with them.
     pub first: Option<(&'a [super::ShootId], &'a [&'a str])>,
+    /// Kinds that can't run at all now, whatever their priority or Shoot: local model work
+    /// while the model is missing. A job that names another Provider still runs.
+    pub blocked: &'a [&'a str],
+    /// The worker's lane: only these kinds (`Some((kinds, true))`), or every kind but these
+    /// (`Some((kinds, false))`). None takes any kind.
+    pub lane: Option<(&'a [&'a str], bool)>,
 }
 
 /// One kind of a Shoot's jobs ([`Library::shoot_jobs`]).
@@ -241,6 +247,8 @@ impl Library {
             held,
             held_below,
             first: None,
+            blocked: &[],
+            lane: None,
         })
     }
 
@@ -268,7 +276,16 @@ impl Library {
         let hold = format!(
             " AND (priority >= ?2 OR kind NOT IN ({}) OR ({JOB_SHOOT} IN ({first}) AND kind NOT IN ({first_held})))",
             list(c.held)
-        );
+        ) + &format!(
+            " AND (kind NOT IN ({}) OR IFNULL(json_extract(args, '$.provider'), 'ollama') != 'ollama')",
+            list(c.blocked)
+        ) + &c.lane.map_or(String::new(), |(kinds, only)| {
+            format!(
+                " AND kind {} ({})",
+                if only { "IN" } else { "NOT IN" },
+                list(kinds)
+            )
+        });
         let tx = self.db.transaction().map_err(db_err)?;
         let next: Option<Job> = tx
             .query_row(

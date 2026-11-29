@@ -4,7 +4,8 @@
 
 import type { Adjust, Recipe } from '../domain/types';
 import { toast } from 'sonner';
-import type { Action, ChatMessage } from '../store/library';
+import type { Action } from '../store/library';
+import { TaskProgress } from '../ui/Progress';
 import { LIVE, asPerson } from './live';
 import { FIXES } from '../domain/presets';
 
@@ -51,10 +52,12 @@ export function autoAction(ids: string[], recipeOf: (id: string) => Recipe, onDo
 }
 
 /**
- * Auto from a screen (Auto all, ⇧A, the Shoot menu, ⌘K): one undoable step, and an entry in
- * the Shoot's chat like an AI cull's: the engine's progress row while it measures each Photo,
- * then what it did, with Undo.
+ * Auto from a screen (Auto all, ⇧A, the Shoot menu, ⌘K): one undoable step. The engine's
+ * progress row shows in a toast while it measures each Photo, then the toast says what it did,
+ * with Undo.
  */
+const PROGRESS = 'auto-progress';
+
 export function runAuto(ids: string[], recipeOf: (id: string) => Recipe, dispatch: (a: Action) => void) {
   if (!ids.length) return;
   let applied = ids.length;
@@ -63,26 +66,24 @@ export function runAuto(ids: string[], recipeOf: (id: string) => Recipe, dispatc
     applied = n;
     fixes = f;
   });
-  dispatch(action);
+  // The result toast below says what Auto did, with Undo: no generic one from the store.
+  dispatch(action.type === 'batch' ? { ...action, quiet: true } : action);
   const what = (n: number) => `${n} Photo${n === 1 ? '' : 's'}`;
-  const msgId = `auto-${Date.now()}`;
   const t0 = performance.now();
-  const say = (patch: Partial<ChatMessage>) => dispatch({ type: 'chat/patch', ctx: 'cull', msgId, patch });
-  dispatch({ type: 'chat/push', ctx: 'cull', msg: { id: msgId, role: 'agent', steps: [{ label: `Auto on ${what(ids.length)}`, ms: 0, done: false, task: 'auto' }] } });
-  const finish = (batch: number | null) => {
+  if (action.type === 'engine/saved') toast(<TaskProgress kind="auto" label={`Auto on ${what(ids.length)}`} testId="auto-progress" cancel />, { id: PROGRESS, duration: Infinity });
+  const finish = () => {
+    // Sonner can't turn a toast drawn from JSX into a plain one in place: a new toast replaces it.
+    toast.dismiss(PROGRESS);
     const secs = ((performance.now() - t0) / 1000).toFixed(1);
     // Cancel stops between Photos; the ones done keep their Auto, undoable as one step.
     const stopped = applied < ids.length;
-    say({
-      steps: [{ label: `${stopped ? 'Auto stopped' : 'Auto'} on ${what(ids.length)} ·${secs}s`, ms: 0, done: true, stopped }],
-      text: stopped ? `Stopped after ${what(applied)} of ${ids.length}: Auto applied to those, the rest are as they were.` : `Auto applied to ${what(ids.length)}: exposure, tone and white balance from each one's own light${fixes.length ? `, plus gentle Quick fixes where they fit (${fixesLine(fixes)})` : ''}.`,
-      actions: applied ? [{ label: 'Undo', kind: 'undo', batch: batch ?? undefined }] : [],
-    });
-    toast(stopped ? `Auto stopped after ${what(applied)}` : `Auto applied to ${what(ids.length)}`, { id: 'argus', description: applied ? '⌘Z undoes it.' : undefined });
+    const title = stopped ? `Auto stopped after ${what(applied)} of ${ids.length}` : `Auto applied to ${what(ids.length)} in ${secs} s`;
+    const description = stopped ? 'Auto applied to those; the rest are as they were.' : `Exposure, tone and white balance from each one's own light${fixes.length ? `, plus gentle Quick fixes where they fit (${fixesLine(fixes)})` : ''}.`;
+    toast(title, { id: 'argus', duration: 12000, description, action: applied ? { label: 'Undo', onClick: () => dispatch({ type: 'undo' }) } : undefined });
   };
-  if (action.type !== 'engine/saved') return finish(null);
+  if (action.type !== 'engine/saved') return finish();
   action.batch.then(
-    (w) => finish(w.batch),
-    (e) => say({ steps: [{ label: 'Auto failed', ms: 0, done: true, failed: true }], text: String(e).replace(/^Error: /, '') }),
+    () => finish(),
+    (e) => (toast.dismiss(PROGRESS), toast.error('Auto failed', { id: 'argus', description: String(e).replace(/^Error: /, '') })),
   );
 }

@@ -7,7 +7,7 @@
 //!   reference's style is a Look, and each Suggestion puts this Photo under that Look with
 //!   its own Corrections and crop, so frames shot in different light still match.
 
-use crate::agent::{Chat, Msg, Role};
+use crate::chat::{Chat, Msg, Role};
 use crate::compute::Compute;
 use crate::library::{JobStatus, Library, PhotoId};
 use crate::masks::Coverage;
@@ -37,6 +37,18 @@ pub const MAX_REPLY_TOKENS: u32 = 2048;
 /// show what went wrong, not a looped reply's thousands of tokens read again.
 const ECHO_CHARS: usize = 1200;
 const PREVIEW_EDGE: u32 = 1024;
+
+/// The Provider Suggestions run on: a cloud one the person chose, else no model (`rules`):
+/// every take starts from Auto, the Edit head, the Adaptive layer and the character's look,
+/// which scored as well as a model on the edit bench (139 cases, 10.34/9.59 dE at 2 s a
+/// Photo; Greg 2026-11-28, ADR 0019). Local, there is no model for them.
+pub fn provider(asked: Option<&str>) -> String {
+    let env = std::env::var("ARGUS_PROVIDER").ok();
+    match asked.or(env.as_deref()) {
+        None | Some("ollama") => "rules".into(),
+        Some(p) => p.into(),
+    }
+}
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -659,7 +671,7 @@ fn ask(chat: &dyn Chat, system: &str, msg: Msg) -> Result<Proposals> {
             Err(e) if attempt == 0 && e.0.contains("output tokens without finishing") => {
                 eprintln!("argus suggest: {e}; asking again for a shorter reply");
                 convo.push(Msg {
-                    role: Role::Agent,
+                    role: Role::Model,
                     text: "(reply cut off at the length limit)".into(),
                     images: vec![],
                 });
@@ -678,7 +690,7 @@ fn ask(chat: &dyn Chat, system: &str, msg: Msg) -> Result<Proposals> {
             Ok(p) => return Ok(p),
             Err(e) => {
                 convo.push(Msg {
-                    role: Role::Agent,
+                    role: Role::Model,
                     text: raw.chars().take(ECHO_CHARS).collect(),
                     images: vec![],
                 });
@@ -1174,7 +1186,7 @@ mod tests {
         assert_eq!(p.suggestions.len(), 1);
         let seen = chat.0.lock().unwrap();
         let echoed = &seen[1][1];
-        assert_eq!(echoed.role, Role::Agent);
+        assert_eq!(echoed.role, Role::Model);
         assert!(echoed.text.chars().count() <= ECHO_CHARS);
     }
 

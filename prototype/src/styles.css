@@ -78,6 +78,8 @@
      chips (Greg, 2026-10-18: lighter, gentler outlines, fewer borders). Hover lifts the tint. */
   --fill: rgb(255 255 255 / 0.05);
   --fill-hover: rgb(255 255 255 / 0.085);
+  /* The quiet tick on an Import tile Argus ticked for you: a dark chip a white check reads on over any photo. */
+  --tick-quiet: rgb(0 0 0 / 0.55);
   --press: rgb(255 255 255 / 0.07);
   --selected: rgb(255 255 255 / 0.06);
   /* Claude's terracotta: primary buttons, progress, keyboard focus and text selection. Never a verdict. */
@@ -198,7 +200,6 @@ kbd.quiet.quiet { background: none; border: 0; color: var(--text-3); min-width: 
 .panel-head.toolbar { flex-wrap: nowrap; gap: 8px; min-width: 0; }
 .panel-head.toolbar > * { flex: none; }
 .panel-head.toolbar .head-meta { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
-.panel-head.toolbar .queue-chip { flex: 0 1 auto; min-width: 0; max-width: 260px; }
 @container (max-width: 900px) { .panel-head.toolbar .head-hint, .panel-head.toolbar .head-meta { display: none; } }
 /* Edit in a narrow window (its header carries the HeadLead): the tool buttons keep their icons; the title names them. */
 @container (max-width: 700px) { .panel-head.toolbar .btn-label { display: none; } }
@@ -238,7 +239,6 @@ kbd.quiet.quiet { background: none; border: 0; color: var(--text-3); min-width: 
 .tile { margin: 0; border-radius: 4px; overflow: hidden; background: var(--raised); border: 1px solid var(--border); position: relative; cursor: default; transition: opacity 220ms var(--ease-out), border-color var(--fast); }
 .tile:hover { border-color: var(--border-hover); }
 .tile.sel { border-color: var(--text); box-shadow: 0 0 0 1px var(--text); }
-.tile.hl { box-shadow: 0 0 0 2px var(--shoot); }
 .tile .ph { aspect-ratio: 3/2; position: relative; background: var(--photo-well); }
 /* Grid tiles show the whole photo, letterboxed in the well like Lightroom's grid: a portrait is never cut to 3:2. */
 .tile .ph img { width: 100%; height: 100%; object-fit: contain; display: block; animation: fade-in 240ms var(--ease-out); }
@@ -344,25 +344,9 @@ kbd.quiet.quiet { background: none; border: 0; color: var(--text-3); min-width: 
 .side .chip { position: static; }
 .source { cursor: pointer; }
 
-/* Agent */
-.agent { width: 300px; flex: none; }
-.agent-body { flex: 1 1 auto; overflow: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 12px; min-height: 0; }
-.prose { margin: 0; font-family: var(--sans); font-size: 12px; line-height: 1.55; color: var(--text); }
-.bubble { align-self: flex-end; background: var(--raised-2); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; max-width: 85%; font-size: 12px; line-height: 1.45; }
-.steps { display: flex; flex-direction: column; gap: 6px; }
-.step { display: flex; align-items: center; gap: 8px; color: var(--text-3); font-size: 12px; }
-.step .label { color: var(--text-2); }
-.step .time { margin-left: auto; font-family: var(--mono); }
-.spin { width: 12px; height: 12px; border-radius: 50%; border: 1.5px solid var(--border-strong); border-top-color: var(--text-2); animation: spin 0.8s linear infinite; flex: none; }
-@keyframes spin { to { transform: rotate(360deg); } }
-.composer { margin: 0 8px 8px; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--raised); box-shadow: var(--highlight); padding: 8px 10px; display: flex; flex-direction: column; gap: 8px; flex: none; transition: border-color var(--fast), box-shadow var(--fast); }
-.composer:focus-within { border-color: rgb(217 119 87 / 0.45); box-shadow: var(--highlight), 0 0 0 3px rgb(217 119 87 / 0.1); }
-.composer textarea::placeholder { color: var(--text-3); }
-.composer textarea { border: none; outline: none; background: transparent; resize: none; font-size: 13px; padding: 2px 0; min-height: 22px; }
-.context-chip { font-size: 11px; padding: 1px 7px; border-radius: 5px; background: var(--fill); border: 1px solid transparent; color: var(--text-2); }
-.send { width: 24px; height: 24px; border-radius: 6px; border: none; background: var(--text); color: var(--bg); display: flex; align-items: center; justify-content: center; transition: opacity var(--fast), transform 80ms; }
-.send:active:not(:disabled) { transform: scale(0.94); }
-.send:disabled { opacity: 0.2; }
+/* The right-hand panel (Edit's sliders, the Look's controls). The Agent chat that shared it went on 2026-11-28. */
+.side-panel { width: 300px; flex: none; }
+.side-body { flex: 1 1 auto; overflow: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 12px; min-height: 0; }
 .suggest { display: flex; flex-wrap: wrap; gap: 6px; }
 .suggest button { font-size: 12px; padding: 3px 8px; border-radius: 6px; border: 1px solid transparent; background: var(--fill); color: var(--text-2); transition: background var(--fast), color var(--fast), border-color var(--fast); }
 .suggest button:hover:not(:disabled) { color: var(--text); background: var(--fill-hover); }
@@ -434,6 +418,10 @@ pre.recipe { margin: 0; padding: 16px; font: 11.5px/1.5 var(--mono); color: var(
 .import-tile.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .import-tick { position: absolute; top: 6px; left: 6px; width: 18px; height: 18px; border-radius: 5px; border: 1px solid #ffffff80; background: #00000066; font-size: 12px; line-height: 16px; color: #0b0b0c; }
 .import-tile.on .import-tick { background: var(--accent-strong); border-color: var(--accent-strong); color: var(--on-accent); }
+.import-bad { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; font-size: 11px; color: var(--shoot); background: var(--photo-well); }
+.import-tile.damaged { cursor: default; }
+.imp-dest-name { max-width: 64px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.imp-damaged { display: flex; align-items: center; gap: 6px; color: var(--shoot); }
 .import-tag { position: absolute; top: 6px; right: 6px; font-size: 10px; padding: 1px 6px; border-radius: 999px; background: #000000b0; color: var(--text-2); }
 .import-name { position: absolute; left: 0; right: 0; bottom: 0; padding: 2px 6px; font-size: 10px; text-align: left; color: #d4d4d8; background: linear-gradient(transparent, #000000c0); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .field { height: 32px; border-radius: 6px; border: 1px solid var(--border-strong); background: rgb(0 0 0 / 0.2); box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.2); padding: 0 10px; font-size: 13px; outline: none; transition: border-color var(--fast), box-shadow var(--fast); }
@@ -481,9 +469,9 @@ pre.recipe { margin: 0; padding: 16px; font: 11.5px/1.5 var(--mono); color: var(
 .decision input { height: 28px; border-radius: 7px; border: 1px solid #3a3222; background: #110f0a; padding: 0 8px; font-size: 12px; outline: none; }
 
 /* A narrow window (or a small one at ⌘+ zoom: 1024 px at 125% lays out at 819) drops the side
-   columns, but never Edit's panel, which lives in the Agent column: without it Edit can't edit. */
+   columns, but never Edit's panel: without it Edit can't edit. */
 @media (max-width: 900px) {
-  .sidebar, .agent:not(:has([data-testid='edit-panel'])), .side { display: none; }
+  .sidebar, .side-panel:not(:has([data-testid='edit-panel'])), .side { display: none; }
 }
 
 /* Settings sections. Selected comes only from aria-current; hover is a lighter wash on the others (and only with a
@@ -594,10 +582,6 @@ pre.recipe { margin: 0; padding: 16px; font: 11.5px/1.5 var(--mono); color: var(
 .diff-row { display: grid; grid-template-columns: 1fr 64px 64px; gap: 8px; font-size: 12px; }
 .diff-row > :not(:first-child) { text-align: right; }
 .crop-box { position: absolute; outline: 1px dashed rgba(255, 255, 255, 0.7); box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.35); pointer-events: none; }
-.queue-chip { cursor: pointer; background: var(--fill); display: inline-flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px; border-radius: 5px; border: 1px solid transparent; font-size: 12px; color: var(--text-2); max-width: 420px; white-space: nowrap; overflow: hidden; }
-.queue-chip:hover { background: var(--fill-hover); color: var(--text); }
-.queue-chip .bar { width: 64px; height: 3px; border-radius: 2px; background: var(--border-strong); position: relative; overflow: hidden; flex: none; }
-.queue-chip .bar > span { position: absolute; inset: 0 auto 0 0; background: var(--text); transition: width 300ms ease-out; }
 
 /* Export dialog (src/ui/Export.tsx): Lightroom's sections, simplified. */
 .export-dialog { width: min(620px, calc(100vw - 32px)); max-width: none; }
@@ -692,20 +676,14 @@ pre.recipe { margin: 0; padding: 16px; font: 11.5px/1.5 var(--mono); color: var(
 .look-label { position: absolute; top: 6px; left: 6px; z-index: 3; font-size: 10.5px; padding: 1px 6px; border-radius: 4px; background: rgba(13,13,14,0.7); color: var(--text-2); }
 
 /* Edit panel, after Lightroom's: tool strip on the right edge, collapsible sections. */
-.agent.with-strip { width: 340px; flex-direction: row; }
-.agent-col { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
-.agent-head { border-top: 1px solid var(--border); }
+.side-panel.with-strip { width: 340px; flex-direction: row; }
+.side-col { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
 .tool-strip { width: 40px; flex: none; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 8px 0; border-left: 1px solid var(--border); }
 .tool-strip button { position: relative; width: 30px; height: 30px; border-radius: 6px; border: none; background: none; color: var(--text-3); display: flex; align-items: center; justify-content: center; transition: background var(--fast), color var(--fast); }
 .tool-strip button:hover { background: var(--hover); color: var(--text); }
 .tool-strip button.on { background: var(--selected); color: var(--text); box-shadow: var(--highlight); }
 .tool-badge { position: absolute; right: 1px; bottom: 1px; min-width: 12px; height: 12px; padding: 0 2px; border-radius: 4px; font: 500 9px/12px var(--mono); background: var(--raised-2); color: var(--text-2); }
-.dev-scroll { flex: 0 1 auto; max-height: 78%; overflow: auto; min-height: 0; }
-/* The Agent under the Edit panel: its composer alone until it's in use, so the sliders get the height. */
-/* `contents`: its parts stay the column's own flex items, laid out as before the wrapper. */
-.agent-chat { display: contents; }
-.agent-chat.slim > .agent-head, .agent-chat.slim > .agent-body { display: none; }
-.agent-col:has(> .agent-chat.slim) > .dev-scroll { flex: 1 1 auto; max-height: none; }
+.dev-scroll { flex: 1 1 auto; overflow: auto; min-height: 0; }
 .dev-panel { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px 12px; }
 .dev-title { display: flex; align-items: center; gap: 6px; height: 26px; font-weight: 500; }
 .dev-note { font-size: 11.5px; color: var(--text-3); font-weight: 400; }
@@ -725,7 +703,9 @@ pre.recipe { margin: 0; padding: 16px; font: 11.5px/1.5 var(--mono); color: var(
 .mask-create button:hover { background: var(--fill-hover); color: var(--text); }
 .mask-create button.on { background: var(--fill-hover); color: var(--text); }
 /* Narrow main panel (a small window, or the app zoomed to 125%): the grid header keeps to one line. */
-@container (max-width: 640px) { .panel-head.toolbar .thumb-size { display: none; } .filter-seg > button { padding: 0 5px; } }
+@container (max-width: 640px) { .panel-head.toolbar .thumb-size { display: none; } }
+/* A 1024 px window leaves the grid about 790 px now that no panel sits beside it: the filters tighten so AI cull stays in the bar. */
+@container (max-width: 820px) { .filter-seg > button { padding: 0 5px; } }
 .preset-auto { display: flex; align-items: center; gap: 7px; height: 30px; padding: 0 8px; border-radius: 6px; border: 1px solid transparent; background: var(--fill); color: var(--text); font-size: 12px; text-align: left; transition: background var(--fast), border-color var(--fast); }
 .preset-auto:hover { background: var(--fill-hover); }
 .preset-auto kbd { margin-left: auto; }
@@ -941,9 +921,15 @@ pre.recipe { margin: 0; padding: 16px; font: 11.5px/1.5 var(--mono); color: var(
 .import-v2 .import-tile img { width: 100%; height: 100%; object-fit: contain; }
 .import-v2 .import-tile:not(.on) img { opacity: 0.45; }
 .import-v2 .import-tick { display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; top: 6px; left: 6px; border-radius: 4px; color: var(--on-accent); }
+/* A tick Argus chose is quiet: 60 terracotta boxes were the loudest thing on screen (Greg, 2026-11-09).
+   Only a tick the person changed wears the accent; an unticked photo dims. */
+.import-v2 .import-tile.on:not(.changed) .import-tick { background: var(--tick-quiet); border-color: transparent; color: var(--text); }
 .import-v2 .import-name { position: static; background: none; padding: 0 1px; font-size: 10.5px; color: var(--text-3); }
 .import-v2 .import-tile.on .import-name { color: var(--text-2); }
-.imp-foot { flex: none; border-top: 1px solid var(--border); padding: 10px 14px 12px; display: flex; flex-direction: column; gap: 10px; font-size: 12.5px; }
+.imp-foot { flex: none; border-top: 1px solid var(--border); padding: 10px 14px 12px; display: flex; flex-direction: column; gap: 10px; font-size: 12.5px; container-type: inline-size; }
+/* With the long "Import and prepare 59 into 2 Shoots" button the free-space bar and figure pushed it
+   past the dialog's edge (2026-11-09). They drop first; the line's tooltip keeps them. */
+@container (max-width: 1240px) { .imp-space .imp-disk, .imp-space .imp-free { display: none; } }
 .imp-row { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .imp-row > * { flex: none; }
 .imp-label { color: var(--text-2); width: 46px; }
@@ -1028,9 +1014,11 @@ pre.recipe { margin: 0; padding: 16px; font: 11.5px/1.5 var(--mono); color: var(
 .update-notes { display: flex; flex-direction: column; gap: 2px; font-size: 11.5px; line-height: 1.4; }
 .update-notes-full { margin: 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; font: 11.5px/1.5 var(--sans); color: var(--text-2); white-space: pre-wrap; }
 .spin-icon { animation: spin 0.8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
 /* Eye badges (src/ui/EyeBadges.tsx): beside the AI status mark on a tile, inline in Loupe */
 .eye-badges { position: absolute; right: 6px; bottom: 6px; display: flex; gap: 3px; pointer-events: auto; }
 .eye-badge { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 16px; height: 16px; padding: 0 3px; border-radius: 4px; background: rgb(0 0 0 / 0.55); color: rgb(255 255 255 / 0.85); box-shadow: 0 0 0 1px rgb(255 255 255 / 0.08); font-size: 11px; }
+.damaged-badge { position: absolute; left: 6px; bottom: 6px; z-index: 2; color: var(--shoot); pointer-events: auto; }
 .eye-badges.inline { position: static; }
 .eye-badges.inline .eye-badge { height: 20px; padding: 0 6px; background: rgb(255 255 255 / 0.04); color: var(--text-2); box-shadow: inset 0 0 0 1px var(--border-strong); }
 .set-slider { width: 180px; }
@@ -1244,6 +1232,8 @@ svg.draw path { stroke-dasharray: 24; stroke-dashoffset: 24; animation: draw 360
 /* The open photo grows from its grid tile into the Loupe or Edit, and shrinks back (routeSwap). */
 html[data-zoom] .grid-v .tile.cur .ph > .photo, html[data-zoom] .stage-fit > .photo { view-transition-name: argus-photo; }
 html[data-zoom='out'] .tile .ph img { animation: none; }
+/* An image painted before (data/shownImages.ts): a redrawn grid shows it at once instead of fading every tile in again. */
+.tile .ph img.seen, .import-tile img.seen { animation: none; }
 ::view-transition-group(argus-photo) { animation-duration: 220ms; animation-timing-function: var(--ease-out); }
 ::view-transition-old(argus-photo), ::view-transition-new(argus-photo) { height: 100%; object-fit: cover; }
 ::view-transition-old(root), ::view-transition-new(root) { animation-duration: 140ms; }
@@ -1255,3 +1245,6 @@ html[data-zoom='out'] .tile .ph img { animation: none; }
 @keyframes empty-in { from { opacity: 0; transform: translateY(8px) scale(0.94); } }
 .export-done { display: flex; align-items: center; gap: 8px; font-size: 11.5px; }
 .export-done .empty-art { width: 32px; height: 32px; margin: 0; flex: none; }
+
+/* Another Shoot is loading (data/live.ts openShoot): the screen stays up, the pointer says it's working. */
+html[data-opening], html[data-opening] * { cursor: progress !important; }

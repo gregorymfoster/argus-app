@@ -113,6 +113,18 @@ fn denoise_amount_queues_the_base_and_renders_blend_it() {
     jobs::drain(&tools, Compute::Full).unwrap();
     let done = queued(&tools);
     assert_eq!(done[0]["status"], "done", "{done}");
+    // The job says where the model ran and how long each stage took, so a slow Denoise
+    // on the Mac can be told apart: the CPU after a Core ML stall, or a busy Mac.
+    let made = &done[0]["result"]["made"];
+    assert!(
+        matches!(made["backend"].as_str(), Some("cpu" | "coreml"))
+            && made["fell_back"] == false
+            && made["tiles"].as_u64() > Some(0)
+            && ["decode_s", "model_s", "save_s"]
+                .iter()
+                .all(|k| made[k].as_f64().is_some_and(|v| v >= 0.0)),
+        "{done}"
+    );
     let file = denoise::ready(&photo).expect("base written");
     let s = status(&tools);
     assert_eq!(
@@ -180,7 +192,6 @@ fn denoise_amount_queues_the_base_and_renders_blend_it() {
         roughness(&denoised),
         roughness(&plain)
     );
-    std::env::remove_var("ARGUS_DENOISE_FAKE");
 }
 
 /// Auto Denoise: AI edits (here Auto) give a noisy RAW the Amount its measured noise calls
@@ -257,7 +268,6 @@ fn auto_sets_denoise_from_the_raws_own_noise() {
     );
     json1(&tools, "auto_edit", json!({ "photo_ids": [n] }));
     assert_eq!(denoise_of(n), Some(0.0));
-    std::env::remove_var("ARGUS_DENOISE_FAKE");
 }
 
 /// Picks get their Denoise base made ahead of time (lowest priority, so only while the Mac is
@@ -322,5 +332,332 @@ fn picks_get_their_base_precomputed_when_noisy() {
         "the noisy Pick's base was made"
     );
     assert!(denoise::ready(&c).is_none(), "the clean Pick was skipped");
-    std::env::remove_var("ARGUS_DENOISE_FAKE");
+}
+
+/// The half-size base comes first (a quarter of the tiles), shows the Amount at once at
+/// every size, and the full-size base follows behind the open Photo's work and replaces it.
+#[test]
+fn the_half_size_base_comes_first_and_the_full_one_follows() {
+    let raws = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/raw");
+    let Some(raw) = std::fs::read_dir(&raws).ok().and_then(|d| {
+        d.flatten()
+            .map(|e| e.path())
+            .find(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("arw")))
+    }) else {
+        eprintln!("denoise: no fixtures/raw/*.ARW, skipping");
+        return;
+    };
+    let _env = crate::env_lock();
+    std::env::set_var("ARGUS_DENOISE_FAKE", "1");
+    let tmp = tempfile::tempdir().unwrap();
+    let card = tmp.path().join("card");
+    std::fs::create_dir_all(&card).unwrap();
+    std::fs::copy(&raw, card.join(raw.file_name().unwrap())).unwrap();
+    let tools = Tools::new(tmp.path().join("Argus.library"));
+    json1(
+        &tools,
+        "import_folder",
+        json!({ "folder": card.to_str().unwrap(), "shoot_name": "2026-11-27_Half-Base" }),
+    );
+    let id = 1;
+    argus_engine::commands::dispatch(&tools, "focus_photo", json!({ "photo_id": id })).unwrap();
+    // Import's own work (previews, Analyzers) out of the way first.
+    jobs::drain(&tools, Compute::Full).unwrap();
+    let plain = jpeg(&tools, id);
+    json1(
+        &tools,
+        "edit_recipe",
+        json!({ "photo_ids": [id], "set": { "denoise": 100 } }),
+    );
+    let of = |kind: &str| json1(&tools, "list_jobs", json!({ "kind": kind }));
+    let first = of("denoise");
+    assert_eq!(first.as_array().unwrap().len(), 1, "{first}");
+    assert_eq!(first[0]["args"]["half"], true, "{first}");
+    assert_eq!(of("denoise_full").as_array().unwrap().len(), 0);
+
+    let ran = jobs::run_next(&tools, Compute::Full).unwrap().unwrap();
+    assert_eq!(ran.kind, "denoise");
+    let made = &of("denoise")[0]["result"]["made"];
+    assert_eq!(made["size"], "half", "{made}");
+    let lib = Library::open(tools.library()).unwrap();
+    let photo = lib.photo(id).unwrap().unwrap();
+    let (full, half) = (
+        denoise::base_file(&photo).unwrap(),
+        denoise::half_file(&photo).unwrap(),
+    );
+    assert!(half.is_file() && !full.is_file());
+    assert_eq!(denoise::ready(&photo), Some(half.clone()));
+    assert!(
+        std::fs::metadata(&half).unwrap().len() > 0,
+        "the half base has pixels"
+    );
+    // The Amount shows already, from the half base alone.
+    let shown = jpeg(&tools, id);
+    assert!(
+        roughness(&shown) < roughness(&plain),
+        "denoised from the half base: {} vs {}",
+        roughness(&shown),
+        roughness(&plain)
+    );
+    // A render bigger than the half base (here full size) takes it scaled up, not an error.
+    let big = tools
+        .call("render_photo", json!({ "photo_id": id }))
+        .unwrap();
+    assert!(big.iter().any(|p| matches!(p, Part::Jpeg(_))));
+
+    // The full base was queued behind the open Photo's own work, ahead of the background.
+    let next = of("denoise_full");
+    assert_eq!(next.as_array().unwrap().len(), 1, "{next}");
+    assert_eq!(next[0]["status"], "queued", "{next}");
+    assert_eq!(
+        next[0]["priority"],
+        json!(denoise::PRIORITY_FULL_OPEN),
+        "{next}"
+    );
+    // It runs while the person works: the hold that keeps model work for an idle Mac lets
+    // the open Photo's full base through (until 2026-11-28 it waited for the idle boost).
+    let ran = jobs::run_next_unblocked(
+        &tools,
+        Compute::Full,
+        i64::MIN,
+        jobs::MODEL_KINDS,
+        &[],
+        &[],
+        jobs::Lane::Side,
+    )
+    .unwrap()
+    .expect("the open Photo's full base is not held");
+    assert_eq!(ran.kind, "denoise_full");
+    let made = &of("denoise_full")[0]["result"]["made"];
+    assert_eq!(made["size"], "full", "{made}");
+    assert!(
+        made["tiles"].as_u64() > of("denoise")[0]["result"]["made"]["tiles"].as_u64(),
+        "the half base took fewer tiles"
+    );
+    assert!(
+        full.is_file() && !half.is_file(),
+        "the full base replaces the half one"
+    );
+    assert_eq!(denoise::ready(&photo), Some(full));
+    assert!(roughness(&jpeg(&tools, id)) < roughness(&plain));
+    // Nothing more is queued for it.
+    assert!(jobs::run_next(&tools, Compute::Full).unwrap().is_none());
+}
+
+/// A base made ahead (a Pick's, a likely keeper's) is never worth minutes of every core: while
+/// Core ML is out it is left unmade, and the Photo's base is made once the person opens it.
+/// (2026-11-28: idle precompute fell back to the CPU and ran the app at 1000%.)
+#[test]
+fn a_base_made_ahead_is_left_while_core_ml_is_out() {
+    let raws = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/raw");
+    let Some(raw) = std::fs::read_dir(&raws).ok().and_then(|d| {
+        d.flatten()
+            .map(|e| e.path())
+            .find(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("arw")))
+    }) else {
+        eprintln!("denoise: no fixtures/raw/*.ARW, skipping");
+        return;
+    };
+    let _env = crate::env_lock();
+    std::env::set_var("ARGUS_DENOISE_FAKE", "1");
+    let tmp = tempfile::tempdir().unwrap();
+    let card = tmp.path().join("card");
+    std::fs::create_dir_all(&card).unwrap();
+    std::fs::copy(&raw, card.join(raw.file_name().unwrap())).unwrap();
+    let tools = Tools::new(tmp.path().join("Argus.library"));
+    json1(
+        &tools,
+        "import_folder",
+        json!({ "folder": card.to_str().unwrap(), "shoot_name": "2026-11-28_Made-Ahead" }),
+    );
+    let id = 1;
+    jobs::drain(&tools, Compute::Full).unwrap();
+    json1(
+        &tools,
+        "edit_recipe",
+        json!({ "photo_ids": [id], "set": { "denoise": 100 } }),
+    );
+    jobs::drain(&tools, Compute::Full).unwrap();
+    let lib = Library::open(tools.library()).unwrap();
+    let photo = lib.photo(id).unwrap().unwrap();
+    drop(lib);
+    assert_eq!(denoise::ready(&photo), None, "nothing made it yet");
+
+    std::env::set_var("ARGUS_COREML_OUT", "1");
+    json1(
+        &tools,
+        "enqueue_job",
+        json!({ "kind": "denoise", "args": { "photo_id": id, "precompute": true, "keeper": true, "half": true } }),
+    );
+    let ran = jobs::run_next(&tools, Compute::Full).unwrap().unwrap();
+    let left = json1(&tools, "list_jobs", json!({ "kind": "denoise" }));
+    let result = left
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|j| j["id"] == json!(ran.id))
+        .map(|j| j["result"].clone())
+        .unwrap();
+    assert_eq!(result["skipped"], "Core ML is busy", "{left}");
+    assert_eq!(denoise::ready(&photo), None, "no base made on the CPU");
+    assert!(
+        jobs::run_next(&tools, Compute::Full).unwrap().is_none(),
+        "and no full base queued behind it"
+    );
+
+    // The person opens the Photo: now someone waits, so it is made anyway.
+    argus_engine::commands::dispatch(&tools, "focus_photo", json!({ "photo_id": id })).unwrap();
+    let asked = jobs::run_next(&tools, Compute::Full);
+    std::env::remove_var("ARGUS_COREML_OUT");
+    assert_eq!(asked.unwrap().unwrap().kind, "denoise");
+    assert!(denoise::ready(&photo).is_some(), "made for the open Photo");
+}
+
+/// 2x2 box average, the grid of the half-size demosaic.
+fn halve(rgb: &[f32], w: usize, h: usize) -> Vec<f32> {
+    let (ow, oh) = (w / 2, h / 2);
+    let mut out = vec![0f32; ow * oh * 3];
+    for y in 0..oh {
+        for x in 0..ow {
+            for c in 0..3 {
+                let at = |yy: usize, xx: usize| rgb[(yy * w + xx) * 3 + c];
+                out[(y * ow + x) * 3 + c] = (at(y * 2, x * 2)
+                    + at(y * 2, x * 2 + 1)
+                    + at(y * 2 + 1, x * 2)
+                    + at(y * 2 + 1, x * 2 + 1))
+                    * 0.25;
+            }
+        }
+    }
+    out
+}
+
+/// PSNR where the person looks: both pushed so the clean frame's mean is mid-grey, then
+/// display gamma.
+fn psnr(clean: &[f32], test: &[f32]) -> f64 {
+    assert_eq!(clean.len(), test.len());
+    let mean = clean.iter().map(|&v| v as f64).sum::<f64>() / clean.len() as f64;
+    let k = 0.18 / mean.max(1e-6);
+    let show = |v: f32| ((v as f64 * k).clamp(0.0, 1.0)).powf(1.0 / 2.2);
+    let mse = clean
+        .iter()
+        .zip(test)
+        .map(|(&a, &b)| (show(a) - show(b)).powi(2))
+        .sum::<f64>()
+        / clean.len() as f64;
+    -10.0 * mse.max(1e-12).log10()
+}
+
+/// The evidence for the half-size base (2026-11-27): on a clean sample RAW darkened four
+/// stops with Poisson-Gaussian noise added to its mosaic, is the real model run on the
+/// half-size demosaic as good, at half size, as today's full-size run halved? And what does
+/// showing it upscaled at 1:1 cost until the full base is made? Slow (the real model on the
+/// CPU), so run it by hand:
+/// `cargo test --profile fast --test engine denoise::half_size_base_quality -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn half_size_base_quality() {
+    use argus_engine::pipeline::{
+        demosaic_bilinear, normalize_demosaic_half, normalize_white_balance,
+    };
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures");
+    let mut raws: Vec<_> = ["raw", "raw-a7rv"]
+        .iter()
+        .filter_map(|d| std::fs::read_dir(dir.join(d)).ok())
+        .flat_map(|d| d.flatten().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("arw")))
+        .collect();
+    raws.sort();
+    const SIDE: usize = 1024;
+    let quiet = |_: usize, _: usize| {};
+    for (n, raw) in raws.iter().enumerate() {
+        for rel in [0.12f64, 0.3] {
+            let mut clean = argus_engine::decode(raw).unwrap();
+            // A centre crop on even sensor coordinates, so the colour pattern holds.
+            let (cx, cy, cw, ch) = clean.crop;
+            let x0 = (cx + (cw - SIDE) / 2) & !1;
+            let y0 = (cy + (ch - SIDE) / 2) & !1;
+            clean.crop = (x0, y0, SIDE, SIDE);
+            let sw = clean.sensor_width;
+            // Four stops darker, like a party frame.
+            for y in y0..y0 + SIDE {
+                for x in x0..x0 + SIDE {
+                    let q = (y & 1) * 2 + (x & 1);
+                    let v = &mut clean.mosaic[y * sw + x];
+                    *v = (clean.black[q] + (*v as f32 - clean.black[q]).max(0.0) / 16.0) as u16;
+                }
+            }
+            let mut noisy = argus_engine::decode(raw).unwrap();
+            noisy.crop = clean.crop;
+            // Noise variance a*s + b (s = 0..1 of white), `rel` of the signal at the crop's
+            // median green: Auto Denoise's 0.12 (a room at ISO 2000) and 0.3 (ISO 12800).
+            let mut greens: Vec<f32> = (y0..y0 + SIDE)
+                .step_by(2)
+                .flat_map(|y| (x0..x0 + SIDE).step_by(2).map(move |x| (y, x)))
+                .map(|(y, x)| {
+                    let x = if clean.cfa[y & 1][x & 1] == 1 {
+                        x
+                    } else {
+                        x + 1
+                    };
+                    let q = (y & 1) * 2 + (x & 1);
+                    (clean.mosaic[y * sw + x] as f32 - clean.black[q])
+                        / (clean.white[q] - clean.black[q])
+                })
+                .collect();
+            greens.sort_by(f32::total_cmp);
+            let median = greens[greens.len() / 2].max(1e-4) as f64;
+            let a = 0.8 * rel * rel * median;
+            let b = 0.2 * rel * rel * median * median;
+            let mut seed = 0x2545F4914F6CDD1Du64 ^ n as u64;
+            let mut uniform = move || {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                (seed >> 11) as f64 / (1u64 << 53) as f64
+            };
+            for y in y0..y0 + SIDE {
+                for x in x0..x0 + SIDE {
+                    let q = (y & 1) * 2 + (x & 1);
+                    let range = (clean.white[q] - clean.black[q]) as f64;
+                    let s = (clean.mosaic[y * sw + x] as f64 - clean.black[q] as f64) / range;
+                    let g = (-2.0 * uniform().max(1e-12).ln()).sqrt()
+                        * (std::f64::consts::TAU * uniform()).cos();
+                    let v = s + g * (a * s.max(0.0) + b).sqrt();
+                    noisy.mosaic[y * sw + x] = (clean.black[q] as f64 + v * range)
+                        .round()
+                        .clamp(0.0, 65535.0) as u16;
+                }
+            }
+            let full = |r: &argus_engine::RawPhoto| {
+                demosaic_bilinear(&normalize_white_balance(r), SIDE, SIDE, r.cfa)
+            };
+            let (clean_full, noisy_full) = (full(&clean), full(&noisy));
+            let clean_half = halve(&clean_full, SIDE, SIDE);
+            let today_full = denoise::denoise(&noisy_full, SIDE, SIDE, &quiet).unwrap();
+            let today_half = halve(&today_full, SIDE, SIDE);
+            let (noisy_half, hw, hh) = normalize_demosaic_half(&noisy);
+            let new_half = denoise::denoise(&noisy_half, hw, hh, &quiet).unwrap();
+            let new_up = denoise::upscale(&new_half, hw, hh, SIDE, SIDE);
+            // What a render at half size or below starts from (`Demosaiced::new`): the clean
+            // frame through the same half-size demosaic.
+            let (clean_quads, ..) = normalize_demosaic_half(&clean);
+            println!(
+                "  against the half-size demosaic of the clean frame: noisy {:.2} dB, full run halved {:.2}, half run {:.2}",
+                psnr(&clean_quads, &noisy_half),
+                psnr(&clean_quads, &today_half),
+                psnr(&clean_quads, &new_half),
+            );
+            println!(
+                "{} noise {rel}: at half size noisy {:.2} dB, full run halved {:.2}, half run {:.2} | at full size noisy {:.2}, full run {:.2}, half run upscaled {:.2}",
+                raw.file_name().unwrap().to_string_lossy(),
+                psnr(&clean_half, &halve(&noisy_full, SIDE, SIDE)),
+                psnr(&clean_half, &today_half),
+                psnr(&clean_half, &new_half),
+                psnr(&clean_full, &noisy_full),
+                psnr(&clean_full, &today_full),
+                psnr(&clean_full, &new_up),
+            );
+        }
+    }
 }

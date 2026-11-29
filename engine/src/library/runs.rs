@@ -14,7 +14,7 @@ use crate::Result;
 use rusqlite::{params, OptionalExtension, Row};
 use serde::Serialize;
 use serde_json::Value;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub type RunId = i64;
 
@@ -26,8 +26,7 @@ pub struct Run {
     pub kind: String,
     pub label: String,
     pub args: Value,
-    /// `running`, `paused`, `done` or `stopped`.
-    pub status: String,
+    pub status: RunStatus,
     /// Why it is paused: `quit` (Argus quit or crashed), `card` (its card is not connected).
     pub note: Option<String>,
     pub pid: Option<i64>,
@@ -48,7 +47,7 @@ fn run(r: &Row) -> rusqlite::Result<Run> {
         kind: r.get(1)?,
         label: r.get(2)?,
         args: serde_json::from_str(&args).unwrap_or(Value::Null),
-        status: r.get(4)?,
+        status: RunStatus::parse(&r.get::<_, String>(4)?),
         note: r.get(5)?,
         pid: r.get(6)?,
         total: r.get(7)?,
@@ -56,6 +55,115 @@ fn run(r: &Row) -> rusqlite::Result<Run> {
         updated_at: r.get(9)?,
         done: r.get(10)?,
     })
+}
+
+/// Where a run is. Stored as its lowercase name in `runs.status`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RunStatus {
+    /// Driven by the process in `pid`.
+    Running,
+    /// Waiting: see the run's note ([`PauseNote`]).
+    Paused,
+    Done,
+    /// Stopped by the person, or ended by an error (its note says which).
+    Stopped,
+}
+
+impl RunStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Paused => "paused",
+            Self::Done => "done",
+            Self::Stopped => "stopped",
+        }
+    }
+
+    fn parse(s: &str) -> Self {
+        match s {
+            "running" => Self::Running,
+            "paused" => Self::Paused,
+            "done" => Self::Done,
+            _ => Self::Stopped,
+        }
+    }
+}
+
+/// Why a run is paused, as its note.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PauseNote {
+    /// Argus quit or crashed; the Queue finishes it.
+    Quit,
+    /// Its card is not connected; it resumes once it is.
+    Card,
+}
+
+impl PauseNote {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Quit => "quit",
+            Self::Card => "card",
+        }
+    }
+}
+
+/// How a [`LiveRun`] ends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunEnd {
+    Done,
+    /// The person stopped it: an Export's unfinished file is cleared, whole ones stay.
+    Stopped,
+    Paused(PauseNote),
+    /// An error ended it; the message becomes the run's note.
+    Failed(String),
+}
+
+/// The note a run gets when the code driving it returned early or panicked without
+/// saying how it ended.
+pub const INTERRUPTED: &str = "interrupted";
+
+/// A run this process is driving: `running` in the Library, and the Mac held awake.
+/// End it with [`LiveRun::end`]. Dropped without that (an early `?`, a panic), it still
+/// lets the Mac sleep and records the run as stopped, note [`INTERRUPTED`], so no run is
+/// left `running` under a live process and no hold outlives its work (2026-11-08).
+#[must_use = "a LiveRun ends its run when dropped; call end() to say how"]
+pub struct LiveRun {
+    id: RunId,
+    root: PathBuf,
+    ended: bool,
+}
+
+impl LiveRun {
+    pub fn id(&self) -> RunId {
+        self.id
+    }
+
+    /// End the run and let the Mac sleep again.
+    pub fn end(mut self, lib: &Library, end: RunEnd) -> Result<Run> {
+        self.ended = true;
+        crate::power::hold_awake(&awake_name(&self.root, self.id), false);
+        lib.finish_run(self.id, end)
+    }
+}
+
+impl Drop for LiveRun {
+    fn drop(&mut self) {
+        if self.ended {
+            return;
+        }
+        crate::power::hold_awake(&awake_name(&self.root, self.id), false);
+        if let Ok(lib) = Library::open(&self.root) {
+            let _ = lib.set_run_status(self.id, RunStatus::Stopped, Some(INTERRUPTED));
+        }
+    }
+}
+
+/// The keep-awake hold a run takes ([`crate::power::hold_awake`]). Named by its Library
+/// too: run ids restart in each Library, and one Library's run ending must not let the Mac
+/// sleep under another's (2026-11-08).
+pub fn awake_name(root: &Path, id: RunId) -> String {
+    format!("run:{}:{id}", root.display())
 }
 
 /// How far a run's Photo got (`run_items.done`: 2, 0, 1).
@@ -139,20 +247,44 @@ impl Library {
         Ok(self
             .unfinished_runs()?
             .into_iter()
-            .filter(|r| r.status == "running" && !r.pid.is_some_and(alive))
+            .filter(|r| r.status == RunStatus::Running && !r.pid.is_some_and(alive))
             .collect())
     }
 
     /// Set a run's status (`running` takes it for this process), with why when paused.
-    pub fn set_run_status(&self, id: RunId, status: &str, note: Option<&str>) -> Result<()> {
+    /// To drive a run, use [`Library::drive_run`], which also ends it on every exit.
+    pub fn set_run_status(&self, id: RunId, status: RunStatus, note: Option<&str>) -> Result<()> {
         self.db
             .execute(
                 "UPDATE runs SET status = ?2, note = ?3, updated_at = ?4,
                     pid = CASE WHEN ?2 = 'running' THEN ?5 ELSE pid END WHERE id = ?1",
-                params![id, status, note, time::now(), std::process::id() as i64],
+                params![
+                    id,
+                    status.as_str(),
+                    note,
+                    time::now(),
+                    std::process::id() as i64
+                ],
             )
             .map(|_| ())
             .map_err(db_err)
+    }
+
+    /// Pause a run that isn't being driven (Argus quit, or its card is gone).
+    pub fn pause_run(&self, id: RunId, why: PauseNote) -> Result<()> {
+        self.set_run_status(id, RunStatus::Paused, Some(why.as_str()))
+    }
+
+    /// Drive a run from this process: it is `running` and holds the Mac awake until the
+    /// returned [`LiveRun`] ends, however the work ends.
+    pub fn drive_run(&self, id: RunId) -> Result<LiveRun> {
+        self.set_run_status(id, RunStatus::Running, None)?;
+        crate::power::hold_awake(&awake_name(self.root(), id), true);
+        Ok(LiveRun {
+            id,
+            root: self.root().to_path_buf(),
+            ended: false,
+        })
     }
 
     /// Replace what resumes a run (an Import's Shoot, once it has one).
@@ -242,6 +374,24 @@ impl Library {
         self.touch_run(id)
     }
 
+    /// Record how a run ended, without touching the keep-awake hold (see [`LiveRun::end`]).
+    /// A stopped Export clears what it had claimed but not finished (an empty name, a
+    /// temporary file); its whole files stay.
+    pub(crate) fn finish_run(&self, id: RunId, end: RunEnd) -> Result<Run> {
+        match end {
+            RunEnd::Done => self.end_run(id, false),
+            RunEnd::Stopped => self.end_run(id, true),
+            RunEnd::Paused(why) => {
+                self.pause_run(id, why)?;
+                self.run(id)
+            }
+            RunEnd::Failed(e) => {
+                self.set_run_status(id, RunStatus::Stopped, Some(&e))?;
+                self.run(id)
+            }
+        }
+    }
+
     /// Mark a run done or stopped. A stopped Export clears what it had claimed but not
     /// finished (an empty name, a temporary file); its whole files stay.
     pub fn end_run(&self, id: RunId, stopped: bool) -> Result<Run> {
@@ -253,7 +403,15 @@ impl Library {
                 }
             }
         }
-        self.set_run_status(id, if stopped { "stopped" } else { "done" }, None)?;
+        self.set_run_status(
+            id,
+            if stopped {
+                RunStatus::Stopped
+            } else {
+                RunStatus::Done
+            },
+            None,
+        )?;
         self.run(id)
     }
 

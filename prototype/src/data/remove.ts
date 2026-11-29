@@ -103,8 +103,8 @@ export async function removeShoot(id: string, deleteOriginals: boolean): Promise
   } catch {
     // No storage: the Shoot is removed all the same; Settings › Library can restore it.
   }
-  if (id === SHOOT.id) openShoot(OTHER_SHOOTS[0]?.id ?? '');
-  else location.reload();
+  if (id === SHOOT.id) void openShoot(OTHER_SHOOTS[0]?.id ?? '');
+  else void openShoot(SHOOT.id, location.hash);
   return null;
 }
 

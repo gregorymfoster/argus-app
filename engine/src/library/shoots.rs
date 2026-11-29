@@ -126,7 +126,7 @@ impl Library {
     /// `originals/<folder>` when every Photo of this Shoot that lives inside the Library
     /// sits in that one folder and no other Shoot's Photo does. Otherwise (originals read
     /// in place, or a folder shared with another Shoot) a rename leaves files alone.
-    fn own_originals_folder(&self, shoot: ShootId) -> Result<Option<String>> {
+    pub(super) fn own_originals_folder(&self, shoot: ShootId) -> Result<Option<String>> {
         let prefix = format!("{ORIGINALS_DIR}/");
         let folder_of = |p: &str| -> Option<String> {
             let rest = p.strip_prefix(&prefix)?;

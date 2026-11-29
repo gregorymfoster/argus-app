@@ -1,0 +1,22 @@
+# Argus: standard Hydra tasks, mapped onto the justfile. See CLAUDE.md.
+# Large files (engine/models, fixtures/bench, fixtures/golden) are in Git LFS.
+[tasks.setup]
+description = "Fetch LFS files and prefetch crates"
+run = ["git lfs pull --include='apps/mac/argus/**'", "cargo fetch"]
+[tasks.dev]
+description = "Run the Tauri app in dev mode"
+run = "just app"
+[tasks.build]
+run = "cargo build --profile fast"
+[tasks.test]
+description = "Engine tests on the fast profile"
+run = "cargo test --profile fast --test engine"
+[tasks.check]
+description = "The gate: fmt, clippy, all tests including goldens, design-lint"
+run = "just check"
+[tasks.land]
+description = "Rebase, run the gate and push to main"
+run = "just land"
+[tasks.release]
+description = "Ship from Greg's Mac: mise run release -- X.Y.Z"
+run = "just ship"

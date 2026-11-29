@@ -19,6 +19,13 @@ def main(args):
     # 2026-11-02). A test that wants battery sets it itself through the queue config.
     os.environ.setdefault("ARGUS_POWER", "ac")
     os.environ.setdefault("ARGUS_THERMAL", "nominal")
+    # Nor as busy: a loaded test machine would hold Denoise made ahead (power::busy).
+    os.environ.setdefault("ARGUS_BUSY", "0")
+    # Nor do they see the running app's model work: its Foreground markers live in the per-user
+    # temp folder, and the Queue gate read them as "the model is busy" (just land on Greg's Mac
+    # while the app made Suggestions, 2026-11-07). Each run gets its own empty folder.
+    import tempfile
+    os.environ.setdefault("ARGUS_FOREGROUND_DIR", tempfile.mkdtemp(prefix="argus-test-fg-"))
     build = subprocess.run(
         ["cargo", "test", *args, "--no-run", "--message-format=json-render-diagnostics"],
         stdout=subprocess.PIPE, text=True)

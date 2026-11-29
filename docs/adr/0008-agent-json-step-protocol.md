@@ -1,6 +1,6 @@
 # 8. The Agent speaks one JSON step protocol to every Provider
 
-Status: accepted (2026-10-18). Builds on ADR 0003 (tools as the one API) and ADR 0006 (Providers).
+Status: superseded by ADR 0019 (2026-11-28: the Agent chat was removed). Was accepted 2026-10-18. Builds on ADR 0003 (tools as the one API) and ADR 0006 (Providers).
 
 ## Context
 

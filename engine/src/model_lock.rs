@@ -13,6 +13,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 static SEQ: AtomicUsize = AtomicUsize::new(0);
 
+/// Requests in this process that are waiting for the local model or have it ([`wanted`]).
+static ASKING: AtomicUsize = AtomicUsize::new(0);
+
 thread_local! {
     /// Turns this thread holds, so a request inside a held turn (a cull's model load)
     /// doesn't wait on itself.
@@ -24,11 +27,16 @@ thread_local! {
 /// The model is this process's until dropped.
 pub struct Turn {
     marker: Option<PathBuf>,
+    /// Counted in [`ASKING`] (a nested turn isn't).
+    counted: bool,
 }
 
 impl Drop for Turn {
     fn drop(&mut self) {
         DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+        if self.counted {
+            ASKING.fetch_sub(1, Ordering::SeqCst);
+        }
         if let Some(m) = &self.marker {
             let _ = std::fs::remove_file(m);
         }
@@ -60,9 +68,9 @@ pub fn who() -> String {
         .unwrap_or_default();
     if exe == "argus" {
         match args.get(1).map(String::as_str) {
-            Some(cmd @ ("tool" | "agent")) => match args.get(2) {
-                Some(name) if cmd == "tool" => format!("`argus tool {name}`"),
-                _ => format!("`argus {cmd}`"),
+            Some("tool") => match args.get(2) {
+                Some(name) => format!("`argus tool {name}`"),
+                None => "`argus tool`".into(),
             },
             Some(cmd) => format!("`argus {cmd}`"),
             None => "`argus`".into(),
@@ -96,8 +104,12 @@ pub fn take(waiting: &dyn Fn(Option<&str>)) -> Turn {
         d.get() > 1
     });
     if nested {
-        return Turn { marker: None };
+        return Turn {
+            marker: None,
+            counted: false,
+        };
     }
+    ASKING.fetch_add(1, Ordering::SeqCst);
     let dir = dir();
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -113,7 +125,10 @@ pub fn take(waiting: &dyn Fn(Option<&str>)) -> Turn {
         .is_err()
     {
         // No shared folder: go ahead as before rather than not at all.
-        return Turn { marker: None };
+        return Turn {
+            marker: None,
+            counted: true,
+        };
     }
     let poll = std::env::var("ARGUS_MODEL_LOCK_POLL_MS")
         .ok()
@@ -163,7 +178,19 @@ pub fn take(waiting: &dyn Fn(Option<&str>)) -> Turn {
             }),
         );
     }
-    Turn { marker }
+    Turn {
+        marker,
+        counted: true,
+    }
+}
+
+/// Who is asking the local language model right now, here or in another Argus process, for
+/// work that shares the GPU with it and can step aside (Denoise, between rows of tiles).
+pub fn wanted() -> Option<String> {
+    if ASKING.load(Ordering::SeqCst) > 0 {
+        return Some("the language model is answering".into());
+    }
+    busy_elsewhere()
 }
 
 /// Who has the model in another process ("`argus cull` is using the model"), or None.

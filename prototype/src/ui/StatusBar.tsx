@@ -13,7 +13,7 @@ import { MeterLine } from './Meter';
 import { QueuePopover, queueLine, useQueueOrDemo } from './Queue';
 import { runningIcon, useRunning } from './Running';
 import { eta } from './Progress';
-import { plain, type QueueStatus } from '../data/suggestions';
+import { modelNeededCopy, plain, type QueueStatus } from '../data/suggestions';
 import { restartToUpdate, useUpdate } from '../data/updates';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { UpdateNotes } from './Updates';
@@ -73,7 +73,7 @@ function WorkItems() {
     const stages = p.stages.filter((s) => !s.later && s.total > 0);
     const done = stages.reduce((a, s) => a + s.done, 0);
     const total = stages.reduce((a, s) => a + s.total, 0);
-    const label = p.state === 'battery' ? 'Prepare waits for the charger' : p.state === 'paused' ? 'Prepare paused' : p.eta_s ? `Ready ${clockIn(p.eta_s)}` : 'Preparing';
+    const label = p.state === 'battery' ? 'Prepare waits for the charger' : p.state === 'paused' ? 'Prepare paused' : q.model_needed && !q.running ? `Prepare: ${modelNeededCopy(q.model_needed).short.toLowerCase()}` : p.eta_s ? `Ready ${clockIn(p.eta_s)}` : 'Preparing';
     items.push([
       'prepare',
       <QueuePopover q={q}>

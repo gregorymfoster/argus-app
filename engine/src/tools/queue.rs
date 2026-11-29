@@ -134,7 +134,7 @@ impl Tools {
                 let a: ReorderJobs = parse(args)?;
                 one(json!({ "moved": lib.reorder_jobs(&a.job_ids)? }))
             }
-            "queue_status" => one(queue_status(&lib)?),
+            "queue_status" => one(queue_status(self, &lib)?),
             "set_queue" => {
                 let a: SetQueue = parse(args)?;
                 let mut c = jobs::config(&lib)?;
@@ -172,7 +172,7 @@ impl Tools {
                     c.shoot_match_smart = v;
                 }
                 jobs::set_config(&lib, &c)?;
-                one(queue_status(&lib)?)
+                one(queue_status(self, &lib)?)
             }
             "prepare_shoot" => {
                 let a: PrepareShoot = parse(args)?;
@@ -219,7 +219,7 @@ impl Tools {
             }
             "retry_failed" => {
                 let n = lib.retry_failed_jobs()?;
-                let mut v = queue_status(&lib)?;
+                let mut v = queue_status(self, &lib)?;
                 v["retried"] = json!(n);
                 one(v)
             }
@@ -306,7 +306,7 @@ struct SetQueue {
 }
 
 /// The queue for the app's progress line: [`crate::library::QueueSummary`] plus its settings.
-fn queue_status(lib: &Library) -> Result<Value> {
+fn queue_status(tools: &Tools, lib: &Library) -> Result<Value> {
     let mut v = to_json(lib.queue_summary()?)?;
     let c = jobs::config(lib)?;
     v["compute"] = json!(c.compute);
@@ -330,22 +330,63 @@ fn queue_status(lib: &Library) -> Result<Value> {
     v["preparing"] = json!(c.preparing);
     v["shoot_match_smart"] = json!(c.shoot_match_smart);
     // Model work (Suggestions, culls) waits for the person to step away.
-    let held = jobs::held_kinds(&c, boost, jobs::model_backlog(lib)?);
+    let held = jobs::held_kinds(&c, boost, jobs::model_backlog(lib)?, false);
     v["waiting_for_idle"] = json!(!held.is_empty());
+    // Denoise made ahead that would run now but for a Mac busy with other work.
+    let ahead = lib
+        .queued_by_kind(jobs::PRIORITY_FOCUS_NEXT)?
+        .iter()
+        .any(|(kind, _)| jobs::SIDE_KINDS.contains(&kind.as_str()));
+    v["denoise_waiting"] = json!(jobs::denoise_waiting(
+        &c,
+        boost,
+        jobs::model_backlog(lib)?,
+        ahead,
+        jobs::denoise_waits()
+    ));
     // Idle, but a cull or a big batch still waits for overnight or Run now.
     v["waiting_for_overnight"] = json!(held.contains(&"cull_shoot") && boost == Some("idle"));
     v["thermal_paused"] = json!(crate::power::thermal_serious());
     // Another Argus process (`argus cull`, a bench run) using the model right now.
     v["model_busy"] = json!(crate::model_lock::busy_elsewhere());
-    // What the running job is doing right now, when this process runs it.
-    if let Some(id) = v["running"]["id"].as_i64() {
-        if let Some(t) = crate::progress::snapshot()
-            .into_iter()
-            .find(|t| t.job_id == Some(id))
-        {
-            v["running"]["stage"] = json!(t.label);
-            v["running"]["waiting"] = json!(t.waiting);
+    // Local model work that waits because Ollama isn't running or hasn't the model:
+    // `{why: "missing", model}` or `{why: "offline", host}`, with the kinds and jobs waiting.
+    let (kinds, need) = jobs::model_blocked(tools, lib);
+    if let Some(need) = need {
+        let mut n = to_json(need)?;
+        let mut waiting = 0;
+        for k in &kinds {
+            waiting += lib
+                .jobs(Some(crate::library::JobStatus::Queued), Some(k), 10_000)?
+                .len();
         }
+        n["kinds"] = json!(kinds);
+        n["jobs"] = json!(waiting);
+        v["model_needed"] = n;
+    }
+    // Both lanes can be busy: `running` is the main lane's job (previews, Suggestions) and
+    // `also_running` the Denoise beside it.
+    let mut running = lib.jobs(Some(crate::library::JobStatus::Running), None, 8)?;
+    if running.len() > 1 {
+        running.sort_by_key(|j| (jobs::SIDE_KINDS.contains(&j.kind.as_str()), j.id));
+        let mut all: Vec<Value> = running.iter().map(to_json).collect::<Result<_>>()?;
+        v["running"] = all.remove(0);
+        v["also_running"] = json!(all);
+    }
+    // What each running job is doing right now, when this process runs it.
+    let tasks = crate::progress::snapshot();
+    let say = |job: &mut Value| {
+        if let Some(t) = job["id"]
+            .as_i64()
+            .and_then(|id| tasks.iter().find(|t| t.job_id == Some(id)))
+        {
+            job["stage"] = json!(t.label);
+            job["waiting"] = json!(t.waiting);
+        }
+    };
+    say(&mut v["running"]);
+    if let Some(more) = v["also_running"].as_array_mut() {
+        more.iter_mut().for_each(say);
     }
     Ok(v)
 }

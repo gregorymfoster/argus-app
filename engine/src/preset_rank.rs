@@ -4,6 +4,11 @@
 //! every Preset into one numbered sheet, and the model picks the eight that suit that Photo
 //! best, with a few words why. Picks add up across Photos into the Shoot's order.
 //!
+//! By default no model is asked (Greg 2026-11-28, ADR 0019): each Photo's picks are the
+//! tiles nearest, in colour, to the Photo as Auto and the Edit head would develop it, so
+//! the Presets that go where this Library's own edits go lead. A Provider named by the
+//! caller (a bench) still gets the sheet below.
+//!
 //! It is a suggestion order, not a verdict: model judges agree with Greg's own picks about
 //! two times in three (memory argus-model-judges), and Qwen answers partly by slot, so the
 //! model is one weak input, hedged three ways: each Photo's sheet is in its own shuffled
@@ -18,7 +23,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::agent::{Msg, Role};
+use crate::chat::{Msg, Role};
 use crate::compute::Compute;
 use crate::library::{Library, Photo, PhotoFilter, PhotoId, ShootId, Verdict};
 use crate::presets::{self, Preset};
@@ -162,6 +167,8 @@ struct Sheet {
     jpeg: Vec<u8>,
     /// Per Preset of the list, whether its tile [`damages`] the Photo.
     damaged: Vec<bool>,
+    /// Per Preset of the list, its tile.
+    tiles: Vec<image::RgbImage>,
 }
 
 /// The numbered sheet: tile 0 the Photo as edited, then each Preset on top of that.
@@ -212,7 +219,75 @@ fn sheet(
     Ok(Sheet {
         jpeg: render::encode_jpeg(&img, 85)?,
         damaged,
+        tiles: rendered.into_iter().skip(1).map(|(t, _)| t).collect(),
     })
+}
+
+/// Mean colour difference (CIELAB ΔE76) of two renders of one Photo, on every fourth pixel
+/// of their shared area.
+pub fn distance(a: &image::RgbImage, b: &image::RgbImage) -> f64 {
+    let (w, h) = (a.width().min(b.width()), a.height().min(b.height()));
+    let (mut sum, mut n) = (0f64, 0usize);
+    for y in (0..h).step_by(4) {
+        for x in (0..w).step_by(4) {
+            let px = |i: &image::RgbImage| {
+                let p = i.get_pixel(x, y).0;
+                crate::edit_head::lab([p[0] as f32, p[1] as f32, p[2] as f32])
+            };
+            let (p, q) = (px(a), px(b));
+            let d: f32 = (0..3).map(|c| (p[c] - q[c]).powi(2)).sum();
+            sum += d.sqrt() as f64;
+            n += 1;
+        }
+    }
+    if n == 0 {
+        f64::INFINITY
+    } else {
+        sum / n as f64
+    }
+}
+
+/// With no model: the [`PICKS`] tiles nearest `target` (the Photo as Auto and the Edit head
+/// would develop it), nearest first, leaving out those that [`damages`] the Photo. A Preset
+/// that moves the Photo where its own learned edit goes suits it; one that pulls it far
+/// away (a strong look on a frame that needs little) waits lower down.
+pub fn nearest(
+    target: &image::RgbImage,
+    tiles: &[image::RgbImage],
+    damaged: &[bool],
+) -> Vec<usize> {
+    let mut d: Vec<(usize, f64)> = tiles
+        .iter()
+        .enumerate()
+        .filter(|(k, _)| !damaged[*k])
+        .map(|(k, t)| (k, distance(target, t)))
+        .collect();
+    d.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+    d.into_iter().take(PICKS).map(|(k, _)| k).collect()
+}
+
+/// The Photo as Auto (with the Edit head) would develop it from `own`, its Look folded in,
+/// rendered at the sheet's tile size.
+fn auto_target(lib: &Library, photo: &Photo, own: &Recipe) -> Result<image::RgbImage> {
+    let base = lib.with_look(photo, &crate::auto::cleared(own))?;
+    let masks = render::masks_for(lib, photo, &base);
+    let head = crate::auto::head_input(lib, photo);
+    let auto = crate::auto::auto_adjust_for(
+        |s| {
+            let r = Recipe {
+                global: base.global.plus(s),
+                ..base.clone()
+            };
+            render::render_photo(photo, &r, Some(crate::auto::MEASURE_EDGE), masks.clone())
+        },
+        photo.kind == "raw",
+        head.as_ref(),
+    )?;
+    let target = lib.with_look(photo, &crate::auto::applied(own, &auto))?;
+    let masks = render::masks_for(lib, photo, &target);
+    let img = render::render_photo(photo, &target, Some(TILE as usize), masks)?;
+    image::RgbImage::from_raw(img.width as u32, img.height as u32, img.data)
+        .ok_or_else(|| Error("render: bad image size".into()))
 }
 
 /// The model's picks for one sheet as (preset index, why), in its order, unknown and
@@ -278,8 +353,10 @@ pub fn combine(all: &[&Preset], picks: &[Vec<(usize, String)>]) -> Vec<Ranked> {
         .collect()
 }
 
-/// Rank the Presets for `shoot` with the model, store the result and return it. `progress`
-/// hears (Photos done, Photos).
+/// Rank the Presets for `shoot`, store the result and return it. With no Provider named,
+/// or `rules`, no model is asked: each Photo's picks are the tiles nearest its Auto develop
+/// ([`nearest`]; Greg 2026-11-28, thread "Depend on fewer AI models"). `progress` hears
+/// (Photos done, Photos).
 pub fn rank(
     lib: &Library,
     shoot: ShootId,
@@ -294,7 +371,9 @@ pub fn rank(
         )));
     }
     let all: Vec<&Preset> = presets::builtin().iter().collect();
-    let chat = crate::agent::chat_with_format(provider, Some(compute), schema())?;
+    let provider = Some(provider.unwrap_or("rules"));
+    let no_model = provider == Some("rules");
+    let chat = crate::chat::chat_with_format(provider, Some(compute), schema())?;
     let mut picks = Vec::new();
     progress(0, photos.len());
     for (i, photo) in photos.iter().enumerate() {
@@ -315,6 +394,17 @@ pub fn rank(
         };
         let list = shuffled(&fit, photo.id);
         let s = sheet(photo, &base, &list, analysis, compute)?;
+        let to_all = |k: usize| all.iter().position(|p| p.id == list[k].id);
+        if no_model {
+            let target = auto_target(lib, photo, &own)?;
+            let kept = nearest(&target, &s.tiles, &s.damaged)
+                .into_iter()
+                .filter_map(|k| to_all(k).map(|i| (i, String::new())))
+                .collect();
+            picks.push(kept);
+            progress(i + 1, photos.len());
+            continue;
+        }
         let msg = Msg {
             role: Role::User,
             text: ask(photo, &list),
@@ -325,11 +415,7 @@ pub fn rank(
         let kept = parse_picks(&reply, list.len())?
             .into_iter()
             .filter(|(k, _)| !s.damaged[*k])
-            .filter_map(|(k, why)| {
-                all.iter()
-                    .position(|p| p.id == list[k].id)
-                    .map(|i| (i, why))
-            })
+            .filter_map(|(k, why)| to_all(k).map(|i| (i, why)))
             .collect();
         picks.push(kept);
         progress(i + 1, photos.len());
@@ -393,6 +479,19 @@ mod tests {
             parse_picks(r, 10).unwrap(),
             vec![(2, "warm skin".into()), (0, "clean".into())]
         );
+    }
+
+    #[test]
+    fn with_no_model_the_nearest_undamaged_tiles_lead() {
+        let flat = |v: u8| image::RgbImage::from_pixel(16, 16, image::Rgb([v, v, v]));
+        let target = flat(120);
+        let tiles = vec![flat(10), flat(118), flat(200), flat(121), flat(130)];
+        // Tile 3 is nearest but blows highlights: it drops out.
+        assert_eq!(
+            nearest(&target, &tiles, &[false, false, false, true, false]),
+            [1, 4, 2, 0]
+        );
+        assert_eq!(distance(&target, &target), 0.0);
     }
 
     #[test]

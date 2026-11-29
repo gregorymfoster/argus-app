@@ -1,6 +1,6 @@
 # Argus over MCP
 
-`argus mcp --library <dir>` serves a Library's tools to any MCP client over stdio. Claude Desktop and Claude Code use it to cull and edit from a conversation, on your own subscription, because the chat app does the thinking (ADR 0003). The in-app Agent calls the very same tools through `argus_engine::tools::Tools`, so nothing is MCP-only or app-only.
+`argus mcp --library <dir>` serves a Library's tools to any MCP client over stdio. Claude Desktop and Claude Code use it to cull and edit from a conversation, on your own subscription, because the chat app does the thinking (ADR 0003). The app's UI calls the very same tools through `engine/src/commands.rs`, so nothing is MCP-only or app-only.
 
 Everything stays on the Mac. The server talks only to the client that launched it, and nothing listens on the network.
 
@@ -86,7 +86,7 @@ claude mcp add argus -- /path/to/argus/target/release/argus mcp --library /Users
 | `white_balance` | Lightroom's white balance menu (`as_shot`, `auto`, `daylight` and the rest) and eyedropper (`at`, a neutral point) on many Photos as one batch |
 | `list_presets` / `apply_preset` | The Presets panel: the person's own (group Yours) and the built-in groups; apply one to many Photos at an Amount (0-200%) as one batch, or `remove` it |
 | `save_preset` / `delete_preset` | Lightroom's Create Preset from one Photo's settings groups, rename one, or delete one of the person's own |
-| `rank_presets` | The AI's suggested Preset order for a Shoot, cached; queued in the background unless `wait` |
+| `rank_presets` | The suggested Preset order for a Shoot, cached; queued in the background unless `wait`. No model unless `provider` names one: the Presets nearest each Photo's Auto develop lead |
 | `analyze_photo` | What the local Mask models see: faces (numbered left to right, with boxes) and how much of the frame is people, skin, hair and sky |
 | `add_mask` | Add a local adjustment (slider deltas inside a Mask: `subject`, `background`, `faces` with optional `face`, `skin`, `hair`, `sky`, `brush`, `linear`, `radial`) to many Photos as one batch |
 | `edit_mask` / `remove_mask` | Change or remove one local adjustment by its id |
@@ -96,7 +96,7 @@ claude mcp add argus -- /path/to/argus/target/release/argus mcp --library /Users
 | `view_depth` | Lens Blur's depth map, the focal range in use, a depth histogram, and the range around a point |
 | `render_photo` | See a Photo with its edits, rendered from the original (or try a draft Recipe without saving it) |
 | `list_versions` | A Photo's Recipe history: every Version with who made it and its batch label |
-| `undo_batch` | Undo one batch (an Agent request, a cull, a Look change): Recipes, Verdicts and Looks go back as they were. Defaults to the newest AI batch |
+| `undo_batch` | Undo one batch (a cull, a Look change, applied Suggestions): Recipes, Verdicts and Looks go back as they were. Defaults to the newest AI batch |
 | `list_looks` / `set_look` | Read a Shoot's Looks, or create or tune one (sliders as in `edit_recipe`) and put Photos under it; a new Look goes on the Picks |
 | `sync_to_look` | Lightroom's Sync: fold one Photo's own sliders into its Shoot's Look |
 | `paste_settings` | Lightroom's Copy/Paste and Sync settings: groups of one Photo's settings onto others, one batch |
@@ -107,7 +107,7 @@ claude mcp add argus -- /path/to/argus/target/release/argus mcp --library /Users
 | `export_photos` | Write edited JPEGs to a folder, never overwriting |
 | `start_run` / `finish_run` / `list_runs` | Make an Export resumable: record it before it starts, pass its `run_id` to each `export_photos`, end it; a run left part way by a quit or crash finishes on the next start (`resume_run` job). `list_runs` shows the ones not finished |
 | `crop.*` settings | `edit_recipe` also straightens (`crop.angle`, degrees) and crops (`crop.x/y/w/h`, fractions of the straightened frame, never empty corners) |
-| `suggest_edits` | Queue Suggestions (2-3 whole edits each) for one Photo, a list, or a Shoot (rejects skipped, Picks first) |
+| `suggest_edits` | Queue Suggestions (2-3 whole edits each) for one Photo, a list, or a Shoot (rejects skipped, Picks first). With no `provider`, or `ollama`, no model is asked: takes start from Auto, the Edit head and each character's look (ADR 0019) |
 | `match_to_photo` | "Apply this look to the rest": the Hero Photo's style becomes a Look, the others get 2 matched Suggestions under it (on a RAW the first is the Shoot match, worked out from the Shoot's hand edits without a model call) |
 | `pre_edit_shoot` | Edit as you cull: a Shoot match Suggestion for each Pick and likely keeper (4★ and up) the person hasn't edited, from the Shoot's hand edits, in the background with no model call. Runs by itself after each hand edit of a RAW and as the stars refresh. `every: true` is Lock look: every frame that is not a Reject, answered Shoot matches worked out again |
 | `offer_crop` | Crop like this: offer a Photo's crop as a Suggestion to the frames of its Shoot with the same shape shot within 2 minutes (inside their Shoot match when one is waiting). Runs by itself after each hand crop; a Photo without a crop takes its open offers back. Accepting one changes only the crop |
@@ -125,13 +125,9 @@ A client that can see images (Claude can) usually culls by itself with `get_cont
 
 Tool failures (an unknown Photo, a bad argument) come back as tool errors with a plain message, so the model can correct itself.
 
-## The in-app Agent
-
-The Agent (`engine/src/agent.rs`, the `agent` command, `argus agent "<request>" --library <dir> [--photo N]`) is a tool-use loop over a subset of this tool list (`agent::TOOLS`: no import, export, cull, Presets, Library storage or Queue control). It starts every request with the Shoot's Contact sheet and the Photo in focus rendered with its Recipe, records every change of one request in one batch (so `undo_batch` reverts the whole request), and talks to every Provider in one JSON step protocol (ADR 0008). A new tool reaches the Agent by adding its name to `agent::TOOLS`. The Agent can queue Suggestions and "apply to the rest" but never accepts a Suggestion: that is the person's call.
-
 ## The Queue
 
-Background AI work (`engine/src/jobs.rs`, ADR 0016) lives in the Library's `jobs` table, so a quit loses nothing: the next start puts a job left running back in the queue. The app and `argus serve` each run one worker (`ARGUS_QUEUE=off` turns it off); `argus work --library <dir> [--once] [--compute C]` runs one from the shell with the same holds as the app (battery, heat, idle and overnight waits, pause); `--drain` runs every queued job now, for benches and scripts. Highest priority first: the Photo open in Loupe or Edit 100 (run at Full), the next few in its filmstrip 70, previews after an Import 60, whole-Shoot fan-outs and culls 50, "apply to the rest" 40, Picks 20, others 10. The UI's `focus_photo` command {photo_id, next_ids} moves those up. An Agent request runs at Full and background work makes way while it does (`compute::Interactive`: no new jobs, and a Gentle job's Ollama stops being paused). `argus mcp` runs a worker too. A Library move waits until no job is running. The worker rests between jobs by Compute level (Gentle 5 s, Balanced 2 s) and goes to Full by itself after the Mac has been idle `idle_boost_min` minutes (3 by default). On battery only the open Photo's jobs run, and no boost to Full, unless `run_on_battery` or `run_anyway` (until next plugged in) is set; `ARGUS_POWER=battery|ac` fakes the power source. `retry_failed` re-queues failed jobs. Suggestions are one model request per Photo (`engine/src/suggest.rs`), sent to Ollama with `think: false` (`ARGUS_OLLAMA_THINK=1` lets Qwen think first; every request logs its prompt and output tokens and times to stderr as `argus ollama: ...`), with previews saved under `cache/suggestions/`; other threads enqueue with `enqueue_job` (`import_folder` with `cull` on queues `check_shoot` (the rules cull; `cull_shoot` when the model checks), then `suggest_shoot` and `tag_photos`, and the Analyzers queue `analyze`).
+Background AI work (`engine/src/jobs.rs`, ADR 0016) lives in the Library's `jobs` table, so a quit loses nothing: the next start puts a job left running back in the queue. The app and `argus serve` each run one worker (`ARGUS_QUEUE=off` turns it off); `argus work --library <dir> [--once] [--compute C]` runs one from the shell with the same holds as the app (battery, heat, idle and overnight waits, pause); `--drain` runs every queued job now, for benches and scripts. Highest priority first: the Photo open in Loupe or Edit 100 (run at Full), the next few in its filmstrip 70, previews after an Import 60, whole-Shoot fan-outs and culls 50, "apply to the rest" 40, Picks 20, others 10. The UI's `focus_photo` command {photo_id, next_ids} moves those up. `argus mcp` runs a worker too. A Library move waits until no job is running. The worker rests between jobs by Compute level (Gentle 5 s, Balanced 2 s) and goes to Full by itself after the Mac has been idle `idle_boost_min` minutes (3 by default). On battery only the open Photo's jobs run, and no boost to Full, unless `run_on_battery` or `run_anyway` (until next plugged in) is set; `ARGUS_POWER=battery|ac` fakes the power source. `retry_failed` re-queues failed jobs. Suggestions are one model request per Photo (`engine/src/suggest.rs`), sent to Ollama with `think: false` (`ARGUS_OLLAMA_THINK=1` lets Qwen think first; every request logs its prompt and output tokens and times to stderr as `argus ollama: ...`), with previews saved under `cache/suggestions/`; other threads enqueue with `enqueue_job` (`import_folder` with `cull` on queues `check_shoot` (the rules cull; `cull_shoot` when the model checks), then `suggest_shoot` and `tag_photos`, and the Analyzers queue `analyze`).
 
 ## Adding a tool
 

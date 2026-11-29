@@ -6,7 +6,13 @@ import { installMacChrome } from './ui/macChrome';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
-import { LIVE, loadLive } from './data/live';
+import { LIVE, loadLive, setRedraw, setWarm } from './data/live';
+import { peekEdited } from './data/editedThumbs';
+import { warmImages } from './data/shownImages';
+import { tileSources } from './ui/PhotoView';
+import { IN_APP, call } from './data/backend';
+import { appVersion } from './data/shell';
+import { startAnalytics, trackReady } from './analytics/analytics';
 import { initZoom } from './ui/zoom';
 import { initEditMenu } from './ui/editMenu';
 import { libraryInfo } from './data/libraries';
@@ -17,6 +23,8 @@ import './styles.css';
 import './views.css';
 
 installMacChrome();
+// Usage, errors and replays from the released app only (ADR 0018); never awaited, so it never slows launch.
+void startAnalytics(IN_APP, appVersion, () => call('list_jobs', { limit: 50 }));
 
 // ?demo=culled skips Import and starts with AI Verdicts written, for
 // screenshots and for jumping straight to the cull. Live mode (the desktop app, or
@@ -34,6 +42,7 @@ async function start() {
       const info = await libraryInfo();
       if (!info.current || !info.exists) {
         root.render(<FirstRun info={info} />);
+        trackReady({ library: false, first_run: true });
         return;
       }
     } catch {
@@ -47,14 +56,27 @@ async function start() {
       return;
     }
   }
-  root.render(
-    <StrictMode>
-      <VariantsProvider>
-        <LibraryProvider skipImport={skipImport}>
-          <App />
-        </LibraryProvider>
-      </VariantsProvider>
-    </StrictMode>,
-  );
+  // Opening another Shoot loads its Photos while this UI stays up, then draws a fresh one
+  // (a new key) in a single commit, so no screen ever goes blank between Shoots.
+  let generation = 0;
+  const draw = () =>
+    root.render(
+      <StrictMode>
+        <VariantsProvider>
+          <LibraryProvider key={generation} skipImport={skipImport}>
+            <App />
+          </LibraryProvider>
+        </VariantsProvider>
+      </StrictMode>,
+    );
+  // The next Shoot's first rows load (up to 350 ms) while this screen stays up, so it opens
+  // painted rather than as a grid of empty wells fading in.
+  setWarm((photos) => warmImages(photos.slice(0, 40).flatMap((p) => tileSources(p, peekEdited(p))), 350));
+  setRedraw(() => {
+    generation++;
+    draw();
+  });
+  draw();
+  trackReady({ library: LIVE, first_run: false });
 }
 void start();

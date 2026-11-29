@@ -44,7 +44,6 @@ pub fn must_finish<T: Send + 'static>(
         })
 }
 
-mod agent;
 mod analyzers;
 mod backup_places;
 mod commands;
@@ -58,6 +57,7 @@ mod export;
 mod framing;
 mod golden;
 mod google_photos;
+mod integrity;
 mod jobs;
 mod keywords;
 mod lens;

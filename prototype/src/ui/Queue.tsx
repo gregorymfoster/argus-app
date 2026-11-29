@@ -3,12 +3,12 @@
 // with an honest ETA and its own Cancel, plus Pause all and the Compute level.
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { ArrowUpToLine, BatteryMedium, Check, Coffee, GripVertical, Pause, Play, RotateCcw, ScanEye, X } from 'lucide-react';
+import { ArrowUpToLine, BatteryMedium, Check, Coffee, GripVertical, PackageOpen, Pause, Play, RotateCcw, ScanEye, X } from 'lucide-react';
 import { call } from '../data/backend';
 import { whileShown } from '../data/poll';
 import { toastFailure } from '@/lib/utils';
 import { LIVE } from '../data/live';
-import { plain, useQueue, type QueueStatus } from '../data/suggestions';
+import { modelNeededCopy, plain, useQueue, type QueueStatus } from '../data/suggestions';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Button } from '@/components/ui/button';
 import { openSettings } from '../settings/Settings';
@@ -42,12 +42,13 @@ export const COMPUTE_NOTE = {
 // engine/src/jobs.rs: the open Photo's Suggestions run at PRIORITY_FOCUS.
 const PRIORITY_FOCUS = 100;
 
-/** "6 s", "3 m 48 s", "1 h 4 m". */
+/** Time taken: "6 s", "3 min 48 s", "38 min", "1 h 4 min", in the units `eta` uses for time left. */
 export function dur(s: number): string {
   const n = Math.max(1, Math.round(s));
   if (n < 60) return `${n} s`;
-  if (n < 3600) return `${Math.floor(n / 60)} m ${String(n % 60).padStart(2, '0')} s`;
-  return `${Math.floor(n / 3600)} h ${Math.round((n % 3600) / 60)} m`;
+  if (n < 3600) return n % 60 ? `${Math.floor(n / 60)} min ${n % 60} s` : `${n / 60} min`;
+  const m = Math.round((n % 3600) / 60);
+  return m ? `${Math.floor(n / 3600)} h ${m} min` : `${Math.floor(n / 3600)} h`;
 }
 
 const seconds = (a: string | null, b: string | null) => (a && b ? (Date.parse(b) - Date.parse(a)) / 1000 : null);
@@ -58,7 +59,9 @@ export function queueLine(q: QueueStatus): string {
   if (q.paused) return 'Paused';
   if (q.battery_paused) return 'Paused on battery';
   if (q.thermal_paused) return 'Paused while the Mac is hot';
+  if (q.model_needed) return modelNeededCopy(q.model_needed).short;
   if (q.waiting_for_idle && q.queued > 0) return 'AI waits for you to step away';
+  if (q.denoise_waiting) return 'Denoise waits for a calmer Mac';
   // Between jobs: Gentle and Balanced rest a few seconds so the Mac stays yours.
   return q.compute === 'full' ? 'Starting the next job' : `Resting between jobs · ${COMPUTE_LABEL[q.compute]}`;
 }
@@ -84,9 +87,18 @@ const DEMO_JOBS: Record<string, Job[]> = {
   ],
 };
 
+// `?queue=needs-model` shows the demo with Keywords waiting for a model that isn't installed.
+// `?queue=two-lanes`: a Denoise in the side lane beside the main lane's job, stepping aside for the model.
+// `?queue=denoise-waits`: Denoise made ahead for Picks held while the Mac is busy with other work.
+const DEMO_TWO_LANES: Queue = { ...DEMO_QUEUE, also_running: [{ id: 9, kind: 'denoise', label: 'Denoise DSC08290.ARW', done: 110, total: 330, waiting: 'the language model is answering' }] };
+const DEMO_NEEDS_MODEL: Queue = { ...DEMO_QUEUE, running: null, queued: 21, eta_s: null, model_needed: { why: 'missing', model: 'qwen3-vl:2b-instruct', kinds: ['tag_photos'], jobs: 21 } };
+const DEMO_DENOISE_WAITS: Queue = { ...DEMO_QUEUE, running: null, queued: 6, eta_s: null, denoise_waiting: true };
+const DEMO_NOW = typeof location !== 'undefined' && new URLSearchParams(location.search).get('queue');
+const DEMO_PICK = DEMO_NOW === 'needs-model' ? DEMO_NEEDS_MODEL : DEMO_NOW === 'two-lanes' ? DEMO_TWO_LANES : DEMO_NOW === 'denoise-waits' ? DEMO_DENOISE_WAITS : DEMO_QUEUE;
+
 export function useQueueOrDemo(): Queue | null {
   const q = useQueue() as Queue | null;
-  return LIVE ? q : DEMO_QUEUE;
+  return LIVE ? q : DEMO_PICK;
 }
 
 const listJobs = (status: 'queued' | 'done', limit: number): Promise<Job[]> =>
@@ -234,7 +246,7 @@ export function QueuePopover({ q, children }: { q: QueueStatus; children: ReactN
   const runningLeft = r?.waiting ? null : r && r.total > 0 && r.done > 0 && elapsed != null ? (elapsed / r.done) * (r.total - r.done) : r && avg[r.kind] != null && elapsed != null ? Math.max(0, avg[r.kind] - elapsed) : null;
   const today = new Date().toISOString().slice(0, 10);
   const doneToday = done.filter((j) => (j.finished_at ?? '').startsWith(today) || !LIVE).slice(0, 4);
-  const jobs = (r ? 1 : 0) + others.length + queue.queued;
+  const jobs = (r ? 1 : 0) + (queue.also_running?.length ?? 0) + others.length + queue.queued;
   const left = queue.eta_s != null ? queue.eta_s + (runningLeft ?? 0) : runningLeft;
 
   return (
@@ -277,6 +289,11 @@ export function QueuePopover({ q, children }: { q: QueueStatus; children: ReactN
               The Mac is running hot: background work waits for it to cool. The photo you’re on still runs.
             </p>
           )}
+          {queue.denoise_waiting && !queue.paused && (
+            <p className="qp-note" data-testid="queue-denoise-waiting">
+              The Mac is busy with other work: Denoise made ahead for your Picks waits until it calms down. The photo you’re on still runs.
+            </p>
+          )}
           {queue.waiting_for_idle && !queue.paused && queue.queued > 0 && (
             <div className="qp-battery" data-testid="queue-idle">
               <Coffee size={12} />
@@ -290,6 +307,17 @@ export function QueuePopover({ q, children }: { q: QueueStatus; children: ReactN
             <p className="qp-note" data-testid="queue-idle">
               Running it all at Full, keeping the Mac awake, until the queue is empty.
             </p>
+          )}
+          {queue.model_needed && (
+            <div className="qp-battery" data-testid="queue-model-needed">
+              <PackageOpen size={12} className="shrink-0" />
+              <span className="grow">{modelNeededCopy(queue.model_needed).line}</span>
+              {modelNeededCopy(queue.model_needed).command && (
+                <Button size="sm" onClick={() => void navigator.clipboard?.writeText(modelNeededCopy(queue.model_needed!).command!)} data-testid="queue-model-copy">
+                  Copy command
+                </Button>
+              )}
+            </div>
           )}
           {queue.model_busy && (!r || r.waiting) && (
             <p className="qp-note" data-testid="queue-model-busy">
@@ -326,6 +354,16 @@ export function QueuePopover({ q, children }: { q: QueueStatus; children: ReactN
                 onCancel={() => cancel(r.id)}
               />
               )}
+              {(queue.also_running ?? []).map((a) => (
+                <JobRow
+                  key={a.id}
+                  job={a as Job}
+                  eta={null}
+                  sub={a.waiting ? `Waiting: ${plain(a.waiting)}` : [a.total > 0 ? `${a.done} / ${a.total}` : null, a.stage && a.stage !== a.label ? a.stage : null].filter(Boolean).join(' · ') || null}
+                  progress={a.total > 0 ? a.done / a.total : undefined}
+                  onCancel={() => cancel(a.id)}
+                />
+              ))}
             </ul>
           </section>
         )}
@@ -414,25 +452,5 @@ export function QueuePopover({ q, children }: { q: QueueStatus; children: ReactN
         </div>
       </PopoverContent>
     </Popover>
-  );
-}
-
-/** The compact chip: what's running, how far, how many wait. Click for the panel. */
-export function QueueChip() {
-  const q = useQueue();
-  if (!q || (!q.running && q.queued === 0)) return null;
-  const r = q.running;
-  return (
-    <QueuePopover q={q}>
-      <button className="queue-chip" data-testid="queue" title={queueLine(q)}>
-        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{queueLine(q)}</span>
-        {r && r.total > 0 && (
-          <span className="bar">
-            <span style={{ width: `${Math.round((100 * r.done) / r.total)}%` }} />
-          </span>
-        )}
-        {q.queued > 0 && <span className="mono faint">+{q.queued}</span>}
-      </button>
-    </QueuePopover>
   );
 }

@@ -37,8 +37,14 @@ ADR 0005: every change is checkable by Claude without a human. Pick the narrowes
 
 ## Still needs Greg's eyes
 
-Only what no script reaches: the macOS folder picker, window chrome and traffic lights, first-launch Gatekeeper, and whether a screen looks good (the shot diff only says it changed). Batch these into one screen-control request that says why (CLAUDE.md).
+Only what no script reaches: the macOS folder picker, window chrome and traffic lights, first-launch Gatekeeper, and whether a screen looks good (the shot diff only says it changed). Batch these into one screen-control request that says why (AGENTS.md).
 
 ## When a feature has no row
 
 Add the check first (a test at the seam, a `live.mjs` step, or a window event that mirrors a native-only input as `argus:zoom` does), then add its row here. A feature with no scripted proof is a gap to close, not a reason to ask Greg.
+
+## Upkeep
+
+After a change to a feature in the table, rerun its check and move this line; `/maintain-verification-skill` re-proves the whole table (outcomes: in sync, updated, bug, blocked).
+
+Last confirmed: never in this form (line added 2026-11-07; the first `/maintain-verification-skill` run on Greg's Mac sets the commit and date).

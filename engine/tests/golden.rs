@@ -30,7 +30,7 @@ fn write_png(path: &Path, w: usize, h: usize, data: &[u8]) {
     );
     enc.set_color(png::ColorType::Rgb);
     enc.set_depth(png::BitDepth::Eight);
-    enc.set_compression(png::Compression::Best);
+    enc.set_compression(png::Compression::High);
     let mut wr = enc.write_header().unwrap();
     wr.write_image_data(data).unwrap();
     wr.finish().unwrap();
@@ -39,7 +39,7 @@ fn write_png(path: &Path, w: usize, h: usize, data: &[u8]) {
 fn read_png(path: &Path) -> (usize, usize, Vec<u8>) {
     let dec = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(path).unwrap()));
     let mut r = dec.read_info().unwrap();
-    let mut buf = vec![0u8; r.output_buffer_size()];
+    let mut buf = vec![0u8; r.output_buffer_size().expect("golden fits in memory")];
     let info = r.next_frame(&mut buf).unwrap();
     assert_eq!(
         info.color_type,

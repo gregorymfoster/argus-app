@@ -9,6 +9,7 @@ import { Switch } from '@/components/ui/switch';
 import { call, pickFolder } from '../data/backend';
 import { LIVE } from '../data/live';
 import { Row } from './Row';
+import { setSharingUsage, sharingUsage } from '../analytics/analytics';
 
 type Summary = { recording: boolean; events: number; photos: number; takes: number; exports: number; since: string | null };
 const DEMO: Summary = { recording: true, events: 412, photos: 96, takes: 188, exports: 31, since: '2026-10-18T09:12:00Z' };
@@ -16,6 +17,7 @@ const DEMO: Summary = { recording: true, events: 412, photos: 96, takes: 188, ex
 export function UsageRows() {
   const [s, setS] = useState<Summary | null>(LIVE ? null : DEMO);
   const [confirm, setConfirm] = useState(false);
+  const [sharing, setSharing] = useState(sharingUsage);
   const run = useCallback(async (args: Record<string, unknown> = {}) => {
     if (!LIVE) return setS((p) => ({ ...(p ?? DEMO), ...(args.recording !== undefined ? { recording: !!args.recording } : {}), ...(args.clear ? { events: 0, photos: 0, takes: 0, exports: 0, since: null } : {}) }));
     try {
@@ -42,6 +44,17 @@ export function UsageRows() {
       <h3>Training data</h3>
       <Row title="Record my edits to improve Argus" note="Where each Photo started, the AI's takes, which one you kept and what you exported. Stays in this Library; nothing is uploaded.">
         <Switch checked={s?.recording ?? true} onCheckedChange={(c) => void run({ recording: c })} aria-label="Record my edits to improve Argus" data-testid="settings-record-usage" />
+      </Row>
+      <Row title="Send usage and crash reports" note="Which screens and buttons you use, errors, and a screen recording with typed text hidden, sent to PostHog so Greg can fix and improve Argus. Never the photos themselves or anything you type.">
+        <Switch
+          checked={sharing}
+          onCheckedChange={(c) => {
+            setSharing(c);
+            setSharingUsage(c);
+          }}
+          aria-label="Send usage and crash reports"
+          data-testid="settings-share-usage"
+        />
       </Row>
       <Row title="Recorded" note={s ? `${s.photos} Photos, ${s.takes} AI takes, ${s.exports} exports${since ? ` since ${since}` : ''}.` : 'Reading…'}>
         <button className="import-pick" onClick={() => void exportBench()} disabled={!s?.events} data-testid="settings-usage-export">

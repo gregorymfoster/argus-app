@@ -3,6 +3,7 @@
 // 2026-11-01: "Picks only").
 
 import { PHOTOS } from './dummy';
+import { onShootChange } from './live';
 import { moments, type Moment } from '../domain/moments';
 import { verdictOf, type State } from '../store/library';
 import type { Photo } from '../domain/types';
@@ -19,6 +20,8 @@ export const isEdited = (state: State, p: Photo) => !!state.recipes[p.id] || !!p
 let lastPass = 1;
 export const setLastPass = (p: number) => (lastPass = p);
 export const currentPass = () => lastPass;
+// Rounds belong to one Shoot: another Shoot opens on its first pass.
+onShootChange(() => (lastPass = 1));
 
 /** Frames flagged in Cull mode this session (the dummy store forgets a Verdict that matches the AI's). */
 export const flaggedHere = new Set<string>();

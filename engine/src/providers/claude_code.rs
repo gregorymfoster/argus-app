@@ -67,7 +67,7 @@ impl Provider for ClaudeCode {
                 self.bin
             ))
         })?;
-        crate::agent::log_claude(&self.model, &out, t.elapsed());
+        crate::chat::log_claude(&self.model, &out, t.elapsed());
         let stdout = String::from_utf8_lossy(&out.stdout);
         let v: Value = serde_json::from_str(&stdout).map_err(|_| {
             Error(format!(

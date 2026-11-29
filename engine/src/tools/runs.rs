@@ -55,7 +55,9 @@ impl Tools {
                 }
                 let label = a.label.unwrap_or_else(|| format!("Exporting {total}"));
                 let id = lib.start_run(&a.kind, &label, &a.args, total)?;
-                crate::power::hold_awake(&format!("run:{id}"), true);
+                // The window drives this run across many tool calls, so it can't hold a
+                // LiveRun; finish_run lets the Mac sleep again.
+                crate::power::hold_awake(&crate::library::awake_name(lib.root(), id), true);
                 one(json!({ "run_id": id }))
             }
             "finish_run" => {
@@ -71,7 +73,7 @@ impl Tools {
 /// End a run ([`Library::end_run`]) and let the Mac sleep again.
 fn end_run(lib: &Library, id: crate::library::RunId, stopped: bool) -> Result<Value> {
     let run = lib.end_run(id, stopped)?;
-    crate::power::hold_awake(&format!("run:{id}"), false);
+    crate::power::hold_awake(&crate::library::awake_name(lib.root(), id), false);
     Ok(serde_json::to_value(run).unwrap_or_default())
 }
 

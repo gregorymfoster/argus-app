@@ -3,18 +3,20 @@
 //! of the AI work, and carries on from the Photo it reached.
 
 use super::*;
+use crate::library::{PauseNote, RunEnd, RunStatus};
 
 /// Queue a `resume_run` for every run whose process is gone, and for every Import paused
 /// for its card once the card is back. Returns how many were queued.
 pub fn queue_orphaned_runs(lib: &mut Library) -> Result<usize> {
     let mut n = 0;
     for r in lib.orphaned_runs()? {
-        lib.set_run_status(r.id, "paused", Some("quit"))?;
+        lib.pause_run(r.id, PauseNote::Quit)?;
         n += enqueue(lib, "resume_run", &json!({ "run_id": r.id }), None, None)?.1 as usize;
     }
     for r in lib.unfinished_runs()? {
         let folder = r.args["tool"]["folder"].as_str().map(PathBuf::from);
-        if r.note.as_deref() == Some("card") && folder.is_some_and(|f| f.is_dir()) {
+        if r.note.as_deref() == Some(PauseNote::Card.as_str()) && folder.is_some_and(|f| f.is_dir())
+        {
             n += enqueue(lib, "resume_run", &json!({ "run_id": r.id }), None, None)?.1 as usize;
         }
     }
@@ -30,16 +32,19 @@ pub(super) fn resume_run(tools: &Tools, job: &Job) -> Result<Value> {
     let a: A = kinds::args(job)?;
     let lib = Library::open(tools.library())?;
     let run = lib.run(a.run_id)?;
-    if !matches!(run.status.as_str(), "running" | "paused") {
+    if !matches!(run.status, RunStatus::Running | RunStatus::Paused) {
         return Ok(json!({ "run_id": run.id, "skipped": run.status }));
     }
     match run.kind.as_str() {
         "export" => resume_export(tools, job, &lib, &run),
         "import" => {
-            let mut args = run.args.get("tool").cloned().unwrap_or_else(|| json!({}));
-            args["resume_run"] = json!(run.id);
-            drop(lib);
-            json_of(tools.call("import_folder", args)?)
+            let args = run.args.get("tool").cloned().unwrap_or_else(|| json!({}));
+            let mut req: crate::tools::ImportRequest = serde_json::from_value(args)
+                .map_err(|e| Error(format!("run {}: bad Import arguments ({e})", run.id)))?;
+            req.resume_run = Some(run.id);
+            let mut lib = lib;
+            let out = crate::tools::import_files(&mut lib, req)?;
+            serde_json::to_value(out).map_err(|e| Error(e.to_string()))
         }
         other => Err(Error(format!("run {} has unknown kind {other}", run.id))),
     }
@@ -54,17 +59,15 @@ fn resume_export(
     let ids: Vec<PhotoId> = serde_json::from_value(run.args["photo_ids"].clone())
         .map_err(|e| Error(format!("run {}: bad photo_ids ({e})", run.id)))?;
     let template = run.args["export"].clone();
-    lib.set_run_status(run.id, "running", None)?;
-    let awake = format!("run:{}", run.id);
-    crate::power::hold_awake(&awake, true);
+    // Ends the run and lets the Mac sleep on every exit, an error part way included.
+    let live = lib.drive_run(run.id)?;
     let total = ids.len();
     let (mut exported, mut resumed, mut failed) = (0, 0, Vec::new());
     for (i, &id) in ids.iter().enumerate() {
         let _ = lib.job_progress(job.id, i as i64, total as i64);
         // Stopped from the Background work panel: what's whole stays, the rest is cleared.
         if lib.job(job.id)?.status == JobStatus::Cancelled {
-            crate::power::hold_awake(&awake, false);
-            lib.end_run(run.id, true)?;
+            live.end(lib, RunEnd::Stopped)?;
             return Ok(json!({ "run_id": run.id, "stopped": true, "exported": exported }));
         }
         let mut args = template.clone();
@@ -108,8 +111,7 @@ fn resume_export(
         enqueue(&mut lib, "send_photos", &args, None, None)?;
         sent.push(to.to_string());
     }
-    crate::power::hold_awake(&awake, false);
-    lib.end_run(run.id, false)?;
+    live.end(lib, RunEnd::Done)?;
     Ok(
         json!({ "run_id": run.id, "exported": exported, "already": resumed, "failed": failed, "sending": sent }),
     )

@@ -12,7 +12,7 @@ import { Filmstrip } from '../ui/Filmstrip';
 import { STAR_KEYS, Stars } from '../ui/Stars';
 import { LIVE, aiName, focusPhoto } from '../data/live';
 import { useSuggestionImage, useSuggestions } from '../data/suggestions';
-import { Kbd, Seg, VERDICT_KEYS, VERDICT_HOTKEYS, VERDICT_LABEL, ESC_OUTSIDE_DIALOGS } from '../ui/kit';
+import { Kbd, VERDICT_KEYS, VERDICT_HOTKEYS, VERDICT_LABEL, ESC_OUTSIDE_DIALOGS } from '../ui/kit';
 import { BackToGrid, Hints, ViewSwitch } from '../ui/ViewBar';
 import { Histogram } from '../ui/Histogram';
 import { toggleKeepers, useSort } from '../ui/Sort';
@@ -22,7 +22,6 @@ import { Button } from '@/components/ui/button';
 import { Tip } from '../ui/kit';
 import { sortPhotos } from '../domain/sort';
 import { passesFilter, useGridFilter } from '../data/gridFilter';
-import { Agent } from '../agent/AgentPanel';
 import { eyeFlagsOf, useEyeFlags, usePhotoFacts, type FaceFacts } from '../data/facts';
 import { EyeBadges } from '../ui/EyeBadges';
 import { longEdge, useNeed, useZoomPan, useZoomed } from '../ui/zoomPan';
@@ -52,7 +51,6 @@ export function LoupeScreen({ id }: { id: string }) {
   // Face boxes clutter the photo; F shows them all, and a closed eye always shows.
   const [faces, setFaces] = useState(false);
   const [before, setBefore] = useState(false);
-  const [tab, setTab] = useState<'info' | 'agent'>('info');
   const p = PHOTO_BY_ID[id] ?? PHOTOS[0];
   // The grid's sort order, Stacks kept together.
   const [sort, setSort] = useSort();
@@ -180,7 +178,7 @@ export function LoupeScreen({ id }: { id: string }) {
         <BackToGrid />
         <span className="mono view-file">{p.file}</span>
         <span className="mono faint view-meta">
-          {pos + 1} / {order.length}
+          {pos + 1} of {order.length} ·
         </span>
         <span className="mono faint view-meta trunc">{p.exif}</span>
         <span className="grow" />
@@ -226,12 +224,6 @@ export function LoupeScreen({ id }: { id: string }) {
           </div>
         </div>
         <aside className="side info-side" aria-label="Info">
-          <div className="side-tabs">
-            <Seg quiet label="Panel" value={tab} onChange={setTab} items={[{ value: 'info', label: 'Info' }, { value: 'agent', label: 'Agent' }]} />
-          </div>
-          {tab === 'agent' ? (
-            <Agent embed ctx={`edit:${p.id}`} chips={[p.file]} placeholder="Ask about or fix this Photo" selected={p} />
-          ) : (
             <div className="scroll info-scroll">
               <section style={{ padding: '10px 12px 8px' }}>
                 <Histogram src={thumb} exif={p.exif} />
@@ -246,7 +238,7 @@ export function LoupeScreen({ id }: { id: string }) {
                   <p className="ai-read">
                     {hasAi && v === ai ? `${VERDICT_LABEL[ai]}. ` : ''}
                     {p.reason ? `${p.reason}. ` : ''}
-                    {p.stackId ? ((p.stackRank ?? 0) === 0 ? `Best frame in a Stack of ${stack.length}.` : `Frame ${(p.stackRank ?? 0) + 1} of ${stack.length} in its Stack.`) : ''}
+                    {p.stackId ? ((p.stackRank ?? 0) === 0 ? `Best frame in a Stack of ${stack.length}.` : `${ordinal((p.stackRank ?? 0) + 1)} best of ${stack.length} in its Stack.`) : ''}
                     {v && hasAi && v !== ai && (!LIVE || p.reason) ? ` ${aiName()} said ${VERDICT_LABEL[ai]}; your choice wins and is logged as an Override.` : ''}
                   </p>
                   {/* The engine doesn't score focus, eyes or exposure yet, so real Photos have no Signals. */}
@@ -268,7 +260,7 @@ export function LoupeScreen({ id }: { id: string }) {
               {stackIds.length > 0 && (
                 <section>
                   <div className="row side-title">
-                    <h2>Stack · best of {stack.length}</h2>
+                    <h2>Stack of {stack.length}</h2>
                     <span className="grow" />
                     <span className="faint mono">
                       {stack.findIndex((s) => s.id === p.id) + 1} of {stack.length}
@@ -290,7 +282,6 @@ export function LoupeScreen({ id }: { id: string }) {
                 <Metadata p={p} pos={pos} total={order.length} stack={stack.length} />
               </section>
             </div>
-          )}
         </aside>
       </div>
       <Filmstrip order={order} pos={pos} stackIds={stackIds} upNext={keepersOn} moved={keepersOn ? movedUp() : undefined} open={(id) => go({ name: 'loupe', id })} />
@@ -387,17 +378,21 @@ function Metadata({ p, pos, total, stack }: { p: Photo; pos: number; total: numb
       <span className="muted">Shoot</span>
       <span>{SHOOT.name}</span>
       <span className="muted">Position</span>
-      <span className="mono">{pos + 1} / {total}</span>
+      <span className="mono">{pos + 1} of {total}</span>
       {stack > 1 && (
         <>
-          <span className="muted">Stack</span>
-          <span className="mono">{(p.stackRank ?? 0) + 1} / {stack}</span>
+          <span className="muted">Stack rank</span>
+          <span className="mono">{(p.stackRank ?? 0) + 1} of {stack}</span>
         </>
       )}
       {LIVE && p.meta ? (
         <>
-          <span className="muted">Camera</span>
-          <span className="mono" title={p.meta.camera}>{p.meta.camera}</span>
+          {p.meta.camera && (
+            <>
+              <span className="muted">Camera</span>
+              <span className="mono" title={p.meta.camera}>{p.meta.camera}</span>
+            </>
+          )}
           {p.meta.lens && (
             <>
               <span className="muted">Lens</span>
@@ -431,4 +426,11 @@ function Metadata({ p, pos, total, stack }: { p: Photo; pos: number; total: numb
       )}
     </div>
   );
+}
+
+/** 1st, 2nd, 3rd, 11th, 22nd: the AI's rank in a Stack, kept apart from "28 of 40", the frame's place in it. */
+function ordinal(n: number): string {
+  const t = n % 100;
+  const end = t >= 11 && t <= 13 ? 'th' : (['th', 'st', 'nd', 'rd'][n % 10] ?? 'th');
+  return `${n}${end}`;
 }

@@ -58,7 +58,9 @@ const readTodo = () => {
   }
 };
 
-const label = (m: Moment, n: number) => (m.kind === 'stack' ? `Stack ${n}` : m.photoIds.length === 1 ? `Single ${n}` : `Singles ${n}`);
+const label = (_m: Moment, n: number) => `Moment ${n}`;
+/** What a moment holds, in words: "Stack of 6", "1 frame", "3 single frames". */
+const holds = (m: Moment) => (m.kind === 'stack' ? `Stack of ${m.photoIds.length}` : m.photoIds.length === 1 ? '1 frame' : `${m.photoIds.length} single frames`);
 
 /** What a Round calls your two marks. */
 const ROUND_LABEL = { pick: 'Kept', reject: 'Cut' } as const;
@@ -74,7 +76,7 @@ export function CullModeScreen({ start, pass = 1 }: { start?: string; pass?: num
   const list = useMemo(
     () => moments(pass === 1 ? imported : imported.filter((p) => inPass(roundIn(state, p.id), pass))),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [state.imported, rev, poolKey],
+    [state.imported, state.stacksRev, rev, poolKey],
   );
   // Your mark on a frame in this pass: pass 1 is your flag (an AI Verdict alone isn't yours),
   // a Round its keep or cut.
@@ -345,13 +347,14 @@ export function CullModeScreen({ start, pass = 1 }: { start?: string; pass?: num
   const rowCols = Math.min(6, Math.max(3, ...shown.map((m) => m.photoIds.length)));
   const pageNote = span === 1 && book.length > 1 ? (finals ? ' · your Picks from it' : ` · page ${page + 1} of ${book.length}`) : '';
   const round = pass > 1 ? `Round ${pass} · ` : '';
-  const title = finished || !total ? (pass > 1 ? `Round ${pass}` : 'Cull') : `${round}${span > 1 ? `Moments ${at + 1} to ${at + span} together` : `${label(first, at + 1)} of ${total}${pageNote}`}`;
+  const title = finished || !total ? (pass > 1 ? `Round ${pass}` : 'Cull') : `${round}${span > 1 ? `Moments ${at + 1} to ${at + span} together` : `${label(first, at + 1)} of ${total} · ${holds(first)}${pageNote}`}`;
   // The next Round goes over this one's keepers (Round 1's are your Picks).
   const keepers = imported.filter((p) => roundIn(state, p.id).round >= pass).length;
   const nextRound = () => go({ name: 'moments', pass: pass + 1 });
   const canNext = finished && keepers >= 2;
   const best = first?.kind === 'stack' ? PHOTO_BY_ID[first.photoIds[0]] : undefined;
-  const pickedCount = frames.filter((p) => (pass > 1 ? markOf(p.id) === 'pick' : verdictOf(state, p.id) === 'pick')).length;
+  // Only what the person kept: an AI pick they haven't confirmed still "Needs a flag".
+  const pickedCount = frames.filter((p) => yourPick(p.id)).length;
 
   canNextRef.current = canNext;
   nextRef.current = nextRound;
@@ -432,10 +435,10 @@ export function CullModeScreen({ start, pass = 1 }: { start?: string; pass?: num
                 <PhotoView photo={cover} size="tile" edits style={{ width: 44, height: 30, borderRadius: 4, flex: 'none' }} />
                 <span className="moment-text">
                   <span className="trunc">{label(m, i + 1)}</span>
-                  <span className="faint">{m.kind === 'stack' ? `${m.photoIds.length} frames` : m.photoIds.length === 1 ? '1 frame' : `${m.photoIds.length} frames, no burst`}</span>
+                  <span className="faint">{holds(m)}</span>
                 </span>
                 <span className={`mono moment-state ${!left ? 'done' : left < m.photoIds.length ? 'warn' : 'faint'}`} title={left ? `${left} unflagged` : undefined}>
-                  {!left ? (kept ? `kept ${kept}` : 'none') : left < m.photoIds.length ? `${left} left` : m.photoIds.length}
+                  {!left ? (kept ? `kept ${kept}` : 'none') : left < m.photoIds.length ? `${left} left` : ''}
                 </span>
               </button>
             );
@@ -550,7 +553,7 @@ export function CullModeScreen({ start, pass = 1 }: { start?: string; pass?: num
                   <section key={m.id} className={`moment-band ${cur && rowOf(cur.id) === r ? 'on' : ''} ${m.photoIds.length > rowCols ? 'multi' : ''}`}>
                     <div className="moment-band-head">
                       <span>{label(m, at + r + 1)}</span>
-                      <span className="mono faint">{m.photoIds.length === 1 ? '1 frame' : `${m.photoIds.length} frames`}</span>
+                      <span className="mono faint">{holds(m)}</span>
                     </div>
                     <div className="moment-band-frames">{m.photoIds.map((id, i) => PHOTO_BY_ID[id] && cell(PHOTO_BY_ID[id], m, i, 'thumb'))}</div>
                   </section>

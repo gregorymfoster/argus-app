@@ -95,7 +95,7 @@ export function Slider({ label, value, min, max, step = 1, display, ai, track, d
     >
       <span className="slider-label" title={label}>{label}</span>
       <UiSlider min={min} max={max} step={step} value={[value]} onValueChange={([v]) => onChange(v)} aria-label={name ?? label} track={track} bipolar={min < 0} />
-      <span className={`val ${ai ? 'ai' : ''}`} title={ai ? 'Set by the Agent' : undefined}>
+      <span className={`val ${ai ? 'ai' : ''}`} title={ai ? 'Set by AI' : undefined}>
         {display}
       </span>
     </div>

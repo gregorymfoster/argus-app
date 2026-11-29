@@ -16,7 +16,6 @@ MODE="${2:-all}"
 case "$MODE" in all|--build-only|--publish-only) ;; *) echo "usage: $0 X.Y.Z [--build-only|--publish-only]" >&2; exit 1;; esac
 VERSION="${VERSION#v}"
 TAG="v$VERSION"
-SOURCE_REPO=gregorymfoster/argus
 RELEASE_REPO=${RELEASE_REPO:-gregorymfoster/argus-releases}
 PLATFORM=darwin-aarch64
 KEY="$HOME/.tauri/argus-updater.key"
@@ -26,7 +25,7 @@ step() { echo; echo "== $* ($(date +%H:%M:%S))"; }
 
 echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' || die "usage: $0 X.Y.Z"
 [ "$(uname -s)" = Darwin ] || die "builds the Mac app, so run it on the Mac"
-cd "$(git rev-parse --show-toplevel)"
+cd "$(dirname "$0")/../.."  # Argus root inside Hydra
 [ -f "$KEY" ] && [ -f "$KEY.password" ] && [ -f "$KEY.pub" ] || die "no signing key in ~/.tauri: run scripts/release/setup.sh once"
 # Only publishing needs gh. A --build-only run without it still builds (the version checks below
 # then wait for --publish-only), so a lapsed gh login doesn't stall the build (v0.1.4, 2026-10-20).
@@ -120,9 +119,9 @@ fi
 step "Publishing $TAG to $RELEASE_REPO"
 gh release create "$TAG" --repo "$RELEASE_REPO" --title "Argus $VERSION" --notes-file "$OUT/notes.md" \
   "$OUT/$name.dmg" "$OUT/$name.app.tar.gz" "$OUT/latest.json" "$OUT/install.sh"
-# Tag the source through the API, so this needs no git push credentials.
-gh api "repos/$SOURCE_REPO/git/refs" -f ref="refs/tags/$TAG" -f sha="$SHA" >/dev/null \
-  || echo "warning: couldn't tag $SOURCE_REPO at $TAG; the release is published anyway"
+# Tag the source commit argus/vX.Y.Z in Hydra through the API, so this needs no git push credentials.
+"$(git rev-parse --show-toplevel)/tools/release/tag-source.sh" argus "$VERSION" "$SHA" \
+  || echo "warning: couldn't tag Hydra as argus/$TAG; the release is published anyway"
 scripts/release/dress.sh "$TAG" || echo "warning: couldn't label the release page; run scripts/release/dress.sh $TAG"
 
 step "Checking what installed copies will see"

@@ -28,10 +28,6 @@ It's early. Expect rough edges, and please tell Greg when you hit one.
 
 ![The Presets panel open on the harbour photo, with groups for Portrait, Landscape, Film and more](docs/media/presets.webp)
 
-**Ask for what you want.** The Agent sits next to the photo. Type "fix the lighting on this one" and it moves the same sliders you would, says what it changed and why, and leaves an Undo button right there. It works on a whole Shoot too, if you ask it to make everything consistent.
-
-![The Agent brightened a dark candlelit room and explains it raised Exposure and Shadows and pulled Highlights back so the windows don't clip](docs/media/agent.webp)
-
 The photos in these shots are public-domain pictures from Wikimedia Commons ([credits](docs/media/CREDITS.md)).
 
 ## What you need
@@ -61,6 +57,8 @@ xattr -dr com.apple.quarantine /Applications/Argus.app
 You only do this once. Argus checks for a new version each time it launches, downloads it in the background and runs it the next time you open the app.
 
 On first launch Argus asks where to keep your Library. A Library is one folder holding your imported photos, previews and edits, and you can move it to an external drive later.
+
+Argus sends anonymous usage reports to PostHog: which screens and buttons you use, errors, and a screen recording with typed text hidden. It never sends your photos. Turn it off in Settings › General › Send usage and crash reports ([ADR 0018](docs/adr/0018-usage-reports-to-posthog.md)).
 
 ## Set up the AI
 
@@ -94,7 +92,7 @@ A build of your own has no auto-update. The command line tool `argus` (in `cli/`
 
 ## For contributors
 
-[docs/spec.md](docs/spec.md) says what Argus is for, [GLOSSARY.md](GLOSSARY.md) has the words we use (Shoot, Verdict, Stack, Recipe and the rest) and [docs/adr/](docs/adr/) has the decisions behind it. [CLAUDE.md](CLAUDE.md) is the working guide for anyone building Argus, human or agent. Some tests and the edit bench use Greg's own photos, which aren't in this repo, so those tests skip.
+[docs/spec.md](docs/spec.md) says what Argus is for, [GLOSSARY.md](GLOSSARY.md) has the words we use (Shoot, Verdict, Stack, Recipe and the rest) and [docs/adr/](docs/adr/) has the decisions behind it. [AGENTS.md](AGENTS.md) is the working guide for anyone building Argus, human or agent. Some tests and the edit bench use Greg's own photos, which aren't in this repo, so those tests skip.
 
 Releasing a new version is in [docs/release.md](docs/release.md).
 

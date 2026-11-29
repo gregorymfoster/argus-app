@@ -38,6 +38,10 @@ pub struct ScannedPhoto {
     /// The camera's JPEG of the same frame, when it shot RAW+JPEG. Import keeps it with the
     /// RAW as one Photo (or skips it, `raw_only`).
     pub jpeg: Option<PathBuf>,
+    /// Why the file can't be imported, when its first bytes aren't a photo's
+    /// ([`crate::rawcheck::sniff`]): damaged on the card. Import would fail it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub damaged: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -47,6 +51,8 @@ pub struct Scan {
     pub photos: Vec<ScannedPhoto>,
     pub new: usize,
     pub imported: usize,
+    /// Files whose first bytes aren't a photo's ([`ScannedPhoto::damaged`]): not in `new`.
+    pub damaged: usize,
     /// The new Photos split into Shoots by gaps in capture time ([`crate::shoot_split`]),
     /// for Import to offer; one Shoot when the card holds one outing.
     pub shoots: Vec<ScanShoot>,
@@ -150,9 +156,13 @@ pub(super) fn run(lib: &Library, folder: &Path) -> Result<Scan> {
         .filter_map(|(path, jpeg)| {
             task.tick();
             let meta = std::fs::metadata(path).ok()?;
-            let exif = read_prefix(path, EXIF_PREFIX)
-                .map(|b| Exif::read(&b))
-                .unwrap_or_default();
+            let prefix = read_prefix(path, EXIF_PREFIX);
+            let damaged = prefix
+                .as_ref()
+                .ok()
+                .and_then(|b| crate::rawcheck::sniff(path, &b[..b.len().min(16)]).err())
+                .map(|e| e.0);
+            let exif = prefix.map(|b| Exif::read(&b)).unwrap_or_default();
             // Same fallback as Import, so the two agree on capture time.
             let captured_at = exif
                 .captured_at
@@ -169,12 +179,16 @@ pub(super) fn run(lib: &Library, folder: &Path) -> Result<Scan> {
                 camera: exif.camera,
                 imported,
                 jpeg: jpeg.clone(),
+                damaged,
             })
         })
         .collect();
     photos.sort_by(|a, b| (&a.captured_at, &a.file_name).cmp(&(&b.captured_at, &b.file_name)));
     let imported = photos.iter().filter(|p| p.imported).count();
-    let fresh: Vec<usize> = (0..photos.len()).filter(|&i| !photos[i].imported).collect();
+    // A damaged file isn't offered: Import would only fail it. The dialog lists it apart.
+    let fresh: Vec<usize> = (0..photos.len())
+        .filter(|&i| !photos[i].imported && photos[i].damaged.is_none())
+        .collect();
     let times: Vec<&str> = fresh
         .iter()
         .map(|&i| photos[i].captured_at.as_str())
@@ -186,10 +200,15 @@ pub(super) fn run(lib: &Library, folder: &Path) -> Result<Scan> {
             shoot,
         })
         .collect();
+    let damaged = photos
+        .iter()
+        .filter(|p| p.damaged.is_some() && !p.imported)
+        .count();
     Ok(Scan {
         folder,
-        new: photos.len() - imported,
+        new: fresh.len(),
         imported,
+        damaged,
         photos,
         shoots,
     })

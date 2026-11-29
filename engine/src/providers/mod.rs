@@ -11,8 +11,8 @@ mod ollama;
 pub use claude::{check_api_key, parse_response, store_api_key, Claude};
 pub use claude_code::ClaudeCode;
 pub use ollama::{
-    choose_ollama_model, count_photo_keys, model_pinned, pick_model, InstalledModel, Ollama, Stall,
-    DEFAULT_OLLAMA_MODEL, SUGGEST_OLLAMA_MODELS,
+    choose_ollama_model, count_photo_keys, has_model, model_need, model_pinned, need_from,
+    pick_model, InstalledModel, ModelNeed, Ollama, Stall, DEFAULT_OLLAMA_MODEL,
 };
 
 use crate::compute::Compute;

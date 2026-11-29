@@ -8,7 +8,7 @@
 
 use argus_engine::compute::Compute;
 use argus_engine::jobs;
-use argus_engine::library::{ImportOptions, JobStatus, Library};
+use argus_engine::library::{awake_name, ImportOptions, JobStatus, Library};
 use argus_engine::sleep::Since;
 use argus_engine::tools::{Part, Tools};
 use serde_json::{json, Value};
@@ -601,4 +601,94 @@ fn a_job_a_quit_left_running_is_queued_again_and_says_so() {
         (j.status, j.interrupted.as_deref()),
         (JobStatus::Queued, Some("quit"))
     );
+}
+
+#[test]
+fn an_export_that_fails_part_way_ends_its_run_and_lets_the_mac_sleep() {
+    let l = library(2);
+    // Settings export_photos refuses, so its first call returns an error mid-run.
+    let out = l.tmp.path().join("out");
+    let settings = json!({ "folder": out, "long_edge": "as big as it gets" });
+    let run = json1(
+        &l.tools,
+        "start_run",
+        json!({ "kind": "export", "args": { "photo_ids": l.ids, "export": settings } }),
+    )["run_id"]
+        .as_i64()
+        .unwrap();
+    orphan(&l.root, run);
+    assert_eq!(start_again(&l.root), 1);
+    let job = jobs::run_next(&l.tools, Compute::Gentle).unwrap().unwrap();
+    assert_eq!(job.kind, "resume_run");
+    assert_eq!(job.status, JobStatus::Failed, "{:?}", job.result);
+    // Before 2026-11-08 the error returned between taking the hold and ending the run: the
+    // run stayed `running` under this live process (never resumed, never ended) and the
+    // Mac was held awake until Argus quit.
+    let lib = Library::open(&l.root).unwrap();
+    let r = lib.run(run).unwrap();
+    let r_root = lib.root().to_path_buf();
+    assert_ne!(r.status.as_str(), "running", "{r:?}");
+    assert!(
+        !argus_engine::power::awake_holds().contains(&awake_name(r_root.as_path(), run)),
+        "the run let go of its keep-awake hold"
+    );
+}
+
+#[test]
+fn a_run_dropped_without_an_ending_is_recorded_as_interrupted() {
+    let l = library(1);
+    let lib = Library::open(&l.root).unwrap();
+    let run = lib
+        .start_run(
+            "export",
+            "Exporting 1",
+            &json!({ "photo_ids": l.ids, "export": {} }),
+            1,
+        )
+        .unwrap();
+    let live = lib.drive_run(run).unwrap();
+    assert!(argus_engine::power::awake_holds().contains(&awake_name(lib.root(), run)));
+    // A panic or an early return between taking the run and ending it.
+    drop(live);
+    let r = lib.run(run).unwrap();
+    assert_eq!(r.status.as_str(), "stopped");
+    assert_eq!(r.note.as_deref(), Some(argus_engine::library::INTERRUPTED));
+    assert!(!argus_engine::power::awake_holds().contains(&awake_name(lib.root(), run)));
+}
+
+#[test]
+fn argus_import_is_a_run_and_queues_what_follows_like_the_apps() {
+    // `argus import` calls the same Import as the app and the Queue. Before 2026-11-08 it
+    // called Library::import with no Run, so a quit part way was never finished, and the
+    // Analyzers were never queued for its Shoot.
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("photos");
+    for i in 0..2 {
+        write_jpeg(&src.join(format!("DSC0{i}.JPG")), i * 2 + 3);
+    }
+    let mut lib = Library::open(&tmp.path().join("library")).unwrap();
+    let request = argus_engine::tools::ImportRequest {
+        folder: src.to_string_lossy().into_owned(),
+        shoot_name: Some("2026-10-18_Tahoe".into()),
+        copy: Some(false),
+        ..Default::default()
+    };
+    let report = match argus_engine::tools::import_files(&mut lib, request).unwrap() {
+        argus_engine::tools::ImportOutcome::Imported(r) => r,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(report.imported, 2);
+    let run = lib.run(1).unwrap();
+    assert_eq!((run.kind.as_str(), run.status.as_str()), ("import", "done"));
+    // The Run keeps the request, so a resumed Import queues the same work.
+    assert_eq!(run.args["tool"]["shoot_name"], "2026-10-18_Tahoe");
+    assert!(run.args["tool"].get("resume_run").is_none());
+    let analyze = lib.jobs(None, Some("analyze"), 10).unwrap();
+    assert_eq!(
+        analyze.len(),
+        1,
+        "the Analyzers are queued for the new Shoot"
+    );
+    assert_eq!(analyze[0].args["shoot_id"], json!(report.shoot_id));
+    assert!(!argus_engine::power::awake_holds().contains(&awake_name(lib.root(), 1)));
 }

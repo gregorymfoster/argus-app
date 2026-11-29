@@ -3,10 +3,10 @@
 //! the Photo, accepting one is an undoable Recipe Version, and "apply to the rest" makes a
 //! Look from the hero and matched Suggestions for the others.
 
-use argus_engine::agent::{Chat, Msg};
+use argus_engine::chat::{Chat, Msg};
 use argus_engine::compute::Compute;
 use argus_engine::jobs;
-use argus_engine::library::{Author, Library};
+use argus_engine::library::{Author, JobStatus, Library};
 use argus_engine::tools::{Part, Tools};
 use argus_engine::Result;
 use serde_json::{json, Value};
@@ -717,6 +717,7 @@ fn argus_work_goes_round_the_queue_as_the_app_does() {
     let drain = jobs::TickOptions {
         drain: true,
         compute: Some(Compute::Full),
+        ..Default::default()
     };
     // Whatever the import queued runs first.
     while !matches!(rounds.tick(&tools, drain).unwrap(), jobs::Tick::Empty) {}
@@ -766,6 +767,84 @@ fn argus_work_goes_round_the_queue_as_the_app_does() {
         }
         other => panic!("expected a job to run, got {other:?}"),
     }
+}
+
+#[test]
+fn model_jobs_wait_for_a_missing_model_instead_of_failing() {
+    use argus_engine::providers::ModelNeed;
+    let (_t, tools, ids, seen) = library(1, false);
+    jobs::drain(&tools, Compute::Full).unwrap();
+    let lib = Library::open(tools.library()).unwrap();
+    let cfg = jobs::config(&lib).unwrap();
+    // Run now, so the idle wait isn't what holds the model work.
+    jobs::set_config(
+        &lib,
+        &jobs::QueueConfig {
+            go_ahead: true,
+            ..cfg
+        },
+    )
+    .unwrap();
+    let before = proposals(&seen);
+    // Ollama has no model (an Import on 2026-11-27 failed 24 jobs one by one this way).
+    let there = Arc::new(Mutex::new(false));
+    let t = there.clone();
+    let tools = tools.with_model_check(move |_| {
+        (!*t.lock().unwrap()).then(|| ModelNeed::Missing {
+            model: "qwen3-vl:2b-instruct".into(),
+        })
+    });
+    // The open Photo's Keywords, and work that needs no model (Suggestions don't, ADR 0019).
+    json1(
+        &tools,
+        "enqueue_job",
+        json!({ "kind": "tag_photos", "args": { "photo_ids": [ids[0]] }, "priority": 100 }),
+    );
+    json1(
+        &tools,
+        "enqueue_job",
+        json!({ "kind": "analyze", "args": { "photo_ids": [ids[0]] } }),
+    );
+    let mut rounds = jobs::Rounds::default();
+    // A cull in a test running alongside makes the gate Wait instead (failed once in 4 full
+    // runs during the 0.1.23 release, 2026-11-28): tick only once the model is free.
+    let tick = |r: &mut jobs::Rounds| {
+        wait_until_model_free();
+        r.tick(&tools, jobs::TickOptions::default()).unwrap()
+    };
+    // The other work runs; the model job is passed over, still queued, and the Queue says why.
+    match tick(&mut rounds) {
+        jobs::Tick::Ran { job, .. } => assert_eq!(job.kind, "analyze"),
+        other => panic!("expected analyze to run, got {other:?}"),
+    }
+    let second = tick(&mut rounds);
+    assert!(matches!(second, jobs::Tick::Held), "{second:?}");
+    let q = json1(&tools, "queue_status", json!({}));
+    assert_eq!(
+        q["model_needed"],
+        json!({ "why": "missing", "model": "qwen3-vl:2b-instruct", "kinds": ["tag_photos"], "jobs": 1 }),
+        "{q}"
+    );
+    assert_eq!(
+        (q["queued"].as_i64(), q["failed"].as_i64()),
+        (Some(1), Some(0)),
+        "{q}"
+    );
+    assert_eq!(proposals(&seen), before, "the model was never asked");
+
+    // The model arrives: the job runs with no retry from the person.
+    *there.lock().unwrap() = true;
+    match tick(&mut rounds) {
+        jobs::Tick::Ran { job, .. } => {
+            assert_eq!(
+                (job.kind.as_str(), job.status),
+                ("tag_photos", JobStatus::Done),
+                "{job:?}"
+            )
+        }
+        other => panic!("expected the Keywords to run, got {other:?}"),
+    }
+    assert!(json1(&tools, "queue_status", json!({}))["model_needed"].is_null());
 }
 
 #[test]
@@ -1696,6 +1775,10 @@ fn a_stuck_shoot_look_frame_comes_back_failed_instead_of_hanging_the_call() {
         false,
     );
     let (hero, other) = (ids[0], ids[1]);
+    // The hand edit's Denoise queues a base job that `drain` runs: with the real model that is
+    // 40 minutes of CPU here, and only test order (denoise.rs sets this first) used to hide it.
+    let _env = crate::env_lock();
+    std::env::set_var("ARGUS_DENOISE_FAKE", "1");
     argus_engine::commands::dispatch(
         &tools,
         "edit",
@@ -1892,7 +1975,7 @@ fn prepare_runs_the_new_shoots_heavy_work_first_and_past_the_idle_holds() {
     let lib = Library::open(tools.library()).unwrap();
     let cfg = jobs::config(&lib).unwrap();
     assert!(cfg.preparing);
-    let jobs::Gate::Run { compute, first, .. } = jobs::gate(&lib, &cfg) else {
+    let jobs::Gate::Run { compute, first, .. } = gate_when_free(&lib, &cfg) else {
         panic!("the queue waits")
     };
     assert_eq!(compute, Compute::Full, "Prepare runs at Full");
@@ -1951,8 +2034,8 @@ fn cull_now_keeps_prepare_but_drops_it_to_the_queues_level() {
     assert_eq!(s["prepare"]["gentle"], json!(true));
     let lib = Library::open(tools.library()).unwrap();
     let cfg = jobs::config(&lib).unwrap();
-    let jobs::Gate::Run { compute, first, .. } = jobs::gate(&lib, &cfg) else {
-        panic!()
+    let jobs::Gate::Run { compute, first, .. } = gate_when_free(&lib, &cfg) else {
+        panic!("the queue waits")
     };
     // The Queue's own level, which is Full overnight or when the Mac is idle: that boost
     // reads the clock, so the test fails at night when it compares with cfg.compute.
@@ -1982,4 +2065,201 @@ fn finish_queues_keywords_and_reports_no_backup_place() {
         json1(&tools, "queue_status", json!({}))["run_now"],
         json!(true)
     );
+}
+
+/// [`jobs::gate`] once no other test in this binary holds the model: Agent and cull tests
+/// running alongside hold `Interactive`/`Foreground`, which make every Queue wait, and
+/// under load (just land on Greg's busy Mac, 2026-11-07) that window caught these tests.
+fn gate_when_free(lib: &Library, cfg: &jobs::QueueConfig) -> jobs::Gate {
+    wait_until_model_free();
+    jobs::gate(lib, cfg)
+}
+
+/// Wait (up to a minute) until no other test in this binary, nor an `argus cull` on the
+/// same Mac, holds the model, so a Queue tick under test isn't made to wait by them.
+fn wait_until_model_free() {
+    let t0 = std::time::Instant::now();
+    while (argus_engine::compute::interactive() || argus_engine::compute::foreground())
+        && t0.elapsed().as_secs() < 60
+    {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// Denoise has a lane of its own: the side worker takes only Denoise, the main worker
+/// everything else, and `argus work`'s single worker takes both.
+#[test]
+fn denoise_has_a_lane_of_its_own() {
+    let (_t, tools, ids, _) = library(2, false);
+    let queue = |kind: &str, photo: i64| {
+        json1(
+            &tools,
+            "enqueue_job",
+            json!({ "kind": kind, "args": { "photo_id": photo } }),
+        );
+    };
+    let mut rounds = jobs::Rounds::default();
+    let mut tick = |lane| {
+        let opts = jobs::TickOptions {
+            drain: true,
+            compute: Some(Compute::Full),
+            lane,
+        };
+        match rounds.tick(&tools, opts).unwrap() {
+            jobs::Tick::Ran { job, .. } => Some(job.kind.clone()),
+            jobs::Tick::Held => None,
+            other => panic!("{other:?}"),
+        }
+    };
+    queue("suggest", ids[0]);
+    queue("denoise", ids[1]);
+    assert_eq!(tick(jobs::Lane::Side).as_deref(), Some("denoise"));
+    assert_eq!(tick(jobs::Lane::Side), None, "Suggestions aren't its work");
+    queue("denoise_full", ids[1]);
+    assert_eq!(tick(jobs::Lane::Main).as_deref(), Some("suggest"));
+    assert_eq!(tick(jobs::Lane::Main), None, "Denoise isn't its work");
+    assert_eq!(tick(jobs::Lane::All).as_deref(), Some("denoise_full"));
+}
+
+/// A Mac busy with other work holds Denoise made ahead, even when the Queue would otherwise run
+/// everything; the open Photo's Denoise still runs. (2026-11-28: idle precompute ran into a
+/// Mac at load 60 and Core ML stalled.)
+#[test]
+fn a_busy_mac_holds_denoise_made_ahead_not_the_open_photos() {
+    let (_t, tools, ids, _) = library(2, false);
+    let queue = |photo: i64, priority: i64| {
+        json1(
+            &tools,
+            "enqueue_job",
+            json!({ "kind": "denoise", "args": { "photo_id": photo }, "priority": priority }),
+        );
+    };
+    let always = jobs::QueueConfig {
+        idle_only: false,
+        ..jobs::QueueConfig::default()
+    };
+    let next = |busy: bool| {
+        let held = jobs::held_kinds(&always, None, 0, busy);
+        jobs::run_next_holding(&tools, Compute::Gentle, i64::MIN, held).unwrap()
+    };
+    queue(ids[0], 1);
+    assert!(next(true).is_none(), "made ahead: waits for a calmer Mac");
+    queue(ids[1], jobs::PRIORITY_FOCUS);
+    assert_eq!(next(true).unwrap().args["photo_id"], json!(ids[1]));
+    assert!(next(true).is_none());
+    assert_eq!(next(false).unwrap().args["photo_id"], json!(ids[0]));
+}
+
+/// A model that answers only when told to, so a test can look at the Queue mid-job.
+struct Slow {
+    started: Mutex<std::sync::mpsc::Sender<()>>,
+    go: Arc<(Mutex<bool>, std::sync::Condvar)>,
+}
+
+impl Chat for Slow {
+    fn next(&self, system: &str, convo: &[Msg]) -> Result<String> {
+        let _ = self.started.lock().unwrap().send(());
+        let (lock, cv) = &*self.go;
+        let mut go = lock.lock().unwrap();
+        while !*go {
+            go = cv.wait(go).unwrap();
+        }
+        Fake {
+            seen: Arc::default(),
+            garbage: false,
+        }
+        .next(system, convo)
+    }
+}
+
+/// The two lanes run side by side: while the main lane's Suggestion waits on its model, the
+/// side lane claims and finishes a Denoise job (2026-11-27: previews and Suggestions sat
+/// behind Denoise, and Denoise behind them, on one worker).
+#[test]
+fn the_side_lane_works_while_the_main_lane_is_busy() {
+    let (_t, tools, ids, _) = library(2, false);
+    let (started_tx, started) = std::sync::mpsc::channel();
+    let go: Arc<(Mutex<bool>, std::sync::Condvar)> = Arc::default();
+    let (tx, g) = (Mutex::new(started_tx), go.clone());
+    let slow = Tools::new(tools.library().to_path_buf()).with_chats(move |_, _, _| {
+        Ok(Box::new(Slow {
+            started: Mutex::new(tx.lock().unwrap().clone()),
+            go: g.clone(),
+        }) as Box<dyn Chat>)
+    });
+    for (kind, photo) in [("suggest", ids[0]), ("denoise", ids[1])] {
+        json1(
+            &tools,
+            "enqueue_job",
+            json!({ "kind": kind, "args": { "photo_id": photo } }),
+        );
+    }
+    let opts = |lane| jobs::TickOptions {
+        drain: true,
+        compute: Some(Compute::Full),
+        lane,
+    };
+    crate::must_finish(60, "two lanes at once", move || {
+        std::thread::scope(|s| {
+            let main = s.spawn(|| {
+                jobs::Rounds::default()
+                    .tick(&slow, opts(jobs::Lane::Main))
+                    .unwrap()
+            });
+            // The main lane is inside its Suggestion now, and stays there.
+            started.recv().unwrap();
+            let ran = jobs::Rounds::default()
+                .tick(&tools, opts(jobs::Lane::Side))
+                .unwrap();
+            let jobs::Tick::Ran { job, .. } = ran else {
+                panic!("the side lane ran nothing: {ran:?}")
+            };
+            assert_eq!(job.kind, "denoise");
+            let running = json1(&tools, "list_jobs", json!({ "status": "running" }));
+            assert_eq!(running.as_array().unwrap().len(), 1, "{running}");
+            assert_eq!(running[0]["kind"], "suggest", "{running}");
+            *go.0.lock().unwrap() = true;
+            go.1.notify_all();
+            let jobs::Tick::Ran { job, .. } = main.join().unwrap() else {
+                panic!("the main lane ran nothing")
+            };
+            assert_eq!(
+                (job.kind.as_str(), job.status),
+                ("suggest", JobStatus::Done)
+            );
+        });
+    });
+}
+
+/// With both lanes busy, the Queue's status names the main lane's job as running and the
+/// Denoise beside it, whichever started first.
+#[test]
+fn queue_status_names_both_lanes_jobs() {
+    let (_t, tools, ids, _) = library(2, false);
+    for (kind, photo) in [("denoise", ids[1]), ("suggest", ids[0])] {
+        json1(
+            &tools,
+            "enqueue_job",
+            json!({ "kind": kind, "args": { "photo_id": photo } }),
+        );
+    }
+    let mut lib = Library::open(tools.library()).unwrap();
+    // Each lane claims its job, Denoise first.
+    for lane in [jobs::Lane::Side, jobs::Lane::Main] {
+        let claimed = lib
+            .claim_with(&argus_engine::library::Claim {
+                min_priority: i64::MIN,
+                held: &[],
+                held_below: jobs::PRIORITY_FOCUS,
+                first: None,
+                blocked: &[],
+                lane: lane.kinds(),
+            })
+            .unwrap();
+        assert!(claimed.is_some(), "{lane:?}");
+    }
+    let s = json1(&tools, "queue_status", json!({}));
+    assert_eq!(s["running"]["kind"], "suggest", "{s}");
+    assert_eq!(s["also_running"][0]["kind"], "denoise", "{s}");
+    assert_eq!(s["also_running"].as_array().unwrap().len(), 1, "{s}");
 }

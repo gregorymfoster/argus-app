@@ -96,7 +96,7 @@ The AI can be a local open-source model through Ollama, Claude or OpenAI on Greg
 
 41. As a Claude Desktop or Claude Code user, I want to connect Argus as an MCP server, so that I can cull and edit from a conversation using my subscription.
 42. As a ChatGPT user, I want to connect Argus to ChatGPT, so that ChatGPT can drive it too.
-43. As a headless user, I want the same tools the in-app Agent has (list, preview, read and write a Recipe, score, cull, batch apply, export), so that nothing is app-only.
+43. As a headless user, I want the same tools the app uses (list, preview, read and write a Recipe, score, cull, batch apply, export), so that nothing is app-only.
 44. As a headless user, I want changes made over MCP to show live in the app if it's open, so that I can watch and step in.
 45. As a headless user, I want MCP to work only on my own Mac by default, so that nobody else can reach my Library.
 
@@ -125,11 +125,11 @@ The **Library** is one folder Greg places wherever he likes, holding one SQLite 
 
 The **Recipe** is a JSON document holding the Photo's global settings, a reference to its Look, its Corrections, and a list of local adjustments, each tied to a Mask, and a list of Heal and Clone Spots. Masks are stored as descriptions of how they were made (a kind such as sky or one face, or hand-drawn dots and shapes), never as pixels. The models' raw Analysis of each Photo is cached next to its preview, and every render refines it against the image's edges (ADR 0012). The schema carries a version number from day one.
 
-The **tool layer** is the single API everything goes through: list_photos, get_preview, get_contact_sheet, read_recipe, write_recipe, undo, score, set_verdict, build_stacks, apply_look, add_mask, export. set_verdict takes many Photos at once. The UI, the in-app Agent and the MCP server all call these same tools. See ADR 0003.
+The **tool layer** is the single API everything goes through: list_photos, get_preview, get_contact_sheet, read_recipe, write_recipe, undo, score, set_verdict, build_stacks, apply_look, add_mask, export. set_verdict takes many Photos at once. The UI and the MCP server both call these same tools. See ADR 0003.
 
-The **Agent** runs a tool-use loop against a pluggable Provider. Claude on Greg's API key is the default, and it's the model prompts and culling are tuned against first. Ollama is the private option. One option is a local vision model through Ollama's HTTP API, which can also pull models. The other is a cloud model (Claude or OpenAI) on the user's API key, with keys kept in the Keychain. Cloud Providers receive previews of about 1500px, never originals.
+The **Agent** chat was removed on 2026-11-28 (ADR 0019): Argus no longer needs a large model for any feature by itself. The AI jobs that still call one (Keywords and captions, Shoot names, Preset ranking) go through a pluggable Provider (`engine/src/chat.rs`): Ollama locally, Claude through the official `claude` CLI, or the Messages API on the person's key. Cloud Providers receive previews of about 1500px, never originals.
 
-The Agent always works with **Shoot context**. Before it judges any Photo it reads the Shoot's Contact sheet (small previews of every Photo in time order, with Stacks, scores and face signals as text), so it knows the scenes, the people and the light across the whole outing. Choosing the best of similar shots happens at two levels. Inside a Stack it ranks frames on local signals. Across the Shoot it compares Stack winners that show the same scene or people (found through image embeddings), so it can keep the strongest moment and not three versions of it. Styling works the same way. A Look belongs to the Shoot, and Corrections aim every Pick at the same targets (skin tone, white balance, exposure on faces), measured against a reference Photo the Agent picks and names. Shoot context is cached per Shoot and refreshed when Verdicts or Recipes change, so per-Photo calls stay cheap.
+AI work always uses **Shoot context**. Before a model judges any Photo it reads the Shoot's Contact sheet (small previews of every Photo in time order, with Stacks, scores and face signals as text), so it knows the scenes, the people and the light across the whole outing. Choosing the best of similar shots happens at two levels. Inside a Stack it ranks frames on local signals. Across the Shoot it compares Stack winners that show the same scene or people (found through image embeddings), so it can keep the strongest moment and not three versions of it. Styling works the same way. A Look belongs to the Shoot, and Corrections aim every Pick at the same targets (skin tone, white balance, exposure on faces), measured against a reference Photo. Shoot context is cached per Shoot and refreshed when Verdicts or Recipes change, so per-Photo calls stay cheap.
 
 The **ML models** run locally through ONNX Runtime with the CoreML backend. They cover scoring signals (sharpness, eyes open, exposure), face detection and landmarks, image embeddings for Stacks, and segmentation for Masks (for now three small embedded models run on the CPU through tract, ADR 0012). The vision LLM adds judgment on top ("best expression", the reason text). Both are needed. The local models are fast and run on every Photo, while the LLM is slower and sees fewer, smaller images.
 
@@ -141,7 +141,7 @@ The **MCP server** is local, runs over stdio for Claude Desktop and Claude Code,
 
 ## Testing Decisions
 
-A good test exercises behavior through the tool layer, the same seam the UI, Agent and MCP use, and checks outcomes rather than internals. For example: import this folder, call score, and expect the blink frame to be Rejected. Or write a Recipe, render it, and expect the export's mean luminance to rise.
+A good test exercises behavior through the tool layer, the same seam the UI and MCP use, and checks outcomes rather than internals. For example: import this folder, call score, and expect the blink frame to be Rejected. Or write a Recipe, render it, and expect the export's mean luminance to rise.
 
 The Engine gets golden-image tests. A small fixed set of sample photos is rendered through known Recipes and compared against reference outputs within a tolerance. This needs real Sony ARW files from Greg's camera and some JPEGs. The shared WGSL shaders get one test that renders the same Recipe through native wgpu and through WebGPU and checks they match.
 

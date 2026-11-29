@@ -195,9 +195,17 @@ pub fn download_to(
         let mut hash = sha2::Sha256::new();
         let mut file =
             std::fs::File::open(&part).map_err(|e| Error(format!("{}: {e}", part.display())))?;
-        std::io::copy(&mut file, &mut hash)
-            .map_err(|e| Error(format!("{}: {e}", part.display())))?;
-        let got = format!("{:x}", hash.finalize());
+        let mut buf = vec![0u8; 1 << 20];
+        loop {
+            let n = file
+                .read(&mut buf)
+                .map_err(|e| Error(format!("{}: {e}", part.display())))?;
+            if n == 0 {
+                break;
+            }
+            hash.update(&buf[..n]);
+        }
+        let got = hex(&hash.finalize());
         if got != f.sha256 {
             let _ = std::fs::remove_file(&part);
             return Err(Error(format!(
@@ -489,4 +497,9 @@ impl Tokenizer {
         }
         out.into_iter().rev().flatten().collect()
     }
+}
+
+/// Lowercase hex, as `sha256sum` prints a digest.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }

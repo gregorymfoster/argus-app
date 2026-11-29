@@ -46,6 +46,6 @@ nohup nice -n 10 scripts/progress cloud-warm -- sh -c 'cargo test --workspace --
   > target/cloud-warm.log 2>&1 < /dev/null &
 
 if ! ls fixtures/raw/*.ARW >/dev/null 2>&1; then
-  echo "fixtures/raw is empty and /mnt/project-files/fixtures/raw has none: golden and RAW tests will skip. Copy fixtures/raw/*.ARW from Greg's Mac checkout with the device folder tools (CLAUDE.md)."
+  echo "fixtures/raw is empty and /mnt/project-files/fixtures/raw has none: golden and RAW tests will skip. Copy fixtures/raw/*.ARW from Greg's Mac checkout with the device folder tools (AGENTS.md)."
 fi
 exit 0

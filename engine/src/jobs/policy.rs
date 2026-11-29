@@ -123,7 +123,38 @@ pub const MODEL_KINDS: &[&str] = &[
     "rank_presets",
     "tag_photos",
     "denoise",
+    "denoise_full",
 ];
+
+/// Which of a process's two workers takes a job. Denoise is long and needs only the RAW, so
+/// it has a lane of its own: previews, the Analyzers and Suggestions for a new Shoot never
+/// sit behind a minute of Denoise, and Denoise never sits behind a Shoot's Suggestions
+/// (2026-11-27: previews waited 2 min 12 s behind two Denoise jobs). Everything else keeps
+/// its order in the main lane, one job at a time.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Lane {
+    /// One worker takes every kind (`argus work`, tests).
+    #[default]
+    All,
+    /// Every kind but [`SIDE_KINDS`].
+    Main,
+    /// Only [`SIDE_KINDS`].
+    Side,
+}
+
+/// The kinds the side lane runs beside the main lane's job.
+pub const SIDE_KINDS: &[&str] = &["denoise", "denoise_full"];
+
+impl Lane {
+    /// The lane as a claim filter ([`crate::library::Claim::lane`]).
+    pub fn kinds(self) -> Option<(&'static [&'static str], bool)> {
+        match self {
+            Lane::All => None,
+            Lane::Main => Some((SIDE_KINDS, false)),
+            Lane::Side => Some((SIDE_KINDS, true)),
+        }
+    }
+}
 
 /// Long model jobs: a whole-Shoot cull, a Shoot's Suggestions fanning out, or its tagging.
 pub(super) const LONG_KINDS: &[&str] = &["suggest_shoot", "cull_shoot", "tag_photos"];
@@ -137,14 +168,63 @@ pub const IDLE_BATCH: usize = 3;
 /// Suggestions, more than [`IDLE_BATCH`] Photos' worth) wait for overnight or Run now: a
 /// few idle minutes are no promise of hours (Greg, 2026-10-19: heavy runs overnight or on
 /// his go). `backlog` is how many per-Photo model jobs are queued.
-pub fn held_kinds(c: &QueueConfig, boost: Option<&str>, backlog: usize) -> &'static [&'static str] {
-    if !c.idle_only || c.go_ahead || boost == Some("overnight") {
+///
+/// `denoise_waits` ([`denoise_waits`]): the Mac is busy with other work, so Denoise made
+/// ahead waits too, idle or overnight, until the person says Run it all.
+pub fn held_kinds(
+    c: &QueueConfig,
+    boost: Option<&str>,
+    backlog: usize,
+    denoise_waits: bool,
+) -> &'static [&'static str] {
+    if c.go_ahead {
+        return &[];
+    }
+    let model: &[&str] = if !c.idle_only || boost == Some("overnight") {
         &[]
     } else if boost == Some("idle") && backlog <= IDLE_BATCH {
         LONG_KINDS
     } else {
-        MODEL_KINDS
+        return MODEL_KINDS;
+    };
+    match (denoise_waits, model.is_empty()) {
+        (false, true) => &[],
+        (false, false) => LONG_KINDS,
+        (true, true) => SIDE_KINDS,
+        (true, false) => LONG_AND_SIDE_KINDS,
     }
+}
+
+/// [`LONG_KINDS`] and [`SIDE_KINDS`]: what an idle but busy Mac holds.
+pub(super) const LONG_AND_SIDE_KINDS: &[&str] = &[
+    "suggest_shoot",
+    "cull_shoot",
+    "tag_photos",
+    "denoise",
+    "denoise_full",
+];
+
+/// Whether Denoise made ahead (a Pick's or a likely keeper's base, nobody waiting for it)
+/// should wait now: the Mac is busy with other work ([`power::busy`]), or Core ML has a
+/// batch out past its limit ([`crate::denoise::coreml_out`]). On 2026-11-28 idle precompute
+/// ran into a Mac at load 60: a batch took over 120 s and the app went on at 1000% CPU.
+/// The open Photo's Denoise never waits for this.
+pub fn denoise_waits() -> bool {
+    power::busy() || crate::denoise::coreml_out()
+}
+
+/// Whether the Queue should say Denoise made ahead waits for a calmer Mac: some is queued
+/// (`ahead`), [`denoise_waits`] (`waits`), and nothing else holds it already.
+pub fn denoise_waiting(
+    c: &QueueConfig,
+    boost: Option<&str>,
+    backlog: usize,
+    ahead: bool,
+    waits: bool,
+) -> bool {
+    ahead
+        && !held_kinds(c, boost, backlog, false).contains(&"denoise")
+        && held_kinds(c, boost, backlog, waits).contains(&"denoise")
 }
 
 /// Per-Photo model jobs queued below the open Photo's priority.
@@ -158,6 +238,35 @@ pub fn model_backlog(lib: &Library) -> Result<usize> {
             .count();
     }
     Ok(n)
+}
+
+/// The kinds that ask the local language model, with the models each prefers
+/// ([`crate::providers::pick_model`]). Suggestions and Preset ranking use no model unless a
+/// cloud Provider is chosen (ADR 0019), so only Keywords wait for one.
+pub const LOCAL_MODEL_KINDS: &[(&str, &[&str])] = &[("tag_photos", &[])];
+
+/// The queued kinds that can't run because the local model isn't there, and what is missing
+/// (Ollama not running, or the model not pulled). The Queue passes them over and says so,
+/// rather than failing each job in turn; they run once the model is back.
+pub fn model_blocked(
+    tools: &Tools,
+    lib: &Library,
+) -> (Vec<&'static str>, Option<crate::providers::ModelNeed>) {
+    let mut kinds = Vec::new();
+    let mut need = None;
+    for (kind, preferred) in LOCAL_MODEL_KINDS {
+        let queued = lib
+            .jobs(Some(JobStatus::Queued), Some(kind), 1)
+            .is_ok_and(|j| !j.is_empty());
+        if !queued {
+            continue;
+        }
+        if let Some(n) = tools.model_need(preferred) {
+            kinds.push(*kind);
+            need.get_or_insert(n);
+        }
+    }
+    (kinds, need)
 }
 
 /// Background work waits for the charger: on battery, unless the person said otherwise,
@@ -240,7 +349,7 @@ pub fn gate(lib: &Library, cfg: &QueueConfig) -> Gate {
             why_full.map_or(cfg.compute, |_| Compute::Full)
         },
         min_priority,
-        held: held_kinds(cfg, why_full, backlog),
+        held: held_kinds(cfg, why_full, backlog, denoise_waits()),
         first: if cfg.preparing {
             crate::prepare::shoots(lib).unwrap_or_default()
         } else {
@@ -257,28 +366,29 @@ mod tests {
     fn long_model_runs_wait_for_overnight_even_when_idle() {
         let c = QueueConfig::default();
         assert_eq!(
-            held_kinds(&c, None, 0),
+            held_kinds(&c, None, 0, false),
             MODEL_KINDS,
             "nothing while the person works"
         );
         assert_eq!(
-            held_kinds(&c, Some("idle"), IDLE_BATCH),
+            held_kinds(&c, Some("idle"), IDLE_BATCH, false),
             LONG_KINDS,
             "a few Photos at idle"
         );
         assert_eq!(
-            held_kinds(&c, Some("idle"), 95),
+            held_kinds(&c, Some("idle"), 95, false),
             MODEL_KINDS,
             "a big batch waits"
         );
-        assert!(held_kinds(&c, Some("overnight"), 95).is_empty());
+        assert!(held_kinds(&c, Some("overnight"), 95, false).is_empty());
         assert!(held_kinds(
             &QueueConfig {
                 go_ahead: true,
                 ..c
             },
             None,
-            95
+            95,
+            false
         )
         .is_empty());
         assert!(held_kinds(
@@ -287,9 +397,50 @@ mod tests {
                 ..c
             },
             None,
-            95
+            95,
+            false
         )
         .is_empty());
+    }
+
+    #[test]
+    fn a_busy_mac_holds_denoise_made_ahead() {
+        let c = QueueConfig::default();
+        assert_eq!(held_kinds(&c, None, 0, true), MODEL_KINDS);
+        assert_eq!(
+            held_kinds(&c, Some("idle"), 0, true),
+            LONG_AND_SIDE_KINDS,
+            "idle, but the Mac is busy with something else"
+        );
+        assert_eq!(held_kinds(&c, Some("overnight"), 95, true), SIDE_KINDS);
+        let always = QueueConfig {
+            idle_only: false,
+            ..c
+        };
+        assert_eq!(held_kinds(&always, None, 0, true), SIDE_KINDS);
+        let asked = QueueConfig {
+            go_ahead: true,
+            ..c
+        };
+        assert!(held_kinds(&asked, None, 0, true).is_empty(), "Run it all");
+        for k in LONG_KINDS.iter().chain(SIDE_KINDS) {
+            assert!(LONG_AND_SIDE_KINDS.contains(k));
+        }
+        // The Queue says so only when being busy is what holds it.
+        assert!(denoise_waiting(&c, Some("idle"), 0, true, true));
+        assert!(
+            !denoise_waiting(&c, Some("idle"), 0, false, true),
+            "none queued"
+        );
+        assert!(
+            !denoise_waiting(&c, Some("idle"), 0, true, false),
+            "a calm Mac"
+        );
+        assert!(
+            !denoise_waiting(&c, None, 0, true, true),
+            "waits for idle anyway"
+        );
+        assert!(!denoise_waiting(&asked, None, 0, true, true), "Run it all");
     }
 
     #[test]

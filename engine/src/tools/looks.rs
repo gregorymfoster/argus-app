@@ -33,7 +33,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "undo_batch",
-            description: "Undo one batch of changes (an Agent turn, a cull, a Look change): every Recipe, Verdict, Rating and Look it touched goes back to how it was before. Without batch_id, undoes the newest AI batch. photo_ids: only those Photos' changes go back (Looks stay). The undo is itself a new batch.",
+            description: "Undo one batch of changes (a cull, a Look change, applied Suggestions): every Recipe, Verdict, Rating and Look it touched goes back to how it was before. Without batch_id, undoes the newest AI batch. photo_ids: only those Photos' changes go back (Looks stay). The undo is itself a new batch.",
             input_schema: json!({ "type": "object", "properties": { "batch_id": id, "photo_ids": ids } }),
             read_only: false,
         },

@@ -158,7 +158,10 @@ fn the_model_downloads_resumes_and_is_checked() {
     let file = |name: &str, body: &[u8]| meaning::ModelFile {
         file: name.into(),
         bytes: body.len() as u64,
-        sha256: format!("{:x}", sha2::Sha256::digest(body)),
+        sha256: sha2::Sha256::digest(body)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
     };
     let files = vec![file("a.onnx", &a), file("b.tsv", &b)];
     let (base, log) = serve(

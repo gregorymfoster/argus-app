@@ -10,8 +10,8 @@ detects OneCopyEach on copy NoStrayCopyWhenDone on copy
 
 mutation resume skips a file whose Photo row was not yet committed
 detects AllImportedWhenDone on copy
--        ELSE IF row[i] # "none" THEN i' = i + 1 /\ UNCHANGED <<copy, tmp, row, slotOf, pc>>
-+        ELSE IF row[i] # "none" \/ Copied(i) # {} THEN i' = i + 1 /\ UNCHANGED <<copy, tmp, row, slotOf, pc>>
+-        ELSE IF row[i] # "none" THEN i' = i + 1 /\ UNCHANGED <<copy, tmp, row, slotOf, failed, pc>>
++        ELSE IF row[i] # "none" \/ Copied(i) # {} THEN i' = i + 1 /\ UNCHANGED <<copy, tmp, row, slotOf, failed, pc>>
 
 mutation the row is saved before the copy is renamed into place
 detects RowHasCopy on copy
@@ -21,11 +21,32 @@ detects RowHasCopy on copy
 +     /\ row' = [row EXCEPT ![i] = "saved"]
 +     /\ slotOf' = [slotOf EXCEPT ![i] = Free(i)]
 +     /\ pc' = "rename"
--     /\ UNCHANGED <<copy, row, slotOf, up, i, crashes, finished>>
-+     /\ UNCHANGED <<copy, up, i, crashes, finished>>
+-     /\ UNCHANGED <<copy, row, slotOf, failed, up, i, crashes, finished>>
++     /\ UNCHANGED <<copy, failed, up, i, crashes, finished>>
 
 mutation the copy is copied into place, not renamed, and its temporary file stays
 detects NoTmpWhenDone on copy
 -     /\ tmp' = [tmp EXCEPT ![i] = "none"]
--     /\ UNCHANGED <<row, up, i, crashes, finished>>
-+     /\ UNCHANGED <<tmp, row, up, i, crashes, finished>>
+-     /\ UNCHANGED <<row, failed, up, i, crashes, finished>>
++     /\ UNCHANGED <<tmp, row, failed, up, i, crashes, finished>>
+
+# Before 2026-11-07: a file that failed after its copy (Greg's scrambled ARWs failed to
+# develop) left the copy in originals/, 2 GB that no Photo pointed at.
+mutation a file that fails after its copy keeps the copy
+detects NoStrayCopyWhenDone on damaged
+-     /\ copy' = [copy EXCEPT ![i][slotOf[i]] = FALSE]
++     /\ UNCHANGED copy
+
+# Before 2026-11-07: a split card's report kept only its last Shoot's failures, so a Shoot
+# whose every file failed vanished without a word.
+mutation a failed file is left out of the report
+detects EveryFileAccountedForWhenDone on damaged
+-     /\ failed' = failed \cup {i}
+-     /\ pc' = "next" /\ i' = i + 1
++     /\ pc' = "next" /\ i' = i + 1
++     /\ UNCHANGED failed
+
+mutation a damaged file is not sniffed and goes on to be copied and saved
+detects NoPhotoOfABadFile on damaged
+-        ELSE IF i \in Damaged
++        ELSE IF FALSE

@@ -253,8 +253,7 @@ function AiSection() {
 const KEYS: [string, [string, string][]][] = [
   ['Everywhere', [
     ['G  E  C  N  D', 'Grid, Loupe, Compare, Stacks, Edit'],
-    ['⌘K', 'Search, jump or ask the Agent'],
-    ['⌘L', 'Ask the Agent about this Photo'],
+    ['⌘K', 'Search or jump'],
     ['⌘Z  ⇧⌘Z', 'Undo, Redo'],
     ['⇧⌘I', 'Import'],
     ['⌘E', 'Export'],

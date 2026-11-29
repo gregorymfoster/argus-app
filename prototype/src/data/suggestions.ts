@@ -26,6 +26,8 @@ export interface QueueStatus {
   /** `stage` and `waiting` come from the process running the job: what it does right now,
    *  and what it waits on instead of working ("`argus cull` is using the model"). */
   running: { id: number; kind: string; label: string; done: number; total: number; stage?: string; waiting?: string | null; started_at?: string | null } | null;
+  /** The side lane's job (Denoise) when both lanes are busy; `running` is the main lane's. */
+  also_running?: NonNullable<QueueStatus['running']>[];
   queued: number;
   failed: number;
   done_today: number;
@@ -48,10 +50,41 @@ export interface QueueStatus {
   shoot_match_smart?: boolean;
   /** The Mac is running hot: background work waits for it to cool. */
   thermal_paused?: boolean;
+  /** Denoise made ahead for Picks is queued but waits: the Mac is busy with other work. */
+  denoise_waiting?: boolean;
   /** Another Argus process has the model ("`argus cull` is using the model"). */
   model_busy?: string | null;
-  /** What this process runs outside the Queue (an Import, an AI cull from the chat, Auto all). */
+  /** Queued AI work that waits because its local model isn't there: not installed, or Ollama isn't running. */
+  model_needed?: ModelNeeded | null;
+  /** What this process runs outside the Queue (an Import, an AI cull, Auto all). */
   tasks?: EngineTask[];
+}
+
+export interface ModelNeeded {
+  why: 'missing' | 'offline';
+  model?: string;
+  host?: string;
+  /** The job kinds that wait ("suggest", "tag_photos"). */
+  kinds: string[];
+  jobs: number;
+}
+
+const NEEDS_LABEL: Record<string, string> = { suggest: 'Suggestions', tag_photos: 'Keywords', rank_presets: 'Preset picks' };
+
+/** What waits on a model, and what brings it back, as sentences for the screen. */
+export function modelNeededCopy(n: ModelNeeded): { short: string; line: string; command: string | null } {
+  const what = n.kinds.map((k) => NEEDS_LABEL[k] ?? k).join(' and ') || 'AI work';
+  const count = `${n.jobs} job${n.jobs === 1 ? '' : 's'}`;
+  if (n.why === 'offline')
+    return { short: 'Waiting for Ollama', line: `Ollama isn’t running, so ${what} wait. Open Ollama and the ${count} start by themselves.`, command: null };
+  const command = n.model ? `ollama pull ${n.model}` : null;
+  return {
+    short: 'Needs a model',
+    line: n.model
+      ? `${what} need the model ${n.model}, which isn’t installed. Run “${command}” in Terminal and the ${count} start by themselves.`
+      : `${what} need a local model, and none is installed. Install one in Ollama and the ${count} start by themselves.`,
+    command,
+  };
 }
 
 /** An engine message for the screen: no Markdown backticks. */

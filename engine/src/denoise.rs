@@ -201,8 +201,45 @@ pub fn base_file(photo: &Photo) -> Option<PathBuf> {
     )
 }
 
-/// The base file, if it has been computed.
+/// Which base: the full-size one a 1:1 view and an export use, or the half-size one (a
+/// quarter of the tiles, so a quarter of the time and disk) that Prepare and a first open
+/// make first. A render at half size or below gets all of its Denoise from the half base;
+/// above that it shows the half base scaled up until the full one is made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Size {
+    Full,
+    Half,
+}
+
+impl Size {
+    pub fn name(self) -> &'static str {
+        match self {
+            Size::Full => "full",
+            Size::Half => "half",
+        }
+    }
+}
+
+/// Where `photo`'s half-size base lives, beside the full one.
+pub fn half_file(photo: &Photo) -> Option<PathBuf> {
+    Some(base_file(photo)?.with_extension("half.bin"))
+}
+
+/// Where `photo`'s base of `size` lives. None for non-RAW Photos.
+pub fn file_of(photo: &Photo, size: Size) -> Option<PathBuf> {
+    match size {
+        Size::Full => base_file(photo),
+        Size::Half => half_file(photo),
+    }
+}
+
+/// The best base made so far: the full-size one, else the half-size one.
 pub fn ready(photo: &Photo) -> Option<PathBuf> {
+    full_ready(photo).or_else(|| half_file(photo).filter(|f| f.is_file()))
+}
+
+/// The full-size base, if it has been computed.
+pub fn full_ready(photo: &Photo) -> Option<PathBuf> {
     base_file(photo).filter(|f| f.is_file())
 }
 
@@ -238,6 +275,7 @@ pub fn queue_on_open(
     lib.set_setting(FOCUSED, &serde_json::json!(photo))?;
     // A Pick's precompute for it, queued for an idle moment, runs now instead.
     lib.raise_job(&format!("denoise:{photo}"), crate::jobs::PRIORITY_FOCUS)?;
+    lib.raise_job(&format!("denoise_full:{photo}"), PRIORITY_FULL_OPEN)?;
     let Some(r) = lib.read_recipe(photo)? else {
         return Ok(());
     };
@@ -258,18 +296,53 @@ fn queue_base(
     let Some(p) = lib.photo(photo)? else {
         return Ok(());
     };
-    if base_file(&p).is_none_or(|f| f.is_file()) {
+    if base_file(&p).is_none() || full_ready(&p).is_some() {
         return Ok(());
     }
+    if ready(&p).is_some() {
+        // The half-size base already shows the Amount: the full one follows, behind the
+        // open Photo's own work.
+        return queue_full(lib, photo, PRIORITY_FULL_OPEN, false, false);
+    }
+    // Nothing yet: the half-size base first, a quarter of the wait. Its job queues the full.
     crate::jobs::enqueue(
         lib,
         "denoise",
-        &serde_json::json!({ "photo_id": photo }),
+        &serde_json::json!({ "photo_id": photo, "half": true }),
         Some(crate::jobs::PRIORITY_FOCUS),
         None,
     )?;
     // A precompute already queued for it at low priority jumps ahead now.
     lib.raise_job(&format!("denoise:{photo}"), crate::jobs::PRIORITY_FOCUS)?;
+    Ok(())
+}
+
+/// Priority of the full-size base for a Photo the person has open: right behind that Photo's
+/// own work, ahead of everything in the background, and not held for an idle Mac.
+pub const PRIORITY_FULL_OPEN: i64 = crate::jobs::PRIORITY_FOCUS_NEXT;
+
+/// Priority of the full-size base that follows a precomputed half-size one: the very last
+/// thing the Queue does, on an idle Mac.
+pub const PRIORITY_FULL_IDLE: i64 = 1;
+
+/// Queue `photo`'s full-size base (`denoise_full`), or raise the one already queued.
+/// `precompute`: made ahead for a Pick (or, with `keeper`, a likely keeper), so it gives way
+/// to the cache cap and is skipped once the Photo is no longer one.
+pub fn queue_full(
+    lib: &mut crate::library::Library,
+    photo: crate::library::PhotoId,
+    priority: i64,
+    precompute: bool,
+    keeper: bool,
+) -> Result<()> {
+    crate::jobs::enqueue(
+        lib,
+        "denoise_full",
+        &serde_json::json!({ "photo_id": photo, "precompute": precompute, "keeper": keeper }),
+        Some(priority),
+        None,
+    )?;
+    lib.raise_job(&format!("denoise_full:{photo}"), priority)?;
     Ok(())
 }
 
@@ -292,13 +365,13 @@ pub fn queue_precompute(
 ) -> Result<()> {
     for &id in photos {
         let Some(p) = lib.photo(id)? else { continue };
-        if base_file(&p).is_none_or(|f| f.is_file()) {
+        if base_file(&p).is_none() || ready(&p).is_some() {
             continue;
         }
         crate::jobs::enqueue(
             lib,
             "denoise",
-            &serde_json::json!({ "photo_id": id, "precompute": true }),
+            &serde_json::json!({ "photo_id": id, "precompute": true, "half": true }),
             Some(PRIORITY_PRECOMPUTE),
             None,
         )?;
@@ -315,13 +388,13 @@ pub fn queue_keepers(
 ) -> Result<()> {
     for &id in photos {
         let Some(p) = lib.photo(id)? else { continue };
-        if base_file(&p).is_none_or(|f| f.is_file()) {
+        if base_file(&p).is_none() || ready(&p).is_some() {
             continue;
         }
         crate::jobs::enqueue(
             lib,
             "denoise",
-            &serde_json::json!({ "photo_id": id, "precompute": true, "keeper": true }),
+            &serde_json::json!({ "photo_id": id, "precompute": true, "keeper": true, "half": true }),
             Some(PRIORITY_PRECOMPUTE),
             None,
         )?;
@@ -428,8 +501,12 @@ pub fn cache_bytes(root: &Path) -> u64 {
 /// Whether a precompute still fits under [`CACHE_CAP`] (room for one more ~330 MB base).
 /// A precompute never evicts: it fills the cache up to the cap and stops, so an idle Mac
 /// doesn't make bases only to throw them away. Bases the person asks for evict instead.
-pub fn room_to_precompute(root: &Path) -> bool {
-    cache_bytes(root) + 400 * 1024 * 1024 <= CACHE_CAP
+pub fn room_to_precompute(root: &Path, size: Size) -> bool {
+    let need = match size {
+        Size::Full => 400,
+        Size::Half => 100,
+    };
+    cache_bytes(root) + need * 1024 * 1024 <= CACHE_CAP
 }
 
 /// The Photo the person has open, if [`queue_on_open`] saw one.
@@ -437,26 +514,131 @@ pub fn focused(lib: &crate::library::Library) -> Result<Option<crate::library::P
     Ok(lib.setting(FOCUSED)?.and_then(|v| v.as_i64()))
 }
 
+/// How a base was made: where the model ran and the seconds each stage took, so a slow
+/// Denoise says why. The Queue's `denoise` job keeps it in its result and the Debug log gets
+/// it as a `denoise` event.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Made {
+    /// Which base ([`Size::name`]).
+    pub size: &'static str,
+    /// The runtime that made the base ([`Backend::name`]).
+    pub backend: &'static str,
+    /// Core ML failed part way and the CPU redid the frame.
+    pub fell_back: bool,
+    pub tiles: usize,
+    /// Reading the RAW and demosaicing it.
+    pub decode_s: f64,
+    /// The model over every tile (both tries when it fell back).
+    pub model_s: f64,
+    /// Writing the base.
+    pub save_s: f64,
+}
+
+/// What a base does when Core ML fails or is out ([`coreml_out`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IfCoreMlFails {
+    /// Redo the frame on the CPU, about ten times slower: someone is waiting for it.
+    UseCpu,
+    /// Leave it: a base made ahead isn't worth minutes of every core ([`GaveUp`]).
+    GiveUp,
+}
+
+/// A base made ahead was left unmade because Core ML failed or is out: why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GaveUp(pub String);
+
+/// A base, or why it was left unmade.
+pub type OrGaveUp<T> = std::result::Result<T, GaveUp>;
+
+/// True while Core ML has a batch out past its limit ([`crate::watchdog`]), so Denoise
+/// would run on the CPU. Never loads the model. `ARGUS_COREML_OUT=1|0` fakes it.
+pub fn coreml_out() -> bool {
+    if let Ok(v) = std::env::var("ARGUS_COREML_OUT") {
+        return v == "1";
+    }
+    #[cfg(target_os = "macos")]
+    {
+        COREML.loaded().is_some_and(|m| !m.usable())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
 /// Compute `photo`'s denoised base unless it exists: decode the RAW, demosaic at full size,
 /// run the model, write the base. Returns its path. `progress(done, total)` counts tiles.
 pub fn compute(photo: &Photo, progress: &dyn Fn(usize, usize)) -> Result<PathBuf> {
-    let file = base_file(photo).ok_or_else(|| {
+    Ok(compute_timed(photo, Size::Full, progress)?.0)
+}
+
+/// [`compute`], also saying how the base was made (None when it already existed).
+pub fn compute_timed(
+    photo: &Photo,
+    size: Size,
+    progress: &dyn Fn(usize, usize),
+) -> Result<(PathBuf, Option<Made>)> {
+    compute_or(photo, size, IfCoreMlFails::UseCpu, progress)?
+        .map_err(|gave_up| Error(format!("denoise: {}", gave_up.0)))
+}
+
+/// [`compute_timed`] for a base that may be left unmade ([`IfCoreMlFails::GiveUp`]).
+pub fn compute_or(
+    photo: &Photo,
+    size: Size,
+    or: IfCoreMlFails,
+    progress: &dyn Fn(usize, usize),
+) -> Result<OrGaveUp<(PathBuf, Option<Made>)>> {
+    let file = file_of(photo, size).ok_or_else(|| {
         Error(format!(
             "Photo {} is not a RAW, so it can't be denoised",
             photo.id
         ))
     })?;
     if file.is_file() {
-        return Ok(file);
+        return Ok(Ok((file, None)));
     }
+    // Before the RAW is read: nothing to do while Core ML is out.
+    if or == IfCoreMlFails::GiveUp && coreml_out() {
+        return Ok(Err(GaveUp("Core ML is busy".into())));
+    }
+    let secs = |t: std::time::Instant| (t.elapsed().as_secs_f64() * 10.0).round() / 10.0;
+    let t = std::time::Instant::now();
     let raw = crate::decode(Path::new(&photo.path))?;
-    let (w, h) = raw.crop_size();
-    let rgb = demosaic_bilinear(&normalize_white_balance(&raw), w, h, raw.cfa);
+    let (rgb, w, h) = match size {
+        Size::Full => {
+            let (w, h) = raw.crop_size();
+            let rgb = demosaic_bilinear(&normalize_white_balance(&raw), w, h, raw.cfa);
+            (rgb, w, h)
+        }
+        // The grid a render at half size or below starts from ([`crate::Demosaiced::new`]).
+        Size::Half => crate::pipeline::normalize_demosaic_half(&raw),
+    };
     drop(raw);
-    let out = denoise(&rgb, w, h, progress)?;
+    let decode_s = secs(t);
+    let t = std::time::Instant::now();
+    let (out, backend, fell_back) = match denoise_saying(&rgb, w, h, or, progress)? {
+        Ok(done) => done,
+        Err(gave_up) => return Ok(Err(gave_up)),
+    };
     drop(rgb);
+    let model_s = secs(t);
+    let t = std::time::Instant::now();
     save(&file, &out, w, h)?;
-    Ok(file)
+    let made = Made {
+        size: size.name(),
+        backend: backend.name(),
+        fell_back,
+        tiles: tiles(w, h),
+        decode_s,
+        model_s,
+        save_s: secs(t),
+    };
+    crate::debug_log::event(
+        "denoise",
+        serde_json::json!({ "photo_id": photo.id, "made": made }),
+    );
+    Ok(Ok((file, Some(made))))
 }
 
 const MAGIC: &[u8; 8] = b"ARGUSDN1";
@@ -507,30 +689,40 @@ fn load(file: &Path) -> Result<(Vec<f32>, usize, usize)> {
     Ok((rgb, w, h))
 }
 
-/// A base at the size [`crate::Demosaiced::new`] makes for `long_edge` (None = full size),
-/// pixel for pixel: halved by 2x2 quads when that path halves, then area-resized.
-pub fn base_at(file: &Path, long_edge: Option<usize>) -> Result<(Vec<f32>, usize, usize)> {
-    let (rgb, w, h) = load(file)?;
+/// The base in `file`, full-size or half-size, on the `w` x `h` grid of the image it blends
+/// into: pixel for pixel what [`crate::Demosaiced::new`] makes at that size (halved by 2x2
+/// quads when that path halves, then area-resized), or a half-size base scaled up when the
+/// image is bigger than it.
+pub fn base_for(file: &Path, w: usize, h: usize) -> Result<Vec<f32>> {
+    let (rgb, bw, bh) = load(file)?;
     // Mark it recently used, so the cache cap ([`evict`]) drops colder bases first.
     if let Ok(f) = std::fs::File::options().write(true).open(file) {
         let _ = f.set_modified(std::time::SystemTime::now());
     }
-    let Some(t) = long_edge.map(|t| t.max(1)) else {
-        return Ok((rgb, w, h));
-    };
-    if w.max(h) <= t {
-        return Ok((rgb, w, h));
+    if (bw, bh) == (w, h) {
+        return Ok(rgb);
     }
-    let (rgb, w, h) = if t * 2 <= w.max(h) {
-        halve(&rgb, w, h)
+    let t = w.max(h);
+    if bw.max(bh) < t {
+        return Ok(upscale(&rgb, bw, bh, w, h));
+    }
+    let (rgb, bw, bh) = if t * 2 <= bw.max(bh) {
+        halve(&rgb, bw, bh)
     } else {
-        (rgb, w, h)
+        (rgb, bw, bh)
     };
-    Ok(if w.max(h) > t {
-        resize_area(&rgb, w, h, t)
+    let (rgb, bw, bh) = if bw.max(bh) > t {
+        resize_area(&rgb, bw, bh, t)
     } else {
-        (rgb, w, h)
-    })
+        (rgb, bw, bh)
+    };
+    if (bw, bh) != (w, h) {
+        return Err(Error(format!(
+            "denoised base {} comes to {bw}x{bh}, the image is {w}x{h}",
+            file.display()
+        )));
+    }
+    Ok(rgb)
 }
 
 /// 2x2 box average to (w/2, h/2), the grid of [`crate::pipeline::demosaic_half`].
@@ -549,6 +741,35 @@ fn halve(rgb: &[f32], w: usize, h: usize) -> (Vec<f32>, usize, usize) {
             }
         });
     (out, ow, oh)
+}
+
+/// Interleaved RGB resized to `dw` x `dh`, bilinear at pixel centres: a half-size base shown
+/// on the full-size grid until the full base is made.
+pub fn upscale(rgb: &[f32], w: usize, h: usize, dw: usize, dh: usize) -> Vec<f32> {
+    if (w, h) == (dw, dh) {
+        return rgb.to_vec();
+    }
+    let (sx, sy) = (w as f32 / dw as f32, h as f32 / dh as f32);
+    let mut out = vec![0f32; dw * dh * 3];
+    out.par_chunks_mut(dw * 3).enumerate().for_each(|(y, row)| {
+        let fy = ((y as f32 + 0.5) * sy - 0.5).clamp(0.0, (h - 1) as f32);
+        let y0 = fy as usize;
+        let y1 = (y0 + 1).min(h - 1);
+        let ty = fy - y0 as f32;
+        let (r0, r1) = (&rgb[y0 * w * 3..], &rgb[y1 * w * 3..]);
+        for (x, px) in row.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+            let fx = ((x as f32 + 0.5) * sx - 0.5).clamp(0.0, (w - 1) as f32);
+            let x0 = fx as usize;
+            let x1 = (x0 + 1).min(w - 1);
+            let tx = fx - x0 as f32;
+            for (c, v) in px.iter_mut().enumerate() {
+                let a = r0[x0 * 3 + c] + (r0[x1 * 3 + c] - r0[x0 * 3 + c]) * tx;
+                let b = r1[x0 * 3 + c] + (r1[x1 * 3 + c] - r1[x0 * 3 + c]) * tx;
+                *v = a + (b - a) * ty;
+            }
+        }
+    });
+    out
 }
 
 /// Lightroom's Amount: blend the denoised image over the plain one, in place.
@@ -572,8 +793,33 @@ pub fn denoise(
     h: usize,
     progress: &dyn Fn(usize, usize),
 ) -> Result<Vec<f32>> {
+    match denoise_saying(rgb, w, h, IfCoreMlFails::UseCpu, progress)? {
+        Ok(done) => Ok(done.0),
+        Err(gave_up) => Err(Error(format!("denoise: {}", gave_up.0))),
+    }
+}
+
+/// [`denoise`], also saying which runtime made the result and whether the first one failed
+/// part way, so the CPU redid the frame (or, with [`IfCoreMlFails::GiveUp`], nothing did).
+fn denoise_saying(
+    rgb: &[f32],
+    w: usize,
+    h: usize,
+    or: IfCoreMlFails,
+    progress: &dyn Fn(usize, usize),
+) -> Result<OrGaveUp<(Vec<f32>, Backend, bool)>> {
+    if or == IfCoreMlFails::GiveUp && coreml_out() {
+        return Ok(Err(GaveUp("Core ML is busy".into())));
+    }
     let backend = Backend::best();
     match denoise_on(backend, rgb, w, h, progress) {
+        Err(e) if backend != Backend::Cpu && or == IfCoreMlFails::GiveUp => {
+            crate::debug_log::event(
+                "denoise_gave_up",
+                serde_json::json!({ "backend": backend.name(), "error": e.0 }),
+            );
+            Ok(Err(GaveUp(e.0)))
+        }
         Err(e) if backend != Backend::Cpu => {
             crate::debug_log::event(
                 "denoise_fallback",
@@ -584,9 +830,13 @@ pub fn denoise(
                 backend.name(),
                 e.0
             );
-            denoise_on(Backend::Cpu, rgb, w, h, progress)
+            Ok(Ok((
+                denoise_on(Backend::Cpu, rgb, w, h, progress)?,
+                Backend::Cpu,
+                true,
+            )))
         }
-        done => done,
+        done => Ok(Ok((done?, backend, false))),
     }
 }
 
@@ -830,12 +1080,27 @@ mod tests {
         let (w, h) = (9, 7);
         let rgb: Vec<f32> = (0..w * h * 3).map(|i| (i % 50) as f32 / 49.0).collect();
         save(&file, &rgb, w, h).unwrap();
-        let (back, bw, bh) = base_at(&file, None).unwrap();
-        assert_eq!((bw, bh), (w, h));
+        let back = base_for(&file, w, h).unwrap();
         assert!(back.iter().zip(&rgb).all(|(a, b)| (a - b).abs() < 1e-4));
-        // Half-size path: same dims as demosaic_half (w/2, h/2), then no resize needed.
-        let (_, hw, hh) = base_at(&file, Some(4)).unwrap();
-        assert_eq!((hw, hh), (4, 3));
+        // Half-size path: the grid of demosaic_half (w/2, h/2), no resize needed.
+        let halved = base_for(&file, 4, 3).unwrap();
+        assert_eq!(halved.len(), 4 * 3 * 3);
+        assert!(
+            base_for(&file, 5, 3).is_err(),
+            "a grid the base can't land on"
+        );
+        // A half-size base serves that grid as it is, and a bigger image scaled up.
+        let half = dir.path().join("cache/denoise/x.v1.half.bin");
+        save(&half, &halved, 4, 3).unwrap();
+        let same = base_for(&half, 4, 3).unwrap();
+        assert!(same.iter().zip(&halved).all(|(a, b)| (a - b).abs() < 1e-4));
+        let up = base_for(&half, w, h).unwrap();
+        assert_eq!(up.len(), w * h * 3);
+        let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len() as f32;
+        assert!(
+            (mean(&up) - mean(&halved)).abs() < 0.02,
+            "scaled up, same picture"
+        );
         assert_eq!((weight(0.0), weight(50.0), weight(100.0)), (0.0, 0.75, 1.0));
         let mut n = vec![0.0, 1.0];
         blend(&mut n, &[1.0, 0.0], 0.25);

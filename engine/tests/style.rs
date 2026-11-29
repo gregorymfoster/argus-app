@@ -1,7 +1,7 @@
 //! The style profile: how the person corrects kept takes before exporting, learned from the
 //! usage log, goes on top of fresh Suggestions.
 
-use argus_engine::agent::{Chat, Msg};
+use argus_engine::chat::{Chat, Msg};
 use argus_engine::commands::dispatch;
 use argus_engine::compute::Compute;
 use argus_engine::jobs;

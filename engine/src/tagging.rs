@@ -3,8 +3,8 @@
 //! uses). Everything it says lands as a suggestion ([`Library::suggest_tags`]) that the
 //! person keeps or dismisses in the loupe's Info panel. It never names People.
 
-use crate::agent::{Chat, Msg, Role};
 use crate::analyzers;
+use crate::chat::{Chat, Msg, Role};
 use crate::library::{Library, PhotoFilter, PhotoId, ShootId, Verdict};
 use crate::naming::{Keyword, TAGGING_GUIDE};
 use crate::{Error, Result};
@@ -16,6 +16,11 @@ use std::path::Path;
 pub const EDGE: u32 = 768;
 /// Most Keywords kept from one reply.
 const MAX_KEYWORDS: usize = 15;
+/// Most output tokens one reply may run to. A caption and fifteen Keywords are about 250;
+/// qwen3-vl 2B under structured output once looped past 6,500 tokens on one Photo (Mac,
+/// 2026-11-28) against the 8,192 default, 11 minutes at 10 tokens a second. A reply cut
+/// here is skipped as unreadable, never fatal ([`tag`]).
+pub const MAX_REPLY_TOKENS: u32 = 600;
 
 const SYSTEM: &str = "You tag photos for a photographer's library, like a careful \
 assistant in Lightroom. Look at the photo and reply with a caption and keywords as JSON. \
@@ -30,7 +35,7 @@ pub fn schema() -> Value {
         "required": ["caption", "keywords"],
         "properties": {
             "caption": { "type": "string" },
-            "keywords": { "type": "array", "items": { "type": "string" } }
+            "keywords": { "type": "array", "maxItems": MAX_KEYWORDS, "items": { "type": "string" } }
         }
     })
 }
@@ -162,10 +167,8 @@ fn ask(lib: &Library, photo: &crate::library::Photo) -> Result<String> {
         .filter(|k| !k.keyword.starts_with("People|"))
         .map(|k| k.keyword)
         .collect();
-    let mut text = format!(
-        "{TAGGING_GUIDE}\n\nThis photo: taken {} on a {}",
-        photo.captured_at, photo.camera
-    );
+    // No camera: small models echo it back as a Keyword (bench, 2026-11-28).
+    let mut text = format!("{TAGGING_GUIDE}\n\nThis photo: taken {}", photo.captured_at);
     if !shoot.is_empty() {
         text += &format!(", in a shoot the photographer named \"{shoot}\"");
     }
@@ -188,6 +191,85 @@ not both a parent and its child.";
     Ok(text)
 }
 
+/// Words small models add to every photo that nobody searches for (qwen3-vl 2B and 4B,
+/// 2026-11-28): the photo itself, its setting in one word, the time it was taken.
+const EMPTY_WORDS: &[&str] = &[
+    "photo",
+    "photos",
+    "photograph",
+    "photo shoot",
+    "photoshoot",
+    "image",
+    "picture",
+    "shot",
+    "indoor",
+    "indoors",
+    "outdoor",
+    "outdoors",
+    "inside",
+    "outside",
+    "night",
+    "nighttime",
+    "daytime",
+    "day",
+    "lighting",
+    "light",
+    "scene",
+    "none",
+    "null",
+    "n/a",
+    "unknown",
+    "other",
+];
+const MONTHS: &[&str] = &[
+    "january",
+    "february",
+    "march",
+    "april",
+    "may",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
+];
+/// Camera makers a model reads off the prompt or the photo and offers as a Keyword.
+const CAMERA_WORDS: &[&str] = &[
+    "sony",
+    "ilce",
+    "canon",
+    "nikon",
+    "leica",
+    "fujifilm",
+    "panasonic",
+    "olympus",
+    "iphone",
+];
+
+/// A Keyword that says nothing about what is in the photo: a placeholder level ("none"),
+/// a word every photo would get, a year or month, or the camera.
+fn says_nothing(k: &Keyword) -> bool {
+    let leaf = k.leaf().to_lowercase();
+    let placeholder = k.levels.iter().any(|l| {
+        matches!(
+            l.to_lowercase().as_str(),
+            "none" | "null" | "n/a" | "unknown"
+        )
+    });
+    let year = leaf.len() == 4 && leaf.chars().all(|c| c.is_ascii_digit());
+    let camera = k
+        .levels
+        .iter()
+        .any(|l| CAMERA_WORDS.iter().any(|w| l.to_lowercase().contains(w)));
+    placeholder
+        || year
+        || camera
+        || EMPTY_WORDS.contains(&leaf.as_str())
+        || MONTHS.contains(&leaf.as_str())
+}
+
 /// The caption and Keywords from a reply, or None when it isn't the JSON asked for.
 /// People Keywords are dropped here as well as in the Library.
 fn parse(reply: &str) -> Option<(String, Vec<Keyword>)> {
@@ -196,6 +278,9 @@ fn parse(reply: &str) -> Option<(String, Vec<Keyword>)> {
     let r: Reply = serde_json::from_str(&reply[start..=end]).ok()?;
     let mut keywords: Vec<Keyword> = Vec::new();
     for k in r.keywords.iter().filter_map(|k| Keyword::parse(k)) {
+        if says_nothing(&k) {
+            continue;
+        }
         // A Place is a proper noun; "indoor" or "beach" isn't one.
         let unnamed_place = k.facet == crate::naming::Facet::Places
             && !k.levels[0].starts_with(|c: char| c.is_uppercase());
@@ -245,6 +330,16 @@ mod tests {
             ]
         );
         assert!(parse("no json here").is_none());
+        // What qwen3-vl 2B and 4B added to Halloween photos (2026-11-28).
+        let (_, ks) = parse(
+            r#"{"caption":"A party.","keywords":["Events|Halloween","Subjects|Animals|none","photo shoot","indoor","Sony ILCE-7RM5","2026","October","Subjects|Mario","People","Activities|party"]}"#,
+        )
+        .unwrap();
+        let paths: Vec<String> = ks.iter().map(Keyword::path).collect();
+        assert_eq!(
+            paths,
+            ["Events|Halloween", "Subjects|Mario", "Activities|party"]
+        );
         let (caption, _) = parse(r#"{"description":"A dog.","keywords":[]}"#).unwrap();
         assert_eq!(caption, "A dog.");
     }

@@ -5,7 +5,7 @@
 // Part 1, Import from a memory card on an empty Library: a fake card (ARGUS_VOLUMES) holds
 // RAW+JPEG pairs; the dialog finds it, shows every pair once, tagged RAW+JPEG, with RAW only
 // ticked; Esc closes it; it imports RAWs only into a dated, space-free Shoot folder; ⌘, opens
-// Settings. Part 2 runs scripts/live.mjs on the new Library (grid, flags, AI cull, Agent edit,
+// Settings. Part 2 runs scripts/live.mjs on the new Library (grid, flags, AI cull, Auto,
 // Undo). Screenshots land in out/shots/mac-*.png and live-*.png.
 //
 //   node scripts/mac-e2e.mjs [raw-folder]   (default ../fixtures/raw-a7rv, else ../fixtures/raw)
@@ -216,7 +216,7 @@ if (!failures.length && process.env.MAC_E2E_LIBRARY) {
   }
 }
 
-// Part 2: the existing live smoke test (grid, flags, AI cull, Agent edit and Undo) on this Library.
+// Part 2: the existing live smoke test (grid, flags, AI cull, Auto and Undo) on this Library.
 if (!failures.length) {
   const live = spawnSync('node', [new URL('./live.mjs', import.meta.url).pathname, library], { stdio: 'inherit', env: { ...process.env, ARGUS_BIN: bin, PW_BROWSER: engine } });
   if (live.status !== 0) failures.push('live.mjs failed (see above)');

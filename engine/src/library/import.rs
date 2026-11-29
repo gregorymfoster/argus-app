@@ -40,6 +40,9 @@ pub struct ImportOptions {
     /// Carry on an interrupted Import: into this Shoot (and copy folder), whose Photos are
     /// skipped as already there.
     pub resume: Option<ImportResume>,
+    /// Add the Photos to this existing Shoot instead of making a new one (Lightroom's
+    /// "Add to"): it keeps its name, and copies land in its own originals folder.
+    pub into_shoot: Option<ShootId>,
     /// Photos decoded at once. Each full-resolution RAW holds roughly 0.5 GB while it
     /// develops, so this caps peak memory; develop itself still uses every core.
     pub max_in_flight: usize,
@@ -56,6 +59,7 @@ impl Default for ImportOptions {
             camera_previews: true,
             run: None,
             resume: None,
+            into_shoot: None,
             max_in_flight: 4,
         }
     }
@@ -85,6 +89,10 @@ pub struct ImportReport {
     /// Where the originals were copied to (relative to the Library), when they were.
     pub copied_to: Option<String>,
     pub failed: Vec<ImportFailure>,
+    /// Photos imported whose data turns to noise or another photo partway down
+    /// ([`crate::integrity`]); 0 until previews render when Import keeps camera previews.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub damaged: usize,
     /// The folder went away part way (a card ejected, or a reader that unmounts while the
     /// Mac sleeps): the Import stopped there and resumes when it is back.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -113,6 +121,8 @@ struct Item {
     exposure: Exposure,
     preview: String,
     jpeg: Option<PathBuf>,
+    /// What [`crate::integrity::check`] found, when this Import decoded the RAW.
+    damage: Option<crate::integrity::Damage>,
 }
 
 enum Outcome {
@@ -171,6 +181,18 @@ pub(super) fn run(lib: &mut Library, folder: &Path, opts: &ImportOptions) -> Res
             .map_err(db_err)?
     };
     let settings = lib.settings()?;
+    // A new Shoot's name: dated by its first frame, and one no other Shoot and no originals
+    // folder has, so the sidebar never lists two Shoots alike and a Shoot's folder carries
+    // its name (2026-11-27: two "2026-11-27_Afternoon", one in `..._Afternoon-3`).
+    let new_shoot = opts.resume.is_none() && opts.into_shoot.is_none();
+    let asked_name = shoot_name;
+    // Dated by every file for now; the end of the Import re-dates it by what came in.
+    let dated_by_all = naming::shoot_slug(&asked_name, first_capture(&files).as_deref());
+    let shoot_name = if new_shoot {
+        lib.free_shoot_name(&dated_by_all)?
+    } else {
+        asked_name.clone()
+    };
     let copy_dir = match (opts.copy, files.first(), &opts.resume) {
         (
             true,
@@ -183,7 +205,20 @@ pub(super) fn run(lib: &mut Library, folder: &Path, opts: &ImportOptions) -> Res
             clear_tmp(d);
             Some(d.clone())
         }
-        (true, Some(_), _) => Some(originals_dir(&lib.root, &files, &shoot_name)?),
+        (true, Some(_), _) => match opts.into_shoot.map(|s| lib.own_originals_folder(s)) {
+            Some(Ok(Some(own))) => {
+                let d = lib.root.join(own);
+                std::fs::create_dir_all(&d).map_err(|e| Error(format!("{}: {e}", d.display())))?;
+                clear_tmp(&d);
+                Some(d)
+            }
+            Some(Err(e)) => return Err(e),
+            _ if new_shoot => Some(originals_dir(&lib.root, &shoot_name)?),
+            _ => Some(originals_dir(
+                &lib.root,
+                &naming::shoot_slug(&shoot_name, first_capture(&files).as_deref()),
+            )?),
+        },
         _ => None,
     };
     let ctx = Ctx {
@@ -203,25 +238,22 @@ pub(super) fn run(lib: &mut Library, folder: &Path, opts: &ImportOptions) -> Res
     // and fill its grid while the Import runs. A killed Import keeps what it finished;
     // importing again skips those as duplicates.
     let db = &lib.db;
-    let (shoot_id, already, earliest) = match &opts.resume {
-        Some(r) => {
+    let into = opts.resume.as_ref().map(|r| r.shoot_id).or(opts.into_shoot);
+    let (shoot_id, already, earliest) = match into {
+        Some(shoot_id) => {
             let (n, first): (i64, Option<String>) = db
                 .query_row(
                     "SELECT COUNT(*), MIN(captured_at) FROM photos WHERE shoot_id = ?1",
-                    [r.shoot_id],
+                    [shoot_id],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .map_err(db_err)?;
-            (r.shoot_id, n as usize, first)
+            (shoot_id, n as usize, first)
         }
         None => {
             db.execute(
                 "INSERT INTO shoots (name, source, imported_at) VALUES (?1, ?2, ?3)",
-                params![
-                    crate::naming::shoot_slug(&shoot_name, None),
-                    folder.to_string_lossy(),
-                    now
-                ],
+                params![shoot_name, folder.to_string_lossy(), now],
             )
             .map_err(db_err)?;
             (db.last_insert_rowid(), 0, None)
@@ -241,6 +273,7 @@ pub(super) fn run(lib: &mut Library, folder: &Path, opts: &ImportOptions) -> Res
     let (send, recv) = mpsc::channel();
     let next = AtomicUsize::new(0);
     let (mut imported, mut duplicates, mut failed) = (0, 0usize, Vec::new());
+    let mut damaged = 0;
     let mut camera_previews = 0;
     let mut first_capture: Option<String> = earliest;
     let mut card_gone = false;
@@ -310,6 +343,10 @@ pub(super) fn run(lib: &mut Library, folder: &Path, opts: &ImportOptions) -> Res
                         ],
                     )
                     .map_err(db_err)?;
+                    if let Some(d) = it.damage {
+                        lib.note_damage(db.last_insert_rowid(), &it.hash, Some(d))?;
+                        damaged += 1;
+                    }
                     imported += 1;
                     unsaved += 1;
                     camera_previews += it.preview.ends_with(CAMERA_SUFFIX) as usize;
@@ -331,9 +368,35 @@ pub(super) fn run(lib: &mut Library, folder: &Path, opts: &ImportOptions) -> Res
         Ok(())
     })?;
     // Greg's naming rule: the Shoot's date first, no spaces (`2026-10-18_Boat-Trip`).
-    let shoot_name = crate::naming::shoot_slug(&shoot_name, first_capture.as_deref());
+    // Added to an existing Shoot, it keeps the name the person gave it; a resumed Import
+    // keeps the unique name its Shoot was made with.
+    let keep_name: Option<String> = match into {
+        Some(s) => Some(
+            tx.as_ref()
+                .unwrap()
+                .query_row("SELECT name FROM shoots WHERE id = ?1", [s], |r| r.get(0))
+                .map_err(db_err)?,
+        ),
+        None => None,
+    };
+    // A new Shoot is dated by the Photos that came in: with the earlier frames skipped as
+    // duplicates that is a later date than the one it started under, and it takes a free
+    // name for that date.
+    let shoot_name = match &keep_name {
+        Some(kept) => kept.clone(),
+        None => {
+            let dated = crate::naming::shoot_slug(&asked_name, first_capture.as_deref());
+            if dated == dated_by_all {
+                shoot_name
+            } else {
+                lib.free_shoot_name(&dated)?
+            }
+        }
+    };
     let tx = tx.unwrap();
-    if imported + already == 0 {
+    if opts.into_shoot.is_some() {
+        // Nothing to rename, and an existing Shoot is never deleted for being empty.
+    } else if imported + already == 0 {
         tx.execute("DELETE FROM shoots WHERE id = ?1", [shoot_id])
             .map_err(db_err)?;
     } else {
@@ -355,7 +418,7 @@ pub(super) fn run(lib: &mut Library, folder: &Path, opts: &ImportOptions) -> Res
     // The copy folder was named before Import knew which files were new, from every file's
     // date. Run again after a cancelled Import, the earlier frames are duplicates and the
     // Shoot is dated by the rest, so its folder follows the Shoot's name (a no-op otherwise).
-    if imported + already > 0 && copied_to.is_some() {
+    if keep_name.is_none() && imported + already > 0 && copied_to.is_some() {
         copied_to = lib.rename_shoot(shoot_id, &shoot_name)?.originals;
     }
 
@@ -365,9 +428,14 @@ pub(super) fn run(lib: &mut Library, folder: &Path, opts: &ImportOptions) -> Res
         found: files.len(),
         imported,
         camera_previews,
-        duplicates: duplicates.saturating_sub(already),
+        // A resumed Import meets its own earlier Photos again as duplicates.
+        duplicates: match opts.resume {
+            Some(_) => duplicates.saturating_sub(already),
+            None => duplicates,
+        },
         copied_to,
         failed,
+        damaged,
         card_gone,
         resumed_with: opts.resume.is_some().then_some(already),
         scan_ms,
@@ -460,15 +528,10 @@ struct Ctx {
     seen: Mutex<HashSet<String>>,
 }
 
-/// `originals/<Shoot name>` (`originals/2026-10-18_Boat-Trip`, docs/naming.md), the Shoot
-/// named as Import will name it: dated by the earliest capture among `files`. A Shoot of
-/// the same name already there gets `-2`, `-3`...
-fn originals_dir(
-    root: &Path,
-    files: &[(PathBuf, Option<PathBuf>)],
-    shoot_name: &str,
-) -> Result<PathBuf> {
-    let first_capture = files
+/// The earliest capture time among `files` (EXIF, else the file's date), which dates a
+/// new Shoot.
+fn first_capture(files: &[(PathBuf, Option<PathBuf>)]) -> Option<String> {
+    files
         .iter()
         .filter_map(|(f, _)| {
             super::scan::read_exif_prefix(f).captured_at.or_else(|| {
@@ -478,9 +541,30 @@ fn originals_dir(
                     .ok()
             })
         })
-        .min();
-    let folder =
-        naming::originals_folder(&naming::shoot_slug(shoot_name, first_capture.as_deref()));
+        .min()
+}
+
+impl Library {
+    /// `name`, or the first of `name-2`, `name-3`... that no Shoot and no folder under
+    /// `originals/` already has.
+    pub(super) fn free_shoot_name(&self, name: &str) -> Result<String> {
+        let taken: HashSet<String> = {
+            let mut q = self.db.prepare("SELECT name FROM shoots").map_err(db_err)?;
+            let rows = q.query_map([], |r| r.get(0)).map_err(db_err)?;
+            rows.collect::<std::result::Result<_, _>>()
+                .map_err(db_err)?
+        };
+        let originals = self.root.join("originals");
+        Ok(naming::unique_name(name, |n| {
+            taken.contains(n) || originals.join(n).exists()
+        }))
+    }
+}
+
+/// `originals/<Shoot name>` (`originals/2026-10-18_Boat-Trip`, docs/naming.md), created.
+/// A folder of that name already there (a Shoot renamed away from it) gets `-2`, `-3`...
+fn originals_dir(root: &Path, shoot_name: &str) -> Result<PathBuf> {
+    let folder = naming::originals_folder(shoot_name);
     let base = root.join(folder.parent().expect("originals/<name>"));
     let name = naming::unique_name(
         &folder.file_name().unwrap_or_default().to_string_lossy(),
@@ -509,7 +593,9 @@ fn try_process(path: &Path, jpeg: Option<&Path>, ctx: &Ctx) -> Result<Option<Ite
     if !ctx.seen.lock().unwrap().insert(hash.clone()) {
         return Ok(None);
     }
-    // A corrupt header would abort rawler later (previews, Edit): fail this file here instead.
+    // A damaged file (scrambled on the card) or a corrupt header (which would abort rawler
+    // later, in previews or Edit) fails this file here, before anything is copied.
+    crate::rawcheck::sniff(path, &data[..data.len().min(16)])?;
     if kind == "raw" {
         crate::rawcheck::check(path)?;
     }
@@ -522,16 +608,33 @@ fn try_process(path: &Path, jpeg: Option<&Path>, ctx: &Ctx) -> Result<Option<Ite
         Some(dir) => copy_verified(&data, &hash, dir, &file_name)?,
         None => path.to_path_buf(),
     };
-    // The camera's JPEG of a RAW+JPEG frame travels with its RAW.
-    let jpeg = match (jpeg, &ctx.copy_dir) {
-        (Some(j), Some(dir)) => {
-            let d = std::fs::read(j).map_err(|e| Error(format!("read {}: {e}", j.display())))?;
-            let h = blake3::hash(&d).to_hex().to_string();
-            let name = j.file_name().unwrap_or_default().to_string_lossy();
-            Some(copy_verified(&d, &h, dir, &name)?)
+    // A file that fails after its copy landed leaves no copy behind: nothing in the Library
+    // points at it, and a later Import would copy it again under a new name.
+    let copied = |p: &Path| ctx.copy_dir.as_ref().is_some_and(|d| p.starts_with(d));
+    match finish(path, jpeg, ctx, kind, data, hash, file_name, &original) {
+        Ok(item) => Ok(Some(item)),
+        Err(e) => {
+            if copied(&original) {
+                let _ = std::fs::remove_file(&original);
+            }
+            Err(e)
         }
-        (j, _) => j.map(Path::to_path_buf),
-    };
+    }
+}
+
+/// The rest of [`try_process`] once the original is where the Library will read it.
+#[allow(clippy::too_many_arguments)]
+fn finish(
+    path: &Path,
+    jpeg: Option<&Path>,
+    ctx: &Ctx,
+    kind: &'static str,
+    data: Vec<u8>,
+    hash: String,
+    file_name: String,
+    original: &Path,
+) -> Result<Item> {
+    let original = original.to_path_buf();
     let exif = Exif::read(&data);
     let camera = kind == "raw" && ctx.camera_previews;
     let camera_rel = camera_preview_rel(&hash);
@@ -545,11 +648,11 @@ fn try_process(path: &Path, jpeg: Option<&Path>, ctx: &Ctx) -> Result<Option<Ite
         )?,
         false => None,
     };
-    let (rel, (width, height)) = match camera {
-        Some(size) => (camera_rel, size),
+    let (rel, (width, height), damage) = match camera {
+        Some(size) => (camera_rel, size, None),
         None => {
             let rel = preview_rel(&hash);
-            let size = write_preview(
+            let (size, damage) = write_preview(
                 &original,
                 &data,
                 kind,
@@ -557,7 +660,7 @@ fn try_process(path: &Path, jpeg: Option<&Path>, ctx: &Ctx) -> Result<Option<Ite
                 ctx.quality,
                 &ctx.root.join(&rel),
             )?;
-            (rel, size)
+            (rel, size, damage)
         }
     };
 
@@ -567,7 +670,24 @@ fn try_process(path: &Path, jpeg: Option<&Path>, ctx: &Ctx) -> Result<Option<Ite
             .map(time::from_system)
             .unwrap_or_default()
     });
-    Ok(Some(Item {
+    // The camera's JPEG of a RAW+JPEG frame travels with its RAW, unless it's damaged.
+    // Copied last, so a Photo that failed above leaves no JPEG copy behind.
+    let jpeg = jpeg.filter(|j| {
+        let mut head = [0u8; 2];
+        std::fs::File::open(j)
+            .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut head))
+            .is_ok_and(|_| head == [0xFF, 0xD8])
+    });
+    let jpeg = match (jpeg, &ctx.copy_dir) {
+        (Some(j), Some(dir)) => {
+            let d = std::fs::read(j).map_err(|e| Error(format!("read {}: {e}", j.display())))?;
+            let h = blake3::hash(&d).to_hex().to_string();
+            let name = j.file_name().unwrap_or_default().to_string_lossy();
+            Some(copy_verified(&d, &h, dir, &name)?)
+        }
+        (j, _) => j.map(Path::to_path_buf),
+    };
+    Ok(Item {
         path: original,
         file_name,
         hash,
@@ -580,7 +700,8 @@ fn try_process(path: &Path, jpeg: Option<&Path>, ctx: &Ctx) -> Result<Option<Ite
         exposure: exif.exposure,
         preview: rel,
         jpeg,
-    }))
+        damage,
+    })
 }
 
 /// A Photo's preview path, relative to the Library, by content hash.
@@ -708,9 +829,12 @@ pub(super) fn write_preview(
     long_edge: usize,
     quality: u8,
     out: &Path,
-) -> Result<(u32, u32)> {
+) -> Result<((u32, u32), Option<crate::integrity::Damage>)> {
+    let mut damage = None;
     let (rgb, pw, ph, width, height) = if kind == "raw" {
         let raw = decode(path)?;
+        // The one full decode at import: check the sensor data is a photo all the way down.
+        damage = crate::integrity::check(&raw);
         let (cw, ch) = raw.crop_size();
         let (width, height) = match raw.orientation {
             Orientation::Rotate90 | Orientation::Rotate270 => (ch, cw),
@@ -738,7 +862,7 @@ pub(super) fn write_preview(
         (rgb.into_raw(), pw, ph, width, height)
     };
     write_jpeg(&rgb, pw, ph, quality, out)?;
-    Ok((width, height))
+    Ok(((width, height), damage))
 }
 
 fn write_jpeg(rgb: &[u8], w: usize, h: usize, quality: u8, out: &Path) -> Result<()> {
@@ -836,4 +960,8 @@ impl Exif {
                 .unwrap_or(1),
         }
     }
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }

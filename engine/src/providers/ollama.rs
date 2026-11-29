@@ -36,13 +36,6 @@ pub struct Ollama {
 /// beat gemma4:31b on star AUC and Best Photos (2026-10-18, see ADR 0006).
 pub const DEFAULT_OLLAMA_MODEL: &str = "qwen3.8:27b";
 
-/// Models for a Shoot's batch Suggestions, best first, used when installed. On the Mac edit
-/// bench (2026-11-01, 20 cases, 512 px) gemma4:26b-a4b's best take scored 8.63 dE against
-/// qwen3.8:27b's 8.60 (first take 9.51 vs 9.35), at 6 s a Photo against 62: a mixture of
-/// experts with about 4B active weights, Apache 2.0. Keywords stay on the default model:
-/// gemma4:26b-a4b gave a third as many, and vaguer, on 20 Halloween Photos.
-pub const SUGGEST_OLLAMA_MODELS: &[&str] = &["gemma4:26b-a4b"];
-
 /// The model a request should run on, from what Ollama has installed: the first of
 /// `preferred` that is, else `current`; then that model's MLX build when installed
 /// (`<model>-mlx`: the same weights on Ollama's MLX runner, 1.6x the output speed of
@@ -52,15 +45,7 @@ pub fn pick_model(current: &str, pinned: bool, installed: &[String], preferred: 
     if pinned {
         return current.to_string();
     }
-    // Ollama lists an untagged pull as `name:latest`.
-    let tagged = |m: &str| {
-        if m.contains(':') {
-            m.to_string()
-        } else {
-            format!("{m}:latest")
-        }
-    };
-    let has = |m: &str| installed.iter().any(|i| tagged(i) == tagged(m));
+    let has = |m: &str| has_model(installed, m);
     let base = preferred
         .iter()
         .find(|p| has(p))
@@ -72,6 +57,82 @@ pub fn pick_model(current: &str, pinned: bool, installed: &[String], preferred: 
     } else {
         mlx
     }
+}
+
+/// Ollama lists an untagged pull as `name:latest`.
+fn tagged(m: &str) -> String {
+    if m.contains(':') {
+        m.to_string()
+    } else {
+        format!("{m}:latest")
+    }
+}
+
+/// Whether `model` is among the models Ollama has `installed`.
+pub fn has_model(installed: &[String], model: &str) -> bool {
+    installed.iter().any(|i| tagged(i) == tagged(model))
+}
+
+/// Why local model work can't run right now ([`model_need`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "why", rename_all = "snake_case")]
+pub enum ModelNeed {
+    /// Ollama runs but hasn't pulled the model the work would use.
+    Missing { model: String },
+    /// Ollama isn't running (or can't be reached at `host`).
+    Offline { host: String },
+}
+
+/// What local model work that prefers `preferred` ([`pick_model`]) is missing, if anything:
+/// the Queue holds such jobs back instead of failing each one (an Import on 2026-11-27 lost
+/// 21 Suggestions jobs and its Keywords to an Ollama with no models). None when another
+/// Provider is the default (ARGUS_PROVIDER). Ollama is asked at most every [`NEED_EVERY`].
+pub fn model_need(preferred: &[&str]) -> Option<ModelNeed> {
+    if std::env::var("ARGUS_PROVIDER").is_ok_and(|p| p != "ollama") {
+        return None;
+    }
+    static SEEN: std::sync::Mutex<Option<(Instant, Option<Vec<String>>)>> =
+        std::sync::Mutex::new(None);
+    let o = Ollama::from_env();
+    let installed = {
+        let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        match &*seen {
+            Some((at, names)) if at.elapsed() < NEED_EVERY => names.clone(),
+            _ => {
+                // lock-lint: ok, one short HTTP read (3 s limit); no rayon work under it.
+                let names = o.model_names().ok();
+                *seen = Some((Instant::now(), names.clone()));
+                names
+            }
+        }
+    };
+    need_from(
+        &o.model,
+        model_pinned(),
+        installed.as_deref(),
+        &o.base_url,
+        preferred,
+    )
+}
+
+/// How often [`model_need`] asks Ollama what it has.
+pub const NEED_EVERY: Duration = Duration::from_secs(15);
+
+/// [`model_need`] from what Ollama answered (`installed`: None when it didn't).
+pub fn need_from(
+    current: &str,
+    pinned: bool,
+    installed: Option<&[String]>,
+    host: &str,
+    preferred: &[&str],
+) -> Option<ModelNeed> {
+    let Some(installed) = installed else {
+        return Some(ModelNeed::Offline {
+            host: host.to_string(),
+        });
+    };
+    let model = pick_model(current, pinned, installed, preferred);
+    (!has_model(installed, &model)).then_some(ModelNeed::Missing { model })
 }
 
 /// Whether the model in use was pinned by ARGUS_OLLAMA_MODEL or a Settings choice other
@@ -346,7 +407,7 @@ impl Ollama {
             scanned = next;
             seen(so_far);
             if v["done"].as_bool() == Some(true) {
-                crate::agent::log_timing(&self.model, &v, t.elapsed());
+                crate::chat::log_timing(&self.model, &v, t.elapsed());
                 finished = true;
                 break;
             }

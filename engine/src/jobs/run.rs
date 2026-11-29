@@ -36,12 +36,28 @@ pub fn run_next_claim(
     held: &[&str],
     first: &[ShootId],
 ) -> Result<Option<Job>> {
+    run_next_unblocked(tools, compute, min_priority, held, first, &[], Lane::All)
+}
+
+/// [`run_next_claim`], never taking a job of the `blocked` kinds ([`model_blocked`]) and
+/// only those of the worker's `lane`.
+pub fn run_next_unblocked(
+    tools: &Tools,
+    compute: Compute,
+    min_priority: i64,
+    held: &[&str],
+    first: &[ShootId],
+    blocked: &[&str],
+    lane: Lane,
+) -> Result<Option<Job>> {
     let mut lib = Library::open(tools.library())?;
     let claim = crate::library::Claim {
         min_priority,
         held,
-        held_below: PRIORITY_FOCUS,
+        held_below: PRIORITY_FOCUS_NEXT,
         first: (!first.is_empty()).then_some((first, crate::prepare::LATER)),
+        blocked,
+        lane: lane.kinds(),
     };
     let Some(job) = lib.claim_with(&claim)? else {
         return Ok(None);

@@ -8,6 +8,7 @@
 //! meets an old compile. `ARGUS_COREML_UNITS` (all, gpu, ane, cpu) picks the hardware for
 //! comparisons; the default lets Core ML choose.
 
+use crate::watchdog::{Gone, Watchdog};
 use crate::{Error, Result};
 use objc2::rc::{autoreleasepool, Retained};
 use objc2::runtime::{AnyObject, ProtocolObject};
@@ -19,7 +20,6 @@ use objc2_core_ml::{
 };
 use objc2_foundation::{NSArray, NSDictionary, NSError, NSNumber, NSString, NSURL};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -47,6 +47,11 @@ impl Lazy {
             output,
             model: OnceLock::new(),
         }
+    }
+
+    /// The model if it has been loaded already; never loads it.
+    pub fn loaded(&self) -> Option<&Model> {
+        self.model.get().and_then(|m| m.as_ref().ok())
     }
 
     pub fn get(&self) -> Result<&Model> {
@@ -77,8 +82,8 @@ pub struct Model {
     output: Retained<NSString>,
     /// One batch at a time: Core ML spreads each over the GPU and Neural Engine.
     busy: Mutex<()>,
-    /// Set when a batch never came back: Core ML is not used again in this process.
-    stuck: AtomicBool,
+    /// Times each batch: Core ML is left alone while a batch past [`STALL`] is still out.
+    watch: Watchdog,
 }
 
 // SAFETY: the Objective-C objects are only touched through `run`, one call at a time
@@ -94,12 +99,10 @@ impl Model {
     /// Run a batch of inputs, each laid out first-major (row-major) at the model's shape,
     /// in one Core ML call (`predictionsFromBatch`, which keeps the GPU fed between them);
     /// returns the outputs the same way. A batch that hasn't come back after [`STALL`]
-    /// (a Metal hang was seen once, 2026-10-21) fails, and so does every later call, so
-    /// the caller falls back to the CPU instead of waiting forever.
+    /// (a Metal hang was seen once, 2026-10-21) fails, and so does every call until it does
+    /// come back, so the caller falls back to the CPU instead of waiting forever. A batch
+    /// that was only slow (a busy Mac, 2026-11-28) turns Core ML back on when it returns.
     pub fn predict(&'static self, inputs: Vec<Vec<f32>>) -> Result<Vec<Vec<f32>>> {
-        if self.stuck.load(Ordering::Relaxed) {
-            return Err(Error("Core ML stalled earlier in this run".into()));
-        }
         let n: usize = self.shape.iter().product();
         if let Some(bad) = inputs.iter().find(|i| i.len() != n) {
             return Err(Error(format!(
@@ -108,28 +111,32 @@ impl Model {
                 self.shape
             )));
         }
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::Builder::new()
-            .name("argus-coreml".into())
-            .spawn(move || {
-                let _ = tx.send(self.run(&inputs));
-            })
-            .map_err(|e| Error(format!("Core ML: {e}")))?;
-        match rx.recv_timeout(STALL) {
+        let answer = self.watch.run(
+            STALL,
+            move || self.run(&inputs),
+            |after| {
+                crate::debug_log::event(
+                    "coreml_back",
+                    serde_json::json!({ "after_s": after.as_secs() }),
+                );
+            },
+        );
+        match answer {
             Ok(out) => out,
-            Err(_) => {
-                self.stuck.store(true, Ordering::Relaxed);
-                Err(Error(format!(
-                    "Core ML: no answer after {} s",
-                    STALL.as_secs()
-                )))
-            }
+            Err(Gone::Late) => Err(Error(format!(
+                "Core ML: no answer after {} s",
+                STALL.as_secs()
+            ))),
+            Err(Gone::StillOut) => Err(Error(
+                "Core ML is still working on a batch that ran past its limit".into(),
+            )),
+            Err(Gone::Failed(e)) => Err(Error(format!("Core ML: {e}"))),
         }
     }
 
-    /// False once a batch has stalled.
+    /// False while a batch past its limit is still out.
     pub fn usable(&self) -> bool {
-        !self.stuck.load(Ordering::Relaxed)
+        self.watch.clear()
     }
 
     fn run(&self, inputs: &[Vec<f32>]) -> Result<Vec<Vec<f32>>> {
@@ -218,7 +225,7 @@ fn load(files: &[(&str, &[u8])], shape: &[usize], input: &str, output: &str) -> 
             input: NSString::from_str(input),
             output: NSString::from_str(output),
             busy: Mutex::new(()),
-            stuck: AtomicBool::new(false),
+            watch: Watchdog::new(),
         })
     })
 }

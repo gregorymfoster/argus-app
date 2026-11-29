@@ -2,14 +2,14 @@
 // Library is the only source of truth for Verdicts, stars and Recipes: flags, stars, edits,
 // Undo and Redo are engine calls (writeCull, saveRecipe, undoBatch) and screens show what
 // they answer. It is
-// always on in the desktop app, and in a browser with `?library=live` (through `argus serve`). backend.ts is the transport. The Agent's
-// requests go to the engine (liveAgent.ts); the Look screen and Masks still run on
-// prototype data.
+// always on in the desktop app, and in a browser with `?library=live` (through `argus serve`). backend.ts is the transport. The Look
+// screen and Masks still run on prototype data.
 
 import { OTHER_SHOOTS, PHOTOS, PHOTO_BY_ID, SHOOT, STACKS, STACK_BY_ID } from './dummy';
 import { IN_APP, call, libraryUrl } from './backend';
 import { loadRecipe } from './liveEdit';
 import { marksFrom } from '../domain/rounds';
+import { whileShown } from './poll';
 import type { Look, Photo, Recipe, Verdict } from '../domain/types';
 
 export const LIVE = IN_APP || new URLSearchParams(location.search).get('library') === 'live';
@@ -116,11 +116,69 @@ function remember(key: string, value: string | null) {
   }
 }
 
-/** Open another Shoot. The UI's data is loaded once at start, so this reloads. */
-export function openShoot(id: string, hash = '#/cull') {
+/** How main.tsx draws the UI afresh over data `loadLive` just replaced. Unset (or a failed
+ * load) falls back to reloading the page. */
+let redraw: (() => void) | null = null;
+export const setRedraw = (f: () => void) => void (redraw = f);
+
+/** Run when another Shoot opens, so module state about the last one starts over. */
+const shootChanged = new Set<() => void>();
+export const onShootChange = (f: () => void) => void shootChanged.add(f);
+
+/** Set by main.tsx: loads the first images of a Shoot about to open, so it draws already painted. */
+let warm: ((photos: Photo[]) => Promise<void>) | null = null;
+export const setWarm = (f: (photos: Photo[]) => Promise<void>) => void (warm = f);
+/** True while openShoot loads the next Shoot behind the screen on show. */
+let switching = false;
+
+/** Make `photos` the grid's Photos and Stacks. While switching Shoots, their first images load
+ *  first: the old screen is still up, so none of this data has changed under it yet. */
+async function show(photos: Photo[]) {
+  if (switching && warm) await warm(photos).catch(() => {});
+  PHOTOS.splice(0, PHOTOS.length, ...photos);
+  const stacks = new Map<string, string[]>();
+  for (const p of photos) if (p.stackId) stacks.set(p.stackId, [...(stacks.get(p.stackId) ?? []), p.id]);
+  STACKS.splice(0, STACKS.length, ...[...stacks].map(([id, photoIds]) => ({ id, photoIds })));
+  for (const k of Object.keys(PHOTO_BY_ID)) delete PHOTO_BY_ID[k];
+  for (const k of Object.keys(STACK_BY_ID)) delete STACK_BY_ID[k];
+  for (const p of photos) PHOTO_BY_ID[p.id] = p;
+  for (const s of STACKS) STACK_BY_ID[s.id] = s;
+}
+
+let opening: Promise<void> = Promise.resolve();
+let latestOpen = 0;
+
+/**
+ * Open another Shoot (or a Library-wide view). The screen on show stays up while the new
+ * Shoot's Photos load, then the UI is drawn afresh over them in one frame: never a blank
+ * page in between (Greg, 2026-11-09: "the whole page flicks grey for a sec" with a reload).
+ * Opens run one at a time; a click on another Shoot meanwhile wins. `warmFirst: false` opens
+ * without first loading its images: an Import's Shoot opens the moment its Photos start landing.
+ */
+export function openShoot(id: string, hash = '#/cull', { warmFirst = true } = {}): Promise<void> {
   remember(SHOOT_KEY, id);
-  location.hash = hash;
-  location.reload();
+  const mine = ++latestOpen;
+  const root = document.documentElement;
+  root.dataset.opening = '';
+  opening = opening.then(async () => {
+    if (mine !== latestOpen) return;
+    try {
+      if (!redraw) throw new Error('no redraw yet');
+      switching = warmFirst;
+      const any = await loadLive().finally(() => (switching = false));
+      shootChanged.forEach((f) => f());
+      // replaceState, not location.hash: no hashchange, so the old screen never renders the
+      // new route over its old state; the redrawn UI reads the route as it mounts.
+      history.replaceState(history.state, '', any ? hash : '#/import');
+      redraw();
+    } catch {
+      location.hash = hash;
+      location.reload();
+    } finally {
+      if (mine === latestOpen) delete root.dataset.opening;
+    }
+  });
+  return opening;
 }
 
 /**
@@ -142,14 +200,7 @@ export async function loadLive(): Promise<boolean> {
   }
   photosQuery = { shoot_id: shoot.id };
   const photos = (await call<EnginePhoto[]>('photos', photosQuery)).map(toPhoto);
-  PHOTOS.splice(0, PHOTOS.length, ...photos);
-  const stacks = new Map<string, string[]>();
-  for (const p of photos) if (p.stackId) stacks.set(p.stackId, [...(stacks.get(p.stackId) ?? []), p.id]);
-  STACKS.splice(0, STACKS.length, ...[...stacks].map(([id, photoIds]) => ({ id, photoIds })));
-  for (const k of Object.keys(PHOTO_BY_ID)) delete PHOTO_BY_ID[k];
-  for (const k of Object.keys(STACK_BY_ID)) delete STACK_BY_ID[k];
-  for (const p of photos) PHOTO_BY_ID[p.id] = p;
-  for (const s of STACKS) STACK_BY_ID[s.id] = s;
+  await show(photos);
   liveShoot = shoot.id;
   Object.assign(SHOOT, { id: String(shoot.id), name: shoot.name, count: photos.length, live: true });
   const others = shoots.filter((s) => s.id !== shoot.id).reverse();
@@ -217,14 +268,7 @@ async function loadFound(key: string, shoots: EngineShoot[]): Promise<boolean> {
   const found = await call<EnginePhoto[]>('photos', photosQuery);
   foundShoots = new Set(found.map((p) => p.shoot_id)).size;
   const photos = found.map(toPhoto);
-  PHOTOS.splice(0, PHOTOS.length, ...photos);
-  const stacks = new Map<string, string[]>();
-  for (const p of photos) if (p.stackId) stacks.set(p.stackId, [...(stacks.get(p.stackId) ?? []), p.id]);
-  STACKS.splice(0, STACKS.length, ...[...stacks].map(([id, photoIds]) => ({ id, photoIds })));
-  for (const k of Object.keys(PHOTO_BY_ID)) delete PHOTO_BY_ID[k];
-  for (const k of Object.keys(STACK_BY_ID)) delete STACK_BY_ID[k];
-  for (const p of photos) PHOTO_BY_ID[p.id] = p;
-  for (const s of STACKS) STACK_BY_ID[s.id] = s;
+  await show(photos);
   liveShoot = 0;
   Object.assign(SHOOT, { id: key, name, count: photos.length, live: true });
   OTHER_SHOOTS.splice(0, OTHER_SHOOTS.length, ...shoots.slice().reverse().map((s) => ({ id: String(s.id), name: s.name, count: s.photos, live: false })));
@@ -234,14 +278,7 @@ async function loadFound(key: string, shoots: EngineShoot[]): Promise<boolean> {
 async function loadCollection(c: Collection, shoots: EngineShoot[]): Promise<boolean> {
   photosQuery = c === 'picks' ? { verdict: 'pick' } : {};
   const photos = (await call<EnginePhoto[]>('photos', photosQuery)).map(toPhoto);
-  PHOTOS.splice(0, PHOTOS.length, ...photos);
-  const stacks = new Map<string, string[]>();
-  for (const p of photos) if (p.stackId) stacks.set(p.stackId, [...(stacks.get(p.stackId) ?? []), p.id]);
-  STACKS.splice(0, STACKS.length, ...[...stacks].map(([id, photoIds]) => ({ id, photoIds })));
-  for (const k of Object.keys(PHOTO_BY_ID)) delete PHOTO_BY_ID[k];
-  for (const k of Object.keys(STACK_BY_ID)) delete STACK_BY_ID[k];
-  for (const p of photos) PHOTO_BY_ID[p.id] = p;
-  for (const s of STACKS) STACK_BY_ID[s.id] = s;
+  await show(photos);
   liveShoot = 0;
   Object.assign(SHOOT, { id: c, name: COLLECTIONS[c], count: photos.length, live: true });
   OTHER_SHOOTS.splice(0, OTHER_SHOOTS.length, ...shoots.slice().reverse().map((s) => ({ id: String(s.id), name: s.name, count: s.photos, live: false })));
@@ -270,27 +307,97 @@ export interface ImportReport {
  * `shoots` (a card split into Shoots), each is imported as its own Shoot, in order, and the
  * first one opens.
  */
-export async function liveImport(folder: string, shoot: string | null, cullAfter: boolean, files?: string[], rawOnly = false, copy?: boolean, bytes?: number, auto = false, suggest = cullAfter, shoots?: { shoot_name: string; files: string[] }[], landOn = '#/cull'): Promise<ImportReport> {
+export async function liveImport(folder: string, shoot: string | null, cullAfter: boolean, files?: string[], rawOnly = false, copy?: boolean, bytes?: number, auto = false, suggest = cullAfter, shoots?: { shoot_name: string; files: string[] }[], landOn = '#/cull', addTo?: number): Promise<ImportReport> {
   if (bytes) noteImportStarted(bytes, copy ?? true);
   const before = new Set((await call<EngineShoot[]>('list_shoots')).map((s) => s.id));
-  const what = shoots?.length ? { shoots } : { ...(shoot ? { shoot_name: shoot } : {}), ...(files ? { files } : {}) };
+  // Into an existing Shoot (`addTo`): all the files as one import, no split and no new name.
+  const what = addTo != null ? { shoot_id: addTo, ...(files ? { files } : {}) } : shoots?.length ? { shoots } : { ...(shoot ? { shoot_name: shoot } : {}), ...(files ? { files } : {}) };
   await call('start_import', { folder, ...what, raw_only: rawOnly, cull: cullAfter, suggest, auto, provider: chosenProvider(), ...(copy != null ? { copy } : {}) });
+  // The page reloads into the first Shoot, so a later failure is read after it ends (`watchImportEnd`).
+  store(WATCH_KEY, '1');
+  if (addTo != null) {
+    showEveryPhoto();
+    openShoot(String(addTo), landOn, { warmFirst: false });
+    return new Promise(() => {});
+  }
   for (;;) {
     await new Promise((r) => setTimeout(r, 300));
     const fresh = (await call<EngineShoot[]>('list_shoots').catch(() => [])).find((s) => !before.has(s.id) && s.photos > 0);
     if (fresh) {
-      openShoot(String(fresh.id), landOn);
+      showEveryPhoto();
+      openShoot(String(fresh.id), landOn, { warmFirst: false });
       return new Promise(() => {}); // the page reloads
     }
     const r = await call<{ running: boolean; report?: ImportReport; error?: string }>('import_result').catch(() => ({ running: true }) as { running: boolean; report?: ImportReport; error?: string });
     if (r.running) continue;
-    if (r.error) throw new Error(r.error);
+    if (r.error) {
+      store(WATCH_KEY, '');
+      throw new Error(r.error);
+    }
     if (r.report?.shoot_id != null) {
-      openShoot(String(r.report.shoot_id), landOn);
+      showEveryPhoto();
+      openShoot(String(r.report.shoot_id), landOn, { warmFirst: false });
       return new Promise(() => {});
     }
-    if (r.report) return r.report;
+    if (r.report) {
+      store(WATCH_KEY, '');
+      return r.report;
+    }
   }
+}
+
+const WATCH_KEY = 'argus:import-watch';
+
+/**
+ * A just-imported Shoot opens showing every Photo. The grid's filters are remembered, so one
+ * left on Picks made a finished Import read "No Picks yet" over 73 new Photos (Greg, 2026-11-27).
+ */
+function showEveryPhoto() {
+  try {
+    for (const [key, v] of [['grid-filter', 'all'], ['grid-min-stars', '0'], ['grid-min-round', '0'], ['grid-ai-filter', 'any']]) localStorage.setItem(`argus-pref-${key}`, v);
+  } catch {
+    /* no storage: the filters were never remembered */
+  }
+}
+
+/** How an Import this viewer started ended: what failed, and what the whole of it brought in. */
+export interface ImportEnd {
+  failed: { file: string; error: string }[];
+  /** Null when the Import stopped on an error before it could count. */
+  all: { shoots: number; found: number; imported: number; duplicates: number } | null;
+}
+
+/** "Imported 84 Photos into 3 Shoots", "Imported 12 Photos · 3 already in the Library". */
+export function importDoneText(all: NonNullable<ImportEnd['all']>): string {
+  const n = (count: number, word: string) => `${count.toLocaleString()} ${word}${count === 1 ? '' : 's'}`;
+  if (all.imported === 0) return `Nothing new: all ${n(all.duplicates, 'Photo')} already in the Library`;
+  const into = all.shoots > 1 ? ` into ${n(all.shoots, 'Shoot')}` : '';
+  const dupes = all.duplicates > 0 ? ` · ${all.duplicates.toLocaleString()} already in the Library` : '';
+  return `Imported ${n(all.imported, 'Photo')}${into}${dupes}`;
+}
+
+/** "16 photos couldn't be imported: damaged file … (DSC08300.ARW and 15 more)". */
+export function importFailureText(failed: { file: string; error: string }[]): string {
+  const n = failed.length;
+  const more = n > 1 ? ` and ${n - 1} more` : '';
+  return `${n} photo${n > 1 ? 's' : ''} couldn't be imported: ${failed[0].error.replace(/^Error: /, '')} (${failed[0].file.split('/').pop()}${more})`;
+}
+
+/**
+ * Once an Import this viewer started has ended, how it ended (across every split Shoot), or
+ * null. Resolves null at once when none is being watched; polls while it runs.
+ */
+export async function watchImportEnd(isLive: () => boolean): Promise<ImportEnd | null> {
+  while (stored(WATCH_KEY) && isLive()) {
+    const r = await call<{ running: boolean; report?: ImportReport & { all?: ImportEnd['all'] }; error?: string }>('import_result').catch(() => ({ running: true }) as { running: boolean; report?: ImportReport & { all?: ImportEnd['all'] }; error?: string });
+    if (!r.running) {
+      store(WATCH_KEY, '');
+      if (r.error) return { failed: [{ file: 'Import', error: r.error }], all: null };
+      return r.report ? { failed: r.report.failed, all: r.report.all ?? null } : null;
+    }
+    await new Promise((res) => setTimeout(res, 2000));
+  }
+  return null;
 }
 
 // How long an Import takes, learned from the last one on this Mac: seconds per byte of
@@ -343,11 +450,48 @@ export async function refreshLivePhotos(): Promise<number> {
     const had = PHOTO_BY_ID[p.id];
     if (!had) return (PHOTO_BY_ID[p.id] = p);
     had.index = p.index;
+    // Stacks land after Import (the analyze job stacks the bursts), so they're read again too.
+    had.stackId = p.stackId;
+    had.stackRank = p.stackRank;
     return had;
   });
   PHOTOS.splice(0, PHOTOS.length, ...next);
   SHOOT.count = PHOTOS.length;
+  restack();
   return PHOTOS.length;
+}
+
+/** STACKS and STACK_BY_ID from the Photos' own stackId, best frame first. */
+function restack() {
+  const stacks = new Map<string, Photo[]>();
+  for (const p of PHOTOS) if (p.stackId) stacks.set(p.stackId, [...(stacks.get(p.stackId) ?? []), p]);
+  const list = [...stacks].map(([id, ps]) => ({ id, photoIds: ps.sort((a, b) => (a.stackRank ?? 99) - (b.stackRank ?? 99)).map((p) => p.id) }));
+  STACKS.splice(0, STACKS.length, ...list);
+  for (const k of Object.keys(STACK_BY_ID)) delete STACK_BY_ID[k];
+  for (const st of STACKS) STACK_BY_ID[st.id] = st;
+}
+
+const stacksKey = () => STACKS.map((s) => `${s.id}:${s.photoIds.join(',')}`).join(';');
+
+/**
+ * Calls `changed` when the open Shoot's Stacks change under it: Import opens the grid at once and
+ * the analyze job stacks the bursts a minute later, which the grid never showed until a reload
+ * (2026-11-09: 8 Stacks in the Library, none on screen). Watches the analyze jobs finishing.
+ */
+export function watchLiveStacks(changed: () => void): () => void {
+  let last: string | undefined;
+  return whileShown(() => {
+    void call<{ id: number; status: string; finished_at: string | null }[]>('list_jobs', { kind: 'analyze', limit: 5 })
+      .then(async (jobs) => {
+        const done = jobs.filter((j) => j.status === 'done').map((j) => `${j.id}@${j.finished_at}`).join();
+        if (done === last) return;
+        last = done;
+        const before = stacksKey();
+        await refreshLivePhotos();
+        if (stacksKey() !== before) changed();
+      })
+      .catch(() => {});
+  }, 3000);
 }
 
 /** A memory card: a mounted volume with a DCIM folder. */
@@ -366,6 +510,8 @@ export interface ScannedPhoto {
   imported: boolean;
   /** The camera's JPEG of the same frame (RAW+JPEG); the RAW is the Photo. */
   jpeg: string | null;
+  /** Why the file can't be imported (a scrambled card file); such Photos are never in `Scan.new` or `shoots`. */
+  damaged?: string;
 }
 
 /** A Shoot the engine proposes for a card's new photos (a Split at each long gap). */
@@ -384,6 +530,8 @@ export interface Scan {
   photos: ScannedPhoto[];
   new: number;
   imported: number;
+  /** Files that are damaged and not already imported. */
+  damaged: number;
   shoots: ScanShoot[];
 }
 
@@ -409,6 +557,13 @@ export const estimateImport = (folder: string, files: string[], copy: boolean, r
 export const formatShootName = (title: string, capturedAt: string | null) =>
   call<{ shoot_name: string }>('shoot_name', { title, ...(capturedAt ? { captured_at: capturedAt } : {}) }).then((r) => r.shoot_name);
 
+export interface ShootRow {
+  id: number;
+  name: string;
+  photos: number;
+}
+/** The Library's Shoots, oldest first. */
+export const listShoots = () => call<ShootRow[]>('list_shoots');
 export const findCards = () => call<Card[]>('find_cards');
 export const scanFolder = (folder: string) => call<Scan>('scan_folder', { folder });
 export const thumbnail = (path: string) => call<{ images: string[] }>('thumbnail', { path, long_edge: 240 }).then((r) => r.images[0]);
@@ -498,12 +653,6 @@ export function aiName(): string {
   return PROVIDERS.find((p) => p.id === chosenProvider())?.label ?? 'AI';
 }
 
-/** Why the chosen Provider can't run right now, or null when it can. */
-export function providerDown(): string | null {
-  if (!LIVE) return null;
-  return PROVIDERS.find((p) => p.id === chosenProvider())?.down ?? null;
-}
-
 export function chooseProvider(id: string) {
   picked = id;
   store(PROVIDER_KEY, id);
@@ -514,20 +663,6 @@ export async function loadProviders() {
   const r = await call<{ default: string; providers: Provider[] }>('providers');
   defaultProvider = r.default;
   PROVIDERS.splice(0, PROVIDERS.length, ...r.providers);
-}
-
-/** The Agent's conversations for the open Shoot, kept across reloads and relaunches. */
-export function savedChats<T>(): T | null {
-  const raw = stored(`argus:chats:${liveShoot}`);
-  try {
-    return raw ? (JSON.parse(raw) as T) : null;
-  } catch {
-    return null;
-  }
-}
-
-export function saveChats(chats: unknown) {
-  if (liveShoot) store(`argus:chats:${liveShoot}`, JSON.stringify(chats));
 }
 
 /** A Photo's Verdict and stars as the Library has them (`photo_states`, engine::library::CullState). */

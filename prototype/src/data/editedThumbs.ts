@@ -116,6 +116,12 @@ export function useEdited(photo: Photo, on: boolean, edge: number): string | nul
   return urls.get(key) ?? standIn(photo.id, edge, key.slice(key.lastIndexOf('|') + 1));
 }
 
+/** The edited render a tile of `photo` would show right now without asking the engine, or null. */
+export function peekEdited(photo: Photo, edge = TILE_EDGE): string | null {
+  if (!photo.edit) return null;
+  return urls.get(`${photo.id}|${edge}|${photo.edit}`) ?? standIn(photo.id, edge, photo.edit);
+}
+
 /** What to show while `id`'s render at `edge` is on its way: the same edit at another size
  *  (biggest first), else the previous edit at this size; either beats the unedited preview. */
 function standIn(id: string, edge: number, stamp: string): string | null {

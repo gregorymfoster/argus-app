@@ -1,6 +1,6 @@
 // One Look for the whole Shoot (Greg: "easy to apply a consistent look across the shoot").
 // Lightroom's Before / After of the Pick in focus (side by side, top and bottom, or a split
-// you drag), a strip of the Picks, and the Agent beside it with the Look as a card.
+// you drag), a strip of the Picks, and the Look's sliders beside it.
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useHotkeys } from 'react-hotkeys-hook';
@@ -10,7 +10,7 @@ import { LIVE, asPerson, listLooks, readRecipes } from '../data/live';
 import type { Adjust, NumKey, Photo } from '../domain/types';
 import { fmt, recipeOf, useLibrary, verdictOf } from '../store/library';
 import { go } from '../router';
-import { Agent } from '../agent/AgentPanel';
+import { SidePanel } from '../ui/SidePanel';
 import { PhotoView, photoRatio } from '../ui/PhotoView';
 import { Kbd, Slider, Tip, ESC_OUTSIDE_DIALOGS } from '../ui/kit';
 import { BackToGrid, Hints } from '../ui/ViewBar';
@@ -188,7 +188,7 @@ export function LookScreen({ onExport }: { onExport: () => void }) {
           <div className="sum empty">Every slider at zero.</div>
         )
       ) : (
-        <div className="sum empty">Describe a Look below and the Agent applies it to every Pick, with Corrections per photo so the set matches. Or tune one Pick in Edit and press Sync to Look.</div>
+        <div className="sum empty">Tune one Pick in Edit (D), then press Sync to Look (⇧S): its sliders become the Look every Pick shares.</div>
       )}
       {look && adjusting && (
         <div className="slider-list" style={{ marginTop: 4 }}>
@@ -306,7 +306,9 @@ export function LookScreen({ onExport }: { onExport: () => void }) {
           </>
         )}
       </main>
-      <Agent ctx="look" chips={[`${picks.length} Picks`, ...(look ? [look.name] : [])]} placeholder="Describe a change to the Look…" picks={pickIds} title={title} after={after} />
+      <SidePanel label="Look" title={title}>
+        {after}
+      </SidePanel>
     </>
   );
 }

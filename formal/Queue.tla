@@ -16,6 +16,11 @@
 (*   Claim     Library::claim_with: one transaction, SELECT the next       *)
 (*             queued job, UPDATE it running (pid = this process) WHERE    *)
 (*             status = 'queued'                                           *)
+(*                                                                         *)
+(* A process has two workers (Worker::start, jobs/policy.rs Lane): in the  *)
+(* app the main lane claims every kind but Denoise and the side lane only  *)
+(* Denoise, each one job at a time; `argus work` goes round with one       *)
+(* worker that claims any kind. A crash or quit ends both.                 *)
 (*   Succeed   jobs/run.rs settle -> finish_job(Ok) WHERE running          *)
 (*   Fail      settle -> finish_job(Err) WHERE running                     *)
 (*   Asleep    settle -> interrupt_job(asleep) WHERE running               *)
@@ -33,8 +38,13 @@ CONSTANTS
     MaxCrashes   \* crashes per process
 
 Procs == 1..P
+Lanes == 1..2    \* 1 the main lane (or the only worker), 2 the side lane
 Callers == 1..C
 Jobs == 1..J
+Side == {J}      \* the Denoise jobs: the last job
+(* claim_with's lane filter: process 1 is the app with both lanes, any other *)
+(* (`argus work`) has the one worker that takes every kind.                 *)
+Takes(p, l, j) == IF p = 1 THEN (l = 2) <=> (j \in Side) ELSE l = 1
 Key == [j \in Jobs |-> IF j <= 2 THEN 1 ELSE j]
 
 Status == {"none", "queued", "running", "done", "failed", "cancelled", "deduped"}
@@ -43,7 +53,7 @@ Active == {"queued", "running"}
 VARIABLES
     status,     \* jobs.status; "none" = not queued yet, "deduped" = enqueue returned another
     up,         \* up[p]: process p is alive
-    work,       \* work[p]: the job p is executing, 0 = none
+    work,       \* work[p][l]: the job p's lane l is executing, 0 = none
     ins,        \* ins[c]: the job caller c checked and is about to insert, 0 = none
     starts,
     crashes,
@@ -56,7 +66,7 @@ vars == <<status, up, work, ins, starts, crashes, cancelled, ran, owner>>
 Init ==
     /\ status = [j \in Jobs |-> "none"]
     /\ up = [p \in Procs |-> FALSE]
-    /\ work = [p \in Procs |-> 0]
+    /\ work = [p \in Procs |-> [l \in Lanes |-> 0]]
     /\ ins = [c \in Callers |-> 0]
     /\ starts = [p \in Procs |-> 0]
     /\ crashes = [p \in Procs |-> 0]
@@ -64,7 +74,7 @@ Init ==
     /\ ran = [j \in Jobs |-> 0]
     /\ owner = [j \in Jobs |-> 0]
 
-Runners(j) == {p \in Procs : work[p] = j}
+Runners(j) == {w \in Procs \X Lanes : work[w[1]][w[2]] = j}
 
 (* requeue_stale_jobs: a running job whose process is gone goes back to   *)
 (* queued (process p's own earlier life included: a restart has a new pid). *)
@@ -89,7 +99,7 @@ Reap(p) ==
 Crash(p) ==
     /\ up[p] /\ crashes[p] < MaxCrashes
     /\ up' = [up EXCEPT ![p] = FALSE]
-    /\ work' = [work EXCEPT ![p] = 0]
+    /\ work' = [work EXCEPT ![p] = [l \in Lanes |-> 0]]
     /\ crashes' = [crashes EXCEPT ![p] = @ + 1]
     /\ UNCHANGED <<status, ins, starts, cancelled, ran, owner>>
 
@@ -110,24 +120,25 @@ Insert(c) ==
     /\ UNCHANGED <<up, work, starts, crashes, cancelled, ran, owner>>
 
 (* claim_with: the read and the conditional write in one transaction. *)
-Claim(p, j) ==
-    /\ up[p] /\ work[p] = 0 /\ status[j] = "queued"
+Claim(p, l, j) ==
+    /\ up[p] /\ work[p][l] = 0 /\ status[j] = "queued"
+    /\ Takes(p, l, j)
     /\ status' = [status EXCEPT ![j] = "running"]
-    /\ work' = [work EXCEPT ![p] = j]
+    /\ work' = [work EXCEPT ![p][l] = j]
     /\ ran' = [ran EXCEPT ![j] = IF Cardinality(Runners(j)) + 1 > @ THEN Cardinality(Runners(j)) + 1 ELSE @]
     /\ owner' = [owner EXCEPT ![j] = p]
     /\ UNCHANGED <<up, ins, starts, crashes, cancelled>>
 
 (* settle: the job's work ended one way or another; the row changes only while running. *)
-Settle(p, to) ==
-    /\ up[p] /\ work[p] # 0
-    /\ status' = [status EXCEPT ![work[p]] = IF @ = "running" THEN to ELSE @]
-    /\ work' = [work EXCEPT ![p] = 0]
+Settle(p, l, to) ==
+    /\ up[p] /\ work[p][l] # 0
+    /\ status' = [status EXCEPT ![work[p][l]] = IF @ = "running" THEN to ELSE @]
+    /\ work' = [work EXCEPT ![p][l] = 0]
     /\ UNCHANGED <<up, ins, starts, crashes, cancelled, ran, owner>>
 
-Succeed(p) == Settle(p, "done")
-Fail(p) == Settle(p, "failed")
-Asleep(p) == Settle(p, "queued")
+Succeed(p, l) == Settle(p, l, "done")
+Fail(p, l) == Settle(p, l, "failed")
+Asleep(p, l) == Settle(p, l, "queued")
 
 Cancel(j) ==
     /\ status[j] \in Active
@@ -147,8 +158,9 @@ Retry ==
     /\ UNCHANGED <<up, work, ins, starts, crashes, cancelled, ran, owner>>
 
 Next ==
-    \/ \E p \in Procs : Start(p) \/ Reap(p) \/ Crash(p) \/ Succeed(p) \/ Fail(p) \/ Asleep(p)
-    \/ \E p \in Procs, j \in Jobs : Claim(p, j)
+    \/ \E p \in Procs : Start(p) \/ Reap(p) \/ Crash(p)
+    \/ \E p \in Procs, l \in Lanes : Succeed(p, l) \/ Fail(p, l) \/ Asleep(p, l)
+    \/ \E p \in Procs, l \in Lanes, j \in Jobs : Claim(p, l, j)
     \/ \E c \in Callers, j \in Jobs : Check(c, j)
     \/ \E c \in Callers : Insert(c)
     \/ \E j \in Jobs : Cancel(j)
@@ -160,13 +172,19 @@ Spec == Init /\ [][Next]_vars
 -----------------------------------------------------------------------------
 TypeOK ==
     /\ status \in [Jobs -> Status]
-    /\ work \in [Procs -> {0} \cup Jobs]
+    /\ work \in [Procs -> [Lanes -> {0} \cup Jobs]]
 
-(* No job runs in two processes at once (two culls of one Shoot, two exports). *)
+(* No job runs in two processes, or in both lanes of one, at once (two culls of *)
+(* one Shoot, two exports, two Denoise runs writing one base).                 *)
 NoDoubleRun == \A j \in Jobs : ran[j] <= 1
 
 (* While a process runs a job, the Queue shows it running (or cancelled, to stop it). *)
-RunnerSeesRunning == \A p \in Procs : work[p] # 0 => status[work[p]] \in {"running", "cancelled"}
+RunnerSeesRunning == \A p \in Procs, l \in Lanes :
+    work[p][l] # 0 => status[work[p][l]] \in {"running", "cancelled"}
+
+(* A lane runs only its own kinds: Denoise never takes the main lane's place in *)
+(* the app, so previews and Suggestions keep their order, one at a time.        *)
+LaneKeepsItsKinds == \A p \in Procs, l \in Lanes : work[p][l] # 0 => Takes(p, l, work[p][l])
 
 (* At most one queued or running job per dedupe key. *)
 OneActivePerKey == \A j, k \in Jobs :

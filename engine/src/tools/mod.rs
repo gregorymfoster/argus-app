@@ -14,6 +14,8 @@ mod backup;
 mod culling;
 mod edit;
 mod exports;
+pub mod import;
+pub use import::{import_files, ImportOutcome, ImportRequest};
 mod keywords;
 mod library;
 mod looks;
@@ -26,13 +28,13 @@ mod runs;
 mod suggestions;
 mod usage;
 
-use crate::agent::Chat;
+use crate::chat::Chat;
 use crate::compute::Compute;
 use crate::cull::{self, Provider};
 use crate::jobs;
 use crate::library::{
-    is_on_card, Author, BatchId, ImportOptions, Library, Look, MoveTo, Photo, PhotoFilter, PhotoId,
-    ShootId, Verdict,
+    is_on_card, Author, BatchId, Library, Look, MoveTo, Photo, PhotoFilter, PhotoId, ShootId,
+    Verdict,
 };
 use crate::masks::{Canvas, Mask, Shape};
 use crate::providers;
@@ -72,6 +74,9 @@ pub enum Part {
 type ProviderFactory =
     dyn Fn(Option<&str>, Option<Compute>) -> Result<Box<dyn Provider>> + Send + Sync;
 
+/// What local model work that prefers these models is missing ([`providers::model_need`]).
+type ModelCheck = dyn Fn(&[&str]) -> Option<providers::ModelNeed> + Send + Sync;
+
 type ChatFactory =
     dyn Fn(Option<&str>, Option<Compute>, Value) -> Result<Box<dyn Chat>> + Send + Sync;
 
@@ -79,6 +84,7 @@ pub struct Tools {
     library: PathBuf,
     providers: Box<ProviderFactory>,
     chats: Box<ChatFactory>,
+    model_check: Box<ModelCheck>,
     /// The harness variant file Suggestions run with (crate::variant), from ARGUS_VARIANT.
     variant: Option<PathBuf>,
 }
@@ -100,7 +106,8 @@ impl Tools {
         Self {
             library,
             providers: Box::new(providers::provider),
-            chats: Box::new(crate::agent::chat_with_format),
+            chats: Box::new(crate::chat::chat_with_format),
+            model_check: Box::new(providers::model_need),
             variant: std::env::var_os("ARGUS_VARIANT")
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from),
@@ -116,7 +123,23 @@ impl Tools {
             + 'static,
     ) -> Self {
         self.chats = Box::new(f);
+        // A swapped-in model needs nothing from Ollama.
+        self.model_check = Box::new(|_| None);
         self
+    }
+
+    /// Swap how the Queue asks whether the local model is there (tests fake a missing one).
+    pub fn with_model_check(
+        mut self,
+        f: impl Fn(&[&str]) -> Option<providers::ModelNeed> + Send + Sync + 'static,
+    ) -> Self {
+        self.model_check = Box::new(f);
+        self
+    }
+
+    /// What local model work that prefers `preferred` is missing, if anything.
+    pub fn model_need(&self, preferred: &[&str]) -> Option<providers::ModelNeed> {
+        (self.model_check)(preferred)
     }
 
     /// Run Suggestions with this harness variant file instead of ARGUS_VARIANT's.

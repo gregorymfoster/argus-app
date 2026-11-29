@@ -77,11 +77,12 @@ impl Tools {
             "tag_photos" => {
                 let a: TagPhotos = parse(args)?;
                 if a.wait {
-                    let chat = self.chat(
+                    let mut chat = self.chat(
                         a.provider.as_deref(),
                         Some(Compute::from_env()),
                         crate::tagging::schema(),
                     )?;
+                    chat.cap_output(crate::tagging::MAX_REPLY_TOKENS);
                     let photos =
                         crate::tagging::photos(&lib, a.shoot_id, a.photo_ids.as_deref(), a.redo)?;
                     drop(lib);

@@ -1,4 +1,4 @@
-# Argus task runner. See docs/commands.md (CLAUDE.md "Commands" has the short version).
+# Argus task runner. See docs/commands.md (AGENTS.md "Commands" has the short version).
 
 default:
     @just --list
@@ -27,10 +27,12 @@ check:
     scripts/cached prototype-npm --in prototype/package.json --in prototype/package-lock.json --out prototype/node_modules -- sh -c 'cd prototype && npm install --no-audit --no-fund --silent'
     scripts/cached typecheck --in prototype/src --in prototype/tsconfig.json --in prototype/package-lock.json --in prototype/vite.config.ts -- sh -c 'cd prototype && npx tsc -b'
     @sh -c 'bad=$(grep -rl "@tauri-apps" prototype/src | grep -vE "prototype/src/data/(backend|shell)[.]ts$"); [ -z "$bad" ] || { echo "seam-lint: only data/backend.ts (engine) and data/shell.ts (app shell) may import @tauri-apps: $bad"; exit 1; }'
+    # What Usage reports may send (ADR 0018): reads never become events and free text never leaves.
+    scripts/cached analytics-events --in prototype/src/analytics --in prototype/scripts/analytics-events.test.mjs -- node --test prototype/scripts/analytics-events.test.mjs
     scripts/cached design-lint --in prototype/src --in prototype/scripts/design-lint.mjs --in prototype/scripts/design-lint-baseline.json -- node prototype/scripts/design-lint.mjs
     @scripts/progress slower
     @scripts/pstack-update --warn
-    @ls fixtures/raw/*.ARW >/dev/null 2>&1 || echo "warning: fixtures/raw is empty, so golden and RAW tests were SKIPPED (see CLAUDE.md for getting the RAWs)"
+    @ls fixtures/raw/*.ARW >/dev/null 2>&1 || echo "warning: fixtures/raw is empty, so golden and RAW tests were SKIPPED (see AGENTS.md for getting the RAWs)"
 
 # Move the pstack plugin pin in .claude/settings.json to its latest tag (`just check` warns when one is out).
 pstack-update:
@@ -97,6 +99,11 @@ framing-check:
 # Import pop-in, Reduce motion off) through the real UI; `--clips DIR` also records a webm per moment.
 motion-check *args:
     cd prototype && ../scripts/progress motion-check -- node scripts/motion-check.mjs {{args}}
+
+# Drag-to-pixel latency of an Edit slider (Color mixer Hue) against the real engine in Chromium: frame age, photo updates per second while dragging, and time to the sharp render after letting go, for a plain Recipe and Greg's usual look. Writes prototype/out/perf/drag-<label>.json. See docs/agents/performance.md.
+drag-latency *args:
+    scripts/progress build-cli -- cargo build --profile fast -p argus-cli
+    cd prototype && ../scripts/progress drag-latency -- node scripts/drag-latency.mjs {{args}}
 
 # How light the open app is (Linux/cloud only): startup, bundle, idle engine calls, React renders and CPU (visible and hidden), and memory after scrolling a 1,000-Photo grid. Writes prototype/out/perf/<label>.json; compare two with `node prototype/scripts/perf.mjs --diff a.json b.json`. See docs/agents/performance.md.
 perf *args:

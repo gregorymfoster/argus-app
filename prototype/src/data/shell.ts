@@ -51,3 +51,10 @@ export function dragWindow(doubleClick: boolean): void {
     return doubleClick ? w.toggleMaximize() : w.startDragging();
   });
 }
+
+/** The app's version (tauri.conf.json, stamped at release); 'browser' outside the app. */
+export async function appVersion(): Promise<string> {
+  if (!IN_APP) return 'browser';
+  const { getVersion } = await import('@tauri-apps/api/app');
+  return getVersion();
+}

@@ -27,6 +27,19 @@ sha=$(git rev-parse --short HEAD)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 git archive HEAD | tar -x -C "$tmp"
+# Inside Hydra, models are stored in Git LFS, so the archive holds pointer files. Swap each
+# LFS file that's still in the tree for its real content (git lfs smudge fetches it if needed).
+prefix=$(git rev-parse --show-prefix)
+git lfs ls-files -n 2>/dev/null | while IFS= read -r f; do
+  rel="${f#"$prefix"}"
+  [ "$rel" != "$f" ] && [ -f "$tmp/$rel" ] || continue
+  git show "HEAD:./$rel" | git lfs smudge -- "$rel" > "$tmp/$rel"
+done
+if grep -rlq '^version https://git-lfs.github.com/spec/v1' "$tmp" 2>/dev/null; then
+  echo "public-export: LFS pointer files left in the snapshot (is git-lfs installed?):" >&2
+  grep -rl '^version https://git-lfs.github.com/spec/v1' "$tmp" | sed "s|$tmp/||" >&2
+  exit 1
+fi
 for p in "${PRIVATE[@]}"; do rm -rf "${tmp:?}/$p"; done
 find "$tmp/bench" -mindepth 1 -maxdepth 1 -not -name "$KEEP_IN_BENCH" -exec rm -rf {} +
 

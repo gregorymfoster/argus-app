@@ -1,11 +1,11 @@
-// The AI's suggested order of the Presets for the open Shoot (engine `rank_presets`, cached
+// The suggested order of the Presets for the open Shoot (engine `rank_presets`, cached
 // per Shoot). Live, the first look asks the engine to rank in the background when it hasn't
 // yet; "Rank now" puts that job first. In the demo, a stand-in order from the Photo keeps the
 // Suggested row on screen.
 
 import { useEffect } from 'react';
 import { call } from './backend';
-import { LIVE, chosenProvider, liveShootId } from './live';
+import { LIVE, liveShootId } from './live';
 import { refreshPolls, usePoll } from './poll';
 import type { Ranking } from '../domain/presets';
 import type { Photo } from '../domain/types';
@@ -44,7 +44,7 @@ export function usePresetRanking(photo: Photo): PresetRanking {
   useEffect(() => {
     if (!LIVE || !shoot || !list || list.ranking || asked.has(shoot)) return;
     asked.add(shoot);
-    call('rank_presets', { shoot_id: shoot, provider: chosenProvider() })
+    call('rank_presets', { shoot_id: shoot })
       .then(() => refreshPolls('list_jobs'))
       .catch(() => {});
   }, [shoot, list]);
@@ -57,7 +57,7 @@ export function usePresetRanking(photo: Photo): PresetRanking {
 
   const rankNow = async () => {
     if (!LIVE || !shoot) return;
-    await call('rank_presets', { shoot_id: shoot, refresh: true, now: true, provider: chosenProvider() });
+    await call('rank_presets', { shoot_id: shoot, refresh: true, now: true });
     refreshPolls('list_jobs');
   };
   return { ranking, job, error: failed?.error ?? null, rankNow };

@@ -227,3 +227,118 @@ fn import_fixture_raws() {
         assert_eq!(img.width().max(img.height()), 2048);
     }
 }
+
+/// Greg's 2026-11-06 card: 16 ARWs and their JPEGs were scrambled on the card (no TIFF or
+/// JPEG header). Each fails as a damaged file, nothing of it is copied into the Library, and
+/// a Shoot that got only damaged files leaves no folder behind.
+#[test]
+fn damaged_files_fail_without_leaving_copies() {
+    let tmp = tempfile::tempdir().unwrap();
+    let card = tmp.path().join("card");
+    write_jpeg(&card.join("DSC00001.JPG"), 64, 48, 3);
+    let noise: Vec<u8> = (0..4096u32)
+        .map(|i| (i.wrapping_mul(2654435761) >> 13) as u8)
+        .collect();
+    std::fs::write(card.join("DSC00002.ARW"), &noise).unwrap();
+    std::fs::write(card.join("DSC00003.JPG"), &noise[1..]).unwrap();
+    let mut lib = Library::open(&tmp.path().join("lib")).unwrap();
+
+    let r = lib
+        .import(
+            &card,
+            &ImportOptions {
+                copy: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(r.imported, 1, "{r:?}");
+    let mut failed: Vec<_> = r
+        .failed
+        .iter()
+        .map(|f| (f.file.rsplit('/').next().unwrap(), f.error.as_str()))
+        .collect();
+    failed.sort();
+    assert_eq!(failed.len(), 2, "{failed:?}");
+    assert!(failed[0].1.starts_with("damaged file"), "{failed:?}");
+    assert!(failed[1].1.starts_with("damaged file"), "{failed:?}");
+    let copied: Vec<_> = snapshot(&lib.root().join("originals"))
+        .into_iter()
+        .map(|(p, ..)| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(copied, ["DSC00001.JPG"]);
+
+    // Only damaged files: no Shoot and no empty originals folder.
+    let bad = tmp.path().join("bad");
+    std::fs::create_dir_all(&bad).unwrap();
+    std::fs::write(bad.join("DSC00009.ARW"), &noise).unwrap();
+    let before = std::fs::read_dir(lib.root().join("originals"))
+        .unwrap()
+        .count();
+    let r = lib
+        .import(
+            &bad,
+            &ImportOptions {
+                copy: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!((r.imported, r.shoot_id, r.failed.len()), (0, None, 1));
+    assert_eq!(
+        std::fs::read_dir(lib.root().join("originals"))
+            .unwrap()
+            .count(),
+        before
+    );
+}
+
+/// Lightroom's "Add to": the rest of a card goes into a Shoot already in the Library, which
+/// keeps its name and its originals folder, and isn't deleted when nothing new came in.
+#[test]
+fn import_adds_to_an_existing_shoot() {
+    let tmp = tempfile::tempdir().unwrap();
+    let first = tmp.path().join("card1");
+    write_jpeg(&first.join("DSC00001.JPG"), 64, 48, 3);
+    let rest = tmp.path().join("card2");
+    write_jpeg(&rest.join("DSC00002.JPG"), 64, 48, 5);
+    write_jpeg(&rest.join("DSC00003.JPG"), 64, 48, 7);
+    let mut lib = Library::open(&tmp.path().join("lib")).unwrap();
+    let opts = ImportOptions {
+        copy: true,
+        shoot_name: Some("Birthday".into()),
+        ..Default::default()
+    };
+    let shoot = lib.import(&first, &opts).unwrap().shoot_id.unwrap();
+    let named = lib.rename_shoot(shoot, "Manar's 30th").unwrap();
+    let name = lib.shoots().unwrap()[0].name.clone();
+    let folder = named.originals.clone().unwrap();
+
+    let into = ImportOptions {
+        copy: true,
+        into_shoot: Some(shoot),
+        ..Default::default()
+    };
+    let r = lib.import(&rest, &into).unwrap();
+    assert_eq!(
+        (r.shoot_id, r.imported, r.shoot_name.as_str()),
+        (Some(shoot), 2, name.as_str()),
+        "{r:?}"
+    );
+    let shoots = lib.shoots().unwrap();
+    assert_eq!(shoots.len(), 1);
+    assert_eq!(
+        (shoots[0].name.as_str(), shoots[0].photos),
+        (name.as_str(), 3)
+    );
+    let files: Vec<_> = snapshot(&lib.root().join(&folder))
+        .into_iter()
+        .map(|(p, ..)| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(files, ["DSC00001.JPG", "DSC00002.JPG", "DSC00003.JPG"]);
+
+    // Again: every file a duplicate, and the Shoot stays.
+    let r = lib.import(&rest, &into).unwrap();
+    assert_eq!((r.imported, r.duplicates), (0, 2));
+    assert_eq!(lib.shoots().unwrap()[0].photos, 3);
+}

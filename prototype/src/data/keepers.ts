@@ -5,6 +5,7 @@
 // best guess left. One order for the open Shoot, shared by the grid, the Loupe and the filmstrip.
 
 import { useSyncExternalStore } from 'react';
+import { onShootChange } from './live';
 
 let held: string[] = [];
 let latest: string[] = [];
@@ -14,6 +15,15 @@ let moved = new Set<string>();
 let movedAt = 0;
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((f) => f());
+
+// Another Shoot opened: its order comes fresh from the engine.
+onShootChange(() => {
+  held = latest = shown = [];
+  at = null;
+  moved = new Set();
+  movedAt = 0;
+  emit();
+});
 
 /** The screen's cursor (the Photo the person is on) and the order it shows: frames up to the
  * cursor keep their place, even before the first order from the engine has arrived. */

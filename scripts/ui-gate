@@ -30,7 +30,15 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 STAMP=release/ui-gate.txt
 # What the gate vouches for: the UI and the engine it talks to.
-trees() { echo "prototype $(git rev-parse HEAD:prototype)"; echo "engine $(git rev-parse HEAD:engine)"; }
+# Paths are ./-relative: in Hydra a bare HEAD:prototype names the repo root's prototype/, which
+# doesn't exist, and rev-parse echoed the argument, so every stamp read "HEAD:prototype" and
+# matched any commit (found 2026-11-28 releasing 0.1.22). Fail instead of stamping nonsense.
+trees() {
+  local p e
+  p=$(git rev-parse --verify -q HEAD:./prototype) && e=$(git rev-parse --verify -q HEAD:./engine) \
+    || { echo "ui-gate: can't read the prototype/ and engine/ trees at HEAD" >&2; return 1; }
+  echo "prototype $p"; echo "engine $e"
+}
 
 if [ "${1:-}" = "--verify" ]; then
   if [ "${ARGUS_SKIP_UI_GATE:-}" = "1" ]; then echo "ui-gate: SKIPPED by ARGUS_SKIP_UI_GATE=1 (only on Greg's word)" >&2; exit 0; fi

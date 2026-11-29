@@ -7,6 +7,7 @@
 // Screens never know which one they're on.
 
 import { invoke, isTauri } from '@tauri-apps/api/core';
+import { analytics, trackCommand } from '../analytics/analytics';
 
 export const IN_APP = isTauri();
 
@@ -16,7 +17,7 @@ export const IN_APP = isTauri();
 // it also logs a console error, which fails every scripted check (shots, live, explore,
 // mac-e2e), so a hang shows up in a test before it reaches Greg. Commands that legitimately
 // run long get a bigger budget here; anything longer still belongs in the Queue.
-const LONG = new Set(['agent', 'cull_shoot', 'export_photos', 'analyze_photo', 'scan_folder', 'rebuild_previews', 'move_library', 'suggest_edits', 'rank_presets', 'framing_preview', 'shoot_look_preview', 'export_usage_bench', 'relink_originals', 'set_model', 'models', 'view_depth', 'meaning_model', 'estimate_import', 'find_cards']);
+const LONG = new Set(['cull_shoot', 'export_photos', 'analyze_photo', 'scan_folder', 'rebuild_previews', 'move_library', 'suggest_edits', 'rank_presets', 'framing_preview', 'shoot_look_preview', 'export_usage_bench', 'relink_originals', 'set_model', 'models', 'view_depth', 'meaning_model', 'estimate_import', 'find_cards']);
 export function budget(command: string): { slow: number; stall: number } {
   return LONG.has(command) ? { slow: 30_000, stall: 600_000 } : { slow: 10_000, stall: 90_000 };
 }
@@ -60,7 +61,18 @@ function watch<T>(command: string, run: Promise<T>): Promise<T> {
 
 /** Run an engine command, e.g. `call('photos', { shoot: 1 })`. Rejects with the engine's message. */
 export async function call<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
-  return watch(command, send<T>(command, args));
+  const start = performance.now();
+  try {
+    const out = await watch(command, send<T>(command, args));
+    trackCommand(command, args, true, performance.now() - start, out);
+    return out;
+  } catch (e) {
+    // Every failed engine call is reported (with the command, never its arguments), not just
+    // the ones a screen shows, so a quiet failure still reaches the error list.
+    trackCommand(command, args, false, performance.now() - start);
+    analytics().error(e, `engine:${command}`);
+    throw e;
+  }
 }
 
 async function send<T>(command: string, args: Record<string, unknown>): Promise<T> {

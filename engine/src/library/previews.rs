@@ -20,7 +20,20 @@ pub struct PreviewReport {
     /// Photos whose original isn't reachable; they keep the camera preview until it is.
     pub offline: usize,
     pub failed: Vec<ImportFailure>,
+    /// RAWs whose data turns to noise or another photo partway down ([`crate::integrity`]):
+    /// usually a failing memory card. Each is still a Photo, its damage noted as a Fact.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub damaged: Vec<DamagedPhoto>,
     pub ms: f64,
+}
+
+/// A Photo [`crate::integrity::check`] found damaged.
+#[derive(Debug, Clone, Serialize)]
+pub struct DamagedPhoto {
+    pub photo_id: PhotoId,
+    pub file_name: String,
+    #[serde(flatten)]
+    pub damage: crate::integrity::Damage,
 }
 
 /// One preview build per Library at a time: a second caller waits, then picks up whatever
@@ -75,6 +88,7 @@ impl Library {
         // more would only hold more 61 MP mosaics in memory.
         let in_flight = pool.current_num_threads().clamp(1, 2);
         let (mut rendered, mut offline, mut failed) = (0, 0, Vec::new());
+        let mut damaged = Vec::new();
         let mut tried = HashSet::new();
         loop {
             let todo: Vec<_> = self
@@ -121,7 +135,19 @@ impl Library {
                 // Record each one as it lands, so the grid swaps previews in as they come.
                 for (id, hash, path, outcome) in recv {
                     match outcome {
-                        Ok(_) => {
+                        Ok((_, damage)) => {
+                            self.note_damage(id, &hash, damage)?;
+                            if let Some(d) = damage {
+                                damaged.push(DamagedPhoto {
+                                    photo_id: id,
+                                    file_name: path
+                                        .file_name()
+                                        .unwrap_or_default()
+                                        .to_string_lossy()
+                                        .into_owned(),
+                                    damage: d,
+                                });
+                            }
                             let camera = camera_preview_rel(&hash);
                             self.db
                                 .execute(
@@ -147,6 +173,7 @@ impl Library {
             rendered,
             offline,
             failed,
+            damaged,
             ms: (t0.elapsed().as_secs_f64() * 10_000.0).round() / 10.0,
         })
     }

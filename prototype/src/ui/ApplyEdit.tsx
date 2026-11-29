@@ -15,7 +15,7 @@ import { useApplyPreview, type Change } from '../data/applyPreview';
 import { call } from '../data/backend';
 import { demoAutoRecipe } from '../data/auto';
 import { picksOf } from '../data/modes';
-import { LIVE, readRecipes } from '../data/live';
+import { LIVE } from '../data/live';
 import { GROUPS, groupsLabel, pasteRecipe, type GroupId } from '../domain/settings';
 import { recipeOf, useLibrary, verdictOf } from '../store/library';
 import type { Suggestion } from '../domain/types';
@@ -48,17 +48,6 @@ export type ApplyAsk =
       from: string;
       /** Applies with the unticked Photos kept as they look now (taken off the Look). */
       apply: (keepOut: string[]) => void;
-    }
-  | {
-      kind: 'agent';
-      /** An Agent turn that edited several Photos, saved as `batch`: reviewed after the fact. */
-      batch: number;
-      ids: string[];
-      /** Return: the unticked Photos go back as they were. */
-      apply: (putBack: string[]) => void;
-      /** Esc or Cancel: the whole turn is undone. */
-      cancel: () => void;
-      done?: boolean;
     }
   | {
       kind: 'takes';
@@ -98,15 +87,10 @@ export function ApplyEditHost() {
     window.addEventListener(EVENT, on);
     return () => window.removeEventListener(EVENT, on);
   }, []);
-  const close = () => {
-    // Closing an Agent turn's review without Apply undoes the turn, so Esc leaves the
-    // Photos as they were before the request.
-    if (open?.ask.kind === 'agent' && !open.ask.done) open.ask.cancel();
-    setOpen(null);
-  };
+  const close = () => setOpen(null);
   return (
     <ApplyPopoverAt at={open?.at ?? null} onClose={close} testId="apply-edit">
-      {open && (open.ask.kind === 'paste' ? <PasteBody key={JSON.stringify(open.at)} ask={open.ask} onClose={close} /> : open.ask.kind === 'auto' ? <AutoBody key={JSON.stringify(open.at)} ask={open.ask} onClose={close} /> : open.ask.kind === 'look' ? <LookBody key={JSON.stringify(open.at)} ask={open.ask} onClose={close} /> : open.ask.kind === 'agent' ? <AgentBody key={JSON.stringify(open.at)} ask={open.ask} onClose={close} /> : <TakesBody key={JSON.stringify(open.at)} ask={open.ask} onClose={close} />)}
+      {open && (open.ask.kind === 'paste' ? <PasteBody key={JSON.stringify(open.at)} ask={open.ask} onClose={close} /> : open.ask.kind === 'auto' ? <AutoBody key={JSON.stringify(open.at)} ask={open.ask} onClose={close} /> : open.ask.kind === 'look' ? <LookBody key={JSON.stringify(open.at)} ask={open.ask} onClose={close} /> : <TakesBody key={JSON.stringify(open.at)} ask={open.ask} onClose={close} />)}
     </ApplyPopoverAt>
   );
 }
@@ -218,38 +202,6 @@ function LookBody({ ask, onClose }: { ask: Extract<ApplyAsk, { kind: 'look' }>; 
       wait={!under}
       onApply={(targets) => {
         ask.apply(ids.filter((id) => !targets.includes(id)));
-        onClose();
-      }}
-      onClose={onClose}
-    />
-  );
-}
-
-function AgentBody({ ask, onClose }: { ask: Extract<ApplyAsk, { kind: 'agent' }>; onClose: () => void }) {
-  const { state } = useLibrary();
-  // The Photos as the Agent left them: their saved Recipes, drawn by the engine.
-  const [recipes, setRecipes] = useState<Record<string, unknown> | null>(null);
-  useEffect(() => {
-    void readRecipes(ask.ids).then(setRecipes, () => setRecipes({}));
-  }, [ask.ids]);
-  const change = useMemo<Change>(() => ({ kind: 'recipes', recipes: recipes ?? {} }), [recipes]);
-  const ids = useMemo(() => ask.ids.filter((id) => recipes && id in recipes), [ask.ids, recipes]);
-  const pv = useApplyPreview(change, ids, !!recipes);
-  const tiles = tilesFor(ids, pv, (id) => recipeOf(state, id), state.versions).map((t) => ({ ...t, startOff: t.startOff === undefined ? undefined : false, badge: t.warn ? t.badge : undefined }));
-  return (
-    <ApplyBody
-      testId="apply-edit"
-      title="Keep the Agent's edits"
-      context={plural(ask.ids.length)}
-      note={<>Each photo as the Agent left it. Untick one to put it back as it was; Esc puts them all back.</>}
-      reading={recipes ? readingOf(pv, 'Drawing each photo') : { label: 'Reading the edits', done: 0, total: 1, eta: null }}
-      tiles={tiles}
-      foot={(n) => <>{n} photo{n === 1 ? '' : 's'} keep the edit; the rest go back. One Undo.</>}
-      footNote={footNoteOf(pv)}
-      wait={!recipes}
-      onApply={(targets) => {
-        ask.done = true;
-        ask.apply(ask.ids.filter((id) => !targets.includes(id)));
         onClose();
       }}
       onClose={onClose}

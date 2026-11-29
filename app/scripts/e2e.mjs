@@ -10,11 +10,9 @@
 // It starts on an empty temporary Library (Import opens), imports a folder of generated
 // JPEGs through the app's own `call` command, then checks the grid shows engine
 // previews, P writes a Pick to the Library, the loupe opens, flagging jumps to the next
-// Photo, Compare opens and closes, the provider menu names the real Provider, the Agent's
-// AI cull lands (against a mock Ollama) and its conversation survives the reload, Edit
-// sliders re-render through the engine and save the person's Recipe, the Agent edits the
-// open Photo on top of that (mock model) and Undo in the chat puts it back, Export Picks
-// writes dated JPEGs, the daily Backup exists, and flags and the conversation survive a
+// Photo, Compare opens and closes, the toolbar's AI cull lands (against a mock Ollama) and
+// its result toast says so, Edit sliders re-render through the engine and save the person's
+// Recipe, Export Picks writes dated JPEGs, the daily Backup exists, and flags survive a
 // relaunch. Screenshots go to out/shots/app-*.png at the repo root.
 
 import { spawn, execFileSync } from 'node:child_process';
@@ -49,12 +47,11 @@ for i in range(8):
     im.save(f"{sys.argv[1]}/IMG_{i:04d}.jpg", quality=90, exif=exif)
 `, folder]);
 
-// A stand-in for Ollama on :7879 for the Agent's AI cull: answers the model load, then
+// A stand-in for Ollama on :7879 for the AI cull: answers the model load, then
 // picks photo 1, stacks 1 and 2, rejects the rest. ARGUS_CULL_ASK=all sends it every Photo:
 // by default the model only sees the ones the rules find doubtful, and these flat test
 // images never are.
 let modelCalls = 0;
-let agentCalls = 0;
 let namingCalls = 0;
 const mock = createServer((req, res) => {
   let body = '';
@@ -66,16 +63,6 @@ const mock = createServer((req, res) => {
     if (req.url === '/api/ps') return res.end(JSON.stringify({ models: [] }));
     const r = JSON.parse(body || '{}');
     if (!r.messages?.length) return res.end(JSON.stringify({ message: { role: 'assistant', content: '' }, done: true }));
-    // An Agent turn (step schema): edit the Photo in focus, then say what changed.
-    if (r.format?.required?.includes('calls')) {
-      agentCalls++;
-      const focus = Number(/In focus: Photo (\d+)/.exec(r.messages[1].content)?.[1]);
-      const done = r.messages[r.messages.length - 1].content.includes('edit_recipe ->');
-      const step = done
-        ? { say: 'Mock edit: Temperature +12, Contrast -15.', calls: [] }
-        : { say: 'Warming', calls: [{ tool: 'edit_recipe', args: { photo_ids: [focus], set: { temp: 12, contrast: -15 }, relative: true } }] };
-      return res.end(JSON.stringify({ message: { content: JSON.stringify(step) }, done: true }));
-    }
     if (r.format?.properties?.name) {
       namingCalls++;
       return res.end(JSON.stringify({ message: { content: JSON.stringify({ name: 'Pickleball' }) }, done: true }));
@@ -347,20 +334,15 @@ try {
   await settle(400, async () => (await js(`return location.hash`)).startsWith('#/cull'));
   check((await js(`return location.hash`)).startsWith('#/cull'), 'Escape leaves Compare for the grid');
 
-  // The provider menu names the Provider a cull really uses (ARGUS_PROVIDER=ollama here).
-  const providerLabel = await js(`return document.querySelector('[data-testid="provider"]')?.textContent ?? ''`);
-  check(/Ollama/.test(providerLabel) && !/^Claude/.test(providerLabel), `the Agent's provider menu shows the real Provider ("${providerLabel.trim()}")`);
-
-  // The Agent's "cull this shoot" runs the real engine cull against the mock model.
-  const ask = await find('#ask-cull');
-  await wd('POST', `/session/${sid}/element/${Object.values(ask)[0]}/value`, { text: 'cull this shoot\uE007' });
+  // The toolbar's AI cull runs the real engine cull against the mock model.
+  await js(`document.querySelector('[data-testid="ai-cull"]').click()`);
   let culled = [];
   for (const t0 = Date.now(); Date.now() - t0 < 30000; await sleep(300)) {
     culled = await invoke('photos', {});
     // Verdicts and Stacks land in separate writes: wait for both, or the check races the second.
     if (culled.filter((p) => p.verdict_by === 'ai').length >= 4 && culled.some((p) => p.stack != null)) break;
   }
-  check(modelCalls === 1, `the Agent sent one Shoot-wide request to the model (${modelCalls})`);
+  check(modelCalls === 1, `the cull sent one Shoot-wide request to the model (${modelCalls})`);
   const ai = culled.filter((p) => p.verdict_by === 'ai');
   check(ai.length === 4, `AI Verdicts landed on the 4 Photos the person hadn't flagged (${ai.length})`);
   check(culled.find((p) => p.id === first).verdict_by === 'person', 'the person\'s own flags were kept');
@@ -375,8 +357,8 @@ try {
   check(stacked.size > 0 && tiles.length === collapsedTiles && collapsedTiles < inShoot.length && tiles.includes('pick'),
     `the grid shows the AI's Verdicts with the Stack collapsed (${tiles.join(' ')}; Library: ${inShoot.map((p) => `${p.verdict}/${p.stack}`).join(' ')})`);
   await shot('ai-cull');
-  const chat = await js(`return document.querySelector('.agent-body')?.textContent ?? ''`);
-  check(chat.includes('cull this shoot') && chat.includes('Mock cull.'), 'the Agent conversation survives the reload after a cull');
+  const said = await js(`return [...document.querySelectorAll('[data-sonner-toast]')].map((t) => t.textContent).join(' ')`);
+  check(/Culled the Shoot in \d+ s/.test(said), `the result toast says the cull finished ("${said.trim().slice(0, 120)}")`);
 
   // Edit: sliders drive the engine's render_photo, and the change is saved as the person's Recipe.
   await js(`location.hash = '#/edit/${first}'`);
@@ -394,23 +376,6 @@ try {
   const saved = await invoke('read_recipe', { photo_id: first });
   check(saved?.author === 'person' && saved.recipe.global.exposure > 0, `the edit was saved as the person's Recipe (exposure ${saved?.recipe?.global?.exposure})`);
   await shot('edit');
-
-  // The Agent edits the open Photo on top of the person's own edit, as one undoable batch.
-  const askEdit = await find(`#ask-edit\\:${first}`);
-  await wd('POST', `/session/${sid}/element/${Object.values(askEdit)[0]}/value`, { text: 'warmer, less contrast\uE007' });
-  let agentEdit = null;
-  for (const t0 = Date.now(); Date.now() - t0 < 30000; await sleep(300)) {
-    agentEdit = await invoke('read_recipe', { photo_id: first });
-    if (agentEdit?.author === 'ai') break;
-  }
-  const g = agentEdit?.recipe?.global ?? {};
-  check(agentEdit?.author === 'ai' && g.temp === 12 && g.contrast === -15 && g.exposure === saved.recipe.global.exposure, `the Agent's edit landed on top of the person's (${JSON.stringify(g)}, ${agentCalls} model turns)`);
-  await waitFor('.agent .prose');
-  await shot('agent-edit');
-  await js(`[...document.querySelectorAll('.agent button')].find((b) => b.textContent.trim() === 'Undo')?.click()`);
-  let back = agentEdit;
-  for (const t0 = Date.now(); back?.recipe?.global?.temp && Date.now() - t0 < 10000; await sleep(300)) back = await invoke('read_recipe', { photo_id: first });
-  check(!back?.recipe?.global?.temp && back?.recipe?.global?.exposure === saved.recipe.global.exposure, `Undo in the chat put back the person's edit (${JSON.stringify(back?.recipe?.global)})`);
   await js(`location.hash = '#/cull'`);
 
   // Card imports copied the originals into the Library; Settings › Library shows where it is and its disk use.
@@ -454,8 +419,6 @@ try {
   await waitFor(`[data-testid="tile-${first}"]`);
   const v = await js(`return document.querySelector('[data-testid="tile-${first}"]').dataset.verdict`);
   check(v === 'pick', `after a relaunch the grid still shows the Pick (${v || 'none'})`);
-  const chatAgain = await js(`return document.querySelector('.agent-body')?.textContent ?? ''`);
-  check(chatAgain.includes('Mock cull.'), 'after a relaunch the Agent conversation is still there');
   // The first launch had no Library yet; this one backs it up (ADR 0009).
   let backups = [];
   for (const t0 = Date.now(); Date.now() - t0 < 10000 && !backups.length; await sleep(200)) {

@@ -74,10 +74,15 @@ fn import_lists_a_corrupt_raw_as_failed_and_takes_the_rest() {
         eprintln!("fixtures/raw-a7rv missing, skipping");
         return;
     }
-    let good = raws()
+    // The good file is an A7R II sample from fixtures/raw, which a checkout can lack even
+    // when fixtures/raw-a7rv is there (Greg's Mac, 2026-11-28).
+    let Some(good) = raws()
         .into_iter()
         .find(|p| p.to_string_lossy().contains("/raw/"))
-        .unwrap();
+    else {
+        eprintln!("fixtures/raw missing, skipping");
+        return;
+    };
     std::fs::copy(&good, card.join("GOOD.ARW")).unwrap();
     let tools = argus_engine::tools::Tools::new(dir.path().join("lib"));
     let r = argus_engine::commands::dispatch(

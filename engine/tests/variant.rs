@@ -1,7 +1,7 @@
 //! A harness variant (ARGUS_VARIANT, here `Tools::with_variant`) swaps the fresh Suggestions
 //! prompt, takes and rules without a rebuild.
 
-use argus_engine::agent::{Chat, Msg};
+use argus_engine::chat::{Chat, Msg};
 use argus_engine::compute::Compute;
 use argus_engine::jobs;
 use argus_engine::tools::{Part, Tools};

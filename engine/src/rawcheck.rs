@@ -54,6 +54,35 @@ impl Reader {
     }
 }
 
+/// Whether a photo file starts the way its kind always does: a TIFF header for the
+/// TIFF-based RAWs (ARW, CR2, NEF, DNG, ORF, RW2), `ftyp` for CR3, Fuji's tag for RAF, and
+/// the JPEG start marker. A file that doesn't is damaged, usually written badly to the card
+/// (Greg's 2026-11-06 card had 16 ARWs of scrambled clusters), and fails here, before
+/// Import copies it, instead of later as "can't decode" with a copy left behind.
+pub fn sniff(path: &Path, head: &[u8]) -> Result<()> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let ok = match ext.as_str() {
+        "arw" | "cr2" | "nef" | "dng" | "orf" | "rw2" => {
+            head.starts_with(b"II") || head.starts_with(b"MM")
+        }
+        "cr3" => head.get(4..8) == Some(b"ftyp"),
+        "raf" => head.starts_with(b"FUJIFILM"),
+        "jpg" | "jpeg" => head.starts_with(&[0xFF, 0xD8]),
+        _ => true,
+    };
+    match ok {
+        true => Ok(()),
+        false => Err(Error(format!(
+            "damaged file: its first bytes aren't a valid {} header (check it on the camera)",
+            ext.to_ascii_uppercase()
+        ))),
+    }
+}
+
 /// Ok when the file isn't TIFF-based (rawler's other readers are not this one's business)
 /// or every IFD rawler would walk fits inside the file.
 pub fn check(path: &Path) -> Result<()> {

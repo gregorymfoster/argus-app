@@ -158,12 +158,21 @@ impl Drop for Awake {
     }
 }
 
+static HELD: std::sync::Mutex<Option<(std::collections::BTreeSet<String>, Awake)>> =
+    std::sync::Mutex::new(None);
+
+/// The pieces of work holding the Mac awake now (`run:<id>`), for tests and diagnostics.
+pub fn awake_holds() -> Vec<String> {
+    // lock-lint: ok, held only to copy the names.
+    let held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    held.as_ref()
+        .map_or_else(Vec::new, |(names, _)| names.iter().cloned().collect())
+}
+
 /// Keep the Mac from idle sleep while any of the named pieces of work runs (an Export or
 /// Import run), as Lightroom does during an export. Closing the lid still sleeps it; the
 /// run then resumes on wake, or on the next start if Argus quit. Ends with the process.
 pub fn hold_awake(what: &str, on: bool) {
-    static HELD: std::sync::Mutex<Option<(std::collections::BTreeSet<String>, Awake)>> =
-        std::sync::Mutex::new(None);
     // lock-lint: ok, held only to update the set and start or stop `caffeinate`, never across work.
     let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
     let (names, awake) = held.get_or_insert_with(Default::default);
@@ -173,4 +182,46 @@ pub fn hold_awake(what: &str, on: bool) {
         names.remove(what);
     }
     awake.set(!names.is_empty());
+}
+
+/// 1-minute load per core above which the Mac counts as busy with other work. Argus's own
+/// CPU work tops out near one per core; 2026-11-28's stalls came at 4 and up (simulator runs
+/// and benches beside the app), and an everyday 1.5 still denoised fine. **Proposed**.
+pub const BUSY_PER_CORE: f64 = 2.0;
+
+/// Whether a 1-minute load average of `load` is a busy Mac with `cores` cores.
+pub fn busy_at(load: f64, cores: usize) -> bool {
+    load > BUSY_PER_CORE * cores as f64
+}
+
+/// True while the Mac is busy with other work (its 1-minute load average, [`busy_at`]):
+/// Denoise made ahead then waits ([`crate::jobs::denoise_waits`]). `ARGUS_BUSY=1|0` fakes it.
+pub fn busy() -> bool {
+    if let Ok(v) = std::env::var("ARGUS_BUSY") {
+        return v == "1";
+    }
+    let mut load = [0f64; 1];
+    // SAFETY: getloadavg writes at most the one sample asked for into `load`.
+    let n = unsafe { libc::getloadavg(load.as_mut_ptr(), 1) };
+    let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+    n == 1 && busy_at(load[0], cores)
+}
+
+#[cfg(test)]
+mod busy_tests {
+    use super::*;
+
+    #[test]
+    fn busy_is_load_well_past_the_cores() {
+        assert!(!busy_at(0.0, 16));
+        assert!(
+            !busy_at(25.0, 16),
+            "an everyday load with Spotlight indexing"
+        );
+        assert!(
+            busy_at(61.5, 16),
+            "the load when Core ML stalled, 2026-11-28"
+        );
+        assert!(busy_at(9.0, 4));
+    }
 }

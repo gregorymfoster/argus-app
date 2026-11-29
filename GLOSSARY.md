@@ -41,7 +41,7 @@ One or two plain sentences on a Photo saying who, what and where, written to XMP
 _Avoid_: Description (in the UI), alt text
 
 **Import**:
-Bringing photos from a folder or memory card into a Library.
+Bringing photos from a folder or memory card into a Library. One Import is one Run, then the work that follows it queued (previews, Analyzers, Auto, Backup places, the cull, Suggestions, Keywords, Prepare), the same from the app, the Queue and `argus import` (`tools::import::import_files`, 2026-11-08).
 _Avoid_: Ingest, upload, sync
 
 **RAW+JPEG pair**:
@@ -52,6 +52,10 @@ _Avoid_: Duplicate, sidecar
 A camera's memory card as Argus sees it: a mounted volume with a `DCIM` folder. Import finds Cards by itself and shows which of their photos the Library already has.
 _Avoid_: Disk, drive, SD
 
+**Damaged**:
+A file or Photo whose data stops being a photo: its header isn't a photo's (the card scan's `damaged`, never imported), or its RAW data turns to noise or another photo partway down (a Photo with the `integrity` Fact, badged in the grid). Usually a failing Card; Argus says so and tells the person not to format it.
+_Avoid_: Corrupt, broken
+
 **Recipe**:
 The complete, versioned list of edit settings for one Photo, readable as one JSON document.
 _Avoid_: Preset, develop settings, edit stack
@@ -61,7 +65,7 @@ One saved state of a Recipe. Every change creates a new Version, and undo return
 _Avoid_: Snapshot, history entry
 
 **Batch**:
-The changes made together by one request or action (an Agent request, a cull, a Look change), undone together in one step.
+The changes made together by one request or action (a cull, a Look change, applied Suggestions), undone together in one step.
 _Avoid_: Transaction, changeset
 
 **Sidecar**:
@@ -77,12 +81,16 @@ One specialist that measures something about a Photo (faces, eyes open, an embed
 _Avoid_: Plugin, detector, model (for the whole thing)
 
 **Fact**:
-What one Analyzer found about one Photo, stored in the Library and recomputed when the Analyzer or the preview changes. The cull and the Agent read Facts.
+What one Analyzer found about one Photo, stored in the Library and recomputed when the Analyzer or the preview changes. The cull and Suggestions read Facts.
 _Avoid_: Feature, metadata, annotation
 
 **Usage log**:
 The Library's append-only record of what happened to each Photo: where it started, every AI take, what the person kept, flagged and exported. Never uploaded; benches and learning read it (docs/usage-log.md).
 _Avoid_: Telemetry, analytics, history
+
+**Usage reports**:
+What the released app sends to PostHog so Greg can see how Argus is used: screens, the actions the person takes (counts and fixed words only), errors and a session replay with typed text hidden. Off in Settings › General. Never the photos themselves (ADR 0018).
+_Avoid_: Telemetry, tracking
 
 **Debug log**:
 The Mac's record of how Argus ran, for tuning and fixing it: every command, Queue job and model request with its timing, and what the AI used. JSON lines in `~/Library/Logs/Argus/debug.jsonl`, rotated, never uploaded. Unlike the Usage log it is about the app, not the Photos.
@@ -112,16 +120,20 @@ _Avoid_: Delete (that word is for originals only)
 The JPEG Argus shows for a Photo in the grid and loupe, kept in the Library's `previews/` folder. Import first uses the camera's embedded JPEG so the grid fills fast, then Argus replaces it with its own render. A Preview can always be rebuilt from the original. An edited Photo also gets an **edited preview** (its Recipe rendered, under `previews/edited/`), kept on disk until the Recipe changes; like any cache it can be cleared.
 _Avoid_: Thumbnail (except the Import dialog's quick look at files not imported yet), proxy, cache
 
+**Drag preview**:
+What the Edit screen shows while a slider (or a Mask handle, a crop, a wheel) is still moving: the Recipe rendered at 768 px from the image already in memory, about four times cheaper than the full 1536 px render, which replaces it 120 ms after the change rests. Lightroom does the same (Greg, 2026-11-09: "make the photo react in more realtime, even if only a proxy"). It is a render of the real Recipe, not an approximation (`DRAG_PREVIEW_EDGE` in `data/liveEdit.ts`).
+_Avoid_: proxy, draft (in UI copy and docs)
+
 **Export**:
 Writing Photos out of Argus as new files (JPEG, TIFF, or the original with an XMP sidecar), named by the Shoot name and never overwriting anything. The originals stay untouched.
 _Avoid_: Save, publish, render (render is what the pipeline does, at any size, for any purpose)
 
 **Agent**:
-The AI inside Argus that plans and carries out edits and culls through the same tools the UI uses.
+Retired 2026-11-28 (ADR 0019): the chat panel that edited and culled through the tool layer on a large model. Don't name new code after it; say AI cull, Suggestions or the MCP server for what each does.
 _Avoid_: Assistant, bot, copilot
 
 **Provider**:
-The model that powers the Agent, the cull and Suggestions: a local open-source model through Ollama (the default), the person's Claude subscription through the official `claude` CLI, or a cloud model on their own key (`ollama`, `claude-code`, `claude-api`; ADR 0006).
+The model behind the AI jobs that use one (Keywords and Shoot names; Suggestions, Preset ranking and the cull's model check only when a cloud Provider is chosen): a local open-source model through Ollama (the default), the person's Claude subscription through the official `claude` CLI, or a cloud model on their own key (`ollama`, `claude-code`, `claude-api`; ADR 0006). `rules` is no model at all: what Suggestions and Preset ranking use locally (ADR 0019).
 _Avoid_: Backend, LLM, engine
 
 **Compute level**:
@@ -199,7 +211,7 @@ Edit mode's left column: the Shoot's Picks in the order to work through them. Sh
 _Avoid_: Filmstrip, sidebar, to-do list
 
 **Contact sheet**:
-Small previews of every Photo in a Shoot, in time order, with their Stacks and signals. The Agent reads it so it judges each Photo against the whole Shoot.
+Small previews of every Photo in a Shoot, in time order, with their Stacks and signals. A model reads it so it judges each Photo against the whole Shoot.
 _Avoid_: Overview, summary, context dump
 
 ## Editing
@@ -213,7 +225,7 @@ A Shoot's style, spread from a hand-edited hero to the rest of the Shoot with **
 _Avoid_: batch edit, sync
 
 **Apply popover**:
-The one way an edit reaches more than one Photo (Greg, 2026-11-02): a popover from the button or key that starts it draws every Photo as the edit will leave it, with a tick on each to leave it out (Photos edited by hand start left out), and Return applies the ticked ones as one Undo; Esc changes nothing. Apply look, Crop & straighten, Paste and Sync settings, Cull's Apply this edit, Auto on a selection or Shoot (with each noisy RAW's AI Denoise named), Cull's A (the AI's first take on each), Crop like this, Sync to Look (where a Photo left out keeps how it looks now and comes off the Look) and the Agent's batch edits (shown after it edits; a Photo left out goes back as it was) all use it; an edit on one Photo still applies at once (`ui/ApplyPopover.tsx`, engine `apply_preview`).
+The one way an edit reaches more than one Photo (Greg, 2026-11-02): a popover from the button or key that starts it draws every Photo as the edit will leave it, with a tick on each to leave it out (Photos edited by hand start left out), and Return applies the ticked ones as one Undo; Esc changes nothing. Apply look, Crop & straighten, Paste and Sync settings, Cull's Apply this edit, Auto on a selection or Shoot (with each noisy RAW's AI Denoise named), Cull's A (the AI's first take on each), Crop like this, Sync to Look (where a Photo left out keeps how it looks now and comes off the Look) all use it; an edit on one Photo still applies at once (`ui/ApplyPopover.tsx`, engine `apply_preview`).
 _Avoid_: batch dialog, review queue, Accept all
 
 **Crop & straighten**:
@@ -269,11 +281,11 @@ The first matched Suggestion of "apply to the rest" on a RAW, worked out without
 _Avoid_: Smart sync, auto sync, style transfer
 
 **Queue**:
-The AI work waiting to run in the background (Suggestions, "apply to the rest", culls), kept in the Library so it survives a quit, and worked at the Compute level. Each item in it is a job of one kind (`jobs::KINDS`, the `jobs` table, `enqueue_job`).
+The AI work waiting to run in the background (Suggestions, "apply to the rest", culls), kept in the Library so it survives a quit, and worked at the Compute level. Each item in it is a job of one kind (`jobs::KINDS`, the `jobs` table, `enqueue_job`). The app works it in two **lanes**, each one job at a time: the main lane takes every kind but Denoise in priority order, and the side lane takes only Denoise, which steps aside while the language model is answering (2026-11-27, ADR 0016).
 _Avoid_: Tasks, jobs list, pipeline
 
 **Run**:
-An Export or Import recorded in the Library as it goes, Photo by Photo, so closing the lid, a quit or a crash part way never loses it (Greg, 2026-11-02). A run its process left behind is finished by the Queue on the next start (`resume_run`), from the Photo it reached and each file written once; an Import whose card went away waits for the card ("Paused: card not connected"). A Queue job that fails across the Mac's sleep is queued again as "Paused while asleep" (`engine::library::Run`, `start_run`, `list_runs`, `jobs.interrupted`).
+An Export or Import recorded in the Library as it goes, Photo by Photo, so closing the lid, a quit or a crash part way never loses it (Greg, 2026-11-02). A run its process left behind is finished by the Queue on the next start (`resume_run`), from the Photo it reached and each file written once; an Import whose card went away waits for the card ("Paused: card not connected"). A Queue job that fails across the Mac's sleep is queued again as "Paused while asleep". Whoever drives a run takes it with `drive_run`, which holds the Mac awake and marks the run as this process's, and ends it with one `RunEnd` (Done, Paused or Failed); a run dropped without an ending is recorded as interrupted and lets the Mac sleep (2026-11-08) (`engine::library::Run`, `LiveRun`, `start_run`, `drive_run`, `list_runs`, `jobs.interrupted`).
 _Avoid_: Session, task, transfer
 
 **Prepare**:
@@ -313,7 +325,7 @@ What the local Mask models found in a Photo (people, skin, hair, sky, faces with
 _Avoid_: Detection, segmentation result
 
 **Denoise**:
-Lightroom's AI Denoise: a learned model (SCUNet) runs once over a RAW's full-size image in the background and the result is kept as the Photo's denoised base in the Library's cache. The Recipe's Denoise Amount (0-100, 0 is off) blends that base over the plain image, so the slider moves instantly once the base exists. RAW only. Separate from the manual Noise reduction sliders. **Auto Denoise** is the AI setting that Amount itself: Auto, Suggestions and Shoot match give each noisy RAW the Amount its measured sensor noise calls for (none on a clean frame), and never override one the person set. An AI-set Amount's base is made when the person opens the Photo or exports it; a noisy Pick's base is also made ahead while the Mac is idle, up to a 20 GB cache, so the slider is instant.
+Lightroom's AI Denoise: a learned model (SCUNet) runs once over a RAW's full-size image in the background and the result is kept as the Photo's denoised base in the Library's cache. The Recipe's Denoise Amount (0-100, 0 is off) blends that base over the plain image, so the slider moves instantly once the base exists. The base comes in two sizes (2026-11-27): the **half-size base** is made first, in a quarter of the time and disk, by Prepare and when a Photo is first opened, and carries all of the Denoise for any view up to half the RAW's size; the **full-size base** follows behind the open Photo's work, or on an idle Mac for a precompute, replaces it, and is what a 1:1 view and an export use (an export makes it when missing). Until it exists a 1:1 view shows the half-size base scaled up, a little softer. RAW only. Separate from the manual Noise reduction sliders. **Auto Denoise** is the AI setting that Amount itself: Auto, Suggestions and Shoot match give each noisy RAW the Amount its measured sensor noise calls for (none on a clean frame), and never override one the person set. An AI-set Amount's base is made when the person opens the Photo or exports it; a noisy Pick's base is also made ahead while the Mac is idle, up to a 20 GB cache, so the slider is instant. A base made ahead waits while the Mac is busy with other work (the Queue says "Denoise waits for a calmer Mac") and is never made on the CPU; the open Photo's Denoise always runs, and its full-size base doesn't wait for an idle Mac.
 _Avoid_: Noise reduction (that's the manual sliders), enhance, clean up
 
 **Lens Blur**:

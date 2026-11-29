@@ -163,8 +163,8 @@ fn lower_thread_priority(p: CpuPriority) {
 
 static INTERACTIVE: AtomicUsize = AtomicUsize::new(0);
 
-/// Marks AI work the person is waiting on (an Agent request, Suggestions for the Photo
-/// open in Edit) while it lives. Background work makes way for it: a [`Throttle`] stops
+/// Marks AI work the person is waiting on while it lives. Nothing begins one since the
+/// Agent chat went (2026-11-28, ADR 0019); kept for the next foreground model job. Background work makes way for it: a [`Throttle`] stops
 /// pausing Ollama and lifts its background QoS, and the queue starts no new job.
 pub struct Interactive(());
 

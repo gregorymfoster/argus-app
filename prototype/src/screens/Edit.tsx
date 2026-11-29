@@ -5,10 +5,10 @@ import { PHOTOS, PHOTO_BY_ID } from '../data/dummy';
 import type { Crop, LocalAdjust, NumKey, Recipe, Spot, Version } from '../domain/types';
 import { fmt, recipeOf, useLibrary } from '../store/library';
 import { go, routeNow } from '../router';
-import { Agent } from '../agent/AgentPanel';
+import { SidePanel } from '../ui/SidePanel';
 import { LIVE, asPerson, focusPhoto, wrote } from '../data/live';
 import { loadRecipe, pickSpotSource, useDetailRender, useEngineMasks, useLiveRender } from '../data/liveEdit';
-import { listVersions } from '../data/liveAgent';
+import { listVersions } from '../data/batches';
 import { PhotoView } from '../ui/PhotoView';
 import { TakesPanel } from '../ui/Suggestions';
 import { Filmstrip } from '../ui/Filmstrip';
@@ -20,7 +20,6 @@ import { openApply } from '../ui/ApplyEdit';
 import { Framing } from '../ui/Framing';
 import { acceptSuggestion, cancelTakes, dismissSuggestion, requestSuggestions, useQueue, useSuggestionImage, useSuggestions, useTakesProgress } from '../data/suggestions';
 import { Kbd, Tip, ESC_OUTSIDE_DIALOGS } from '../ui/kit';
-import { QueueChip } from '../ui/Queue';
 import { ToolStrip } from '../ui/Develop';
 import { autoAction, fixesLine } from '../data/auto';
 import { PresetsPanel } from '../ui/Presets';
@@ -82,8 +81,8 @@ function takeDiff(cur: Recipe, take: Recipe): [string, string, string][] {
 let seq = 0;
 
 /**
- * The History list. Live: the Library's Versions (the Agent's included), reloaded when the
- * tab opens and whenever the Agent or an undo changes this Photo.
+ * The History list. Live: the Library's Versions (the AI's included), reloaded when the
+ * tab opens and whenever the AI or an undo changes this Photo.
  */
 function useVersions(photoId: string, tab: string, local: Version[]): Version[] {
   const [live, setLive] = useState<Version[]>([]);
@@ -498,7 +497,7 @@ export function EditScreen({ id }: { id: string }) {
       onMore={() => void more()}
       onCancel={() => coming && void cancelTakes(p.id, coming).then(() => dispatch({ type: 'toast', text: 'Cancelled the new takes' }))}
       job={coming}
-      held={!coming || coming.focus && !queue?.paused ? null : queue?.paused ? 'Paused' : queue?.battery_paused ? 'Waiting for the charger' : null}
+      held={!coming ? null : coming.focus && !queue?.paused ? null : queue?.paused ? 'Paused' : queue?.battery_paused ? 'Waiting for the charger' : null}
       waiting={takes.loading ? 'Loading…' : 'None for this photo yet. Press R to ask for some'}
       diff={diff}
     />
@@ -511,7 +510,7 @@ export function EditScreen({ id }: { id: string }) {
         <span className="grow" />
         {versions.length > 0 && <span className="faint dev-note">v{versions.length}</span>}
       </div>
-      {!versions.length && <div className="faint" style={{ padding: '0 12px', fontSize: 12 }}>No changes yet. Every edit, yours or the Agent's, becomes a Version here.</div>}
+      {!versions.length && <div className="faint" style={{ padding: '0 12px', fontSize: 12 }}>No changes yet. Every edit, yours or the AI's, becomes a Version here.</div>}
       {[...versions].reverse().map((v, i) => (
         <button key={v.n} className={`version ${i === 0 ? 'cur' : ''}`} onClick={() => restore(v)} title="Restore this Version">
           <span className="mono faint" style={{ width: 28 }}>v{v.n}</span>
@@ -567,7 +566,6 @@ export function EditScreen({ id }: { id: string }) {
           <span className="mono" style={{ fontSize: 12 }}>{p.file}</span>
           <span className="faint mono head-meta" title={p.exif}>{p.exif}</span>
           <span className="grow" />
-          <QueueChip />
           <Tip label={`Hold \\ for ${take ? 'your edit' : 'before'}`} keys={'\\'}>
             <span className="faint head-hint" style={{ fontSize: 11 }}>
               <Kbd quiet>{'\\'}</Kbd> {take ? 'your edit' : 'before'}
@@ -657,7 +655,9 @@ export function EditScreen({ id }: { id: string }) {
         </div>
         <Filmstrip order={order} pos={pos} open={(n) => go({ name: 'edit', id: n })} />
       </main>
-      <Agent ctx={`edit:${p.id}`} chips={[p.file, ...(recipe.local.length ? [`${recipe.local.length} Masks`] : [])]} placeholder="A bit more on the face…" header={controls} strip={strip} />
+      <SidePanel label="Edit" strip={strip}>
+        {controls}
+      </SidePanel>
     </>
   );
 }

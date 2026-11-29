@@ -78,7 +78,6 @@
 .nav-view { position: absolute; z-index: 2; outline: 1.5px solid rgb(255 255 255 / 0.9); box-shadow: 0 0 0 9999px rgb(0 0 0 / 0.45); pointer-events: none; }
 
 .info-side { width: 300px; }
-.side-tabs { height: 40px; display: flex; align-items: center; padding: 0 8px; border-bottom: 1px solid var(--border); flex: none; }
 .info-scroll { flex: 1 1 auto; overflow: auto; min-height: 0; }
 .side-title { gap: 8px; margin-bottom: 8px; font-size: 11px; }
 .side-title h2 { margin: 0 !important; color: var(--text) !important; font-size: 12px !important; }
@@ -95,7 +94,6 @@
 .side-thumbs button.on { opacity: 1; outline: 1.5px solid var(--accent); outline-offset: -1.5px; }
 .histogram svg { display: block; width: 100%; height: 56px; }
 .histogram-exif { display: flex; justify-content: space-between; font-size: 10px; color: var(--text-3); margin-top: 4px; }
-.agent-embed { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; }
 
 /* Compare: Lightroom's Select and Candidate */
 .compare-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 12px; padding: 14px 16px 10px; background: var(--canvas); }
@@ -314,13 +312,12 @@
 .wm-body { flex: 1; min-height: 0; overflow: auto; padding: 16px 20px 20px; display: flex; flex-direction: column; gap: 12px; }
 .wm-top { display: flex; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
 .wm-ready { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1 1 320px; }
-.wm-eyebrow { font-size: 11px; color: var(--text-3); text-transform: uppercase; letter-spacing: 0.04em; }
+.wm-eyebrow { font-size: 11.5px; color: var(--text-3); }
 .wm-big { font-size: 15px; font-weight: 600; color: var(--text); }
 .wm-big.done { color: var(--done); }
 .wm-mainbar { margin-top: 6px; max-width: 520px; }
 .wm-pills { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .wm-pill { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border-radius: 999px; background: var(--fill); color: var(--text-2); font-size: 11.5px; white-space: nowrap; }
-.wm-pill.ok { color: var(--done); }
 .wm-pill.warn { color: var(--shoot); }
 .wm-callout, .wm-runall { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--raised); font-size: 12.5px; }
 .wm-runall { border-color: var(--border-hover); }

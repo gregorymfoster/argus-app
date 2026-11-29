@@ -1,5 +1,8 @@
 //! The Facts table: rows the Analyzers write and read (ADR 0013). Only
-//! [`crate::analyzers`] calls these; everyone else asks it for Facts.
+//! [`crate::analyzers`] calls these; everyone else asks it for Facts. One exception: the
+//! `integrity` Fact ([`Library::note_damage`]), written by the full decode that renders a
+//! RAW's preview, since that decode is the only time the whole file is read. Clearing Facts
+//! loses it until the preview is rendered again.
 
 use super::{db_err, time, Library, PhotoId, ShootId, CACHE_DIR};
 use crate::Result;
@@ -14,6 +17,9 @@ pub struct FactRow {
     pub value: serde_json::Value,
     pub blob: Option<Vec<u8>>,
 }
+
+/// The Fact [`crate::integrity`] leaves on a damaged Photo.
+const INTEGRITY: &str = "integrity";
 
 /// Blobs larger than this go to a file in `cache/facts/` so `library.db` and its daily
 /// Backups stay small.
@@ -117,6 +123,89 @@ impl Library {
             })
             .map_err(db_err)?;
         rows.collect::<std::result::Result<_, _>>().map_err(db_err)
+    }
+
+    /// Record what [`crate::integrity::check`] found for a Photo: its damage as the
+    /// `integrity` Fact, or none when it's whole (a re-render that comes out clean clears it).
+    pub fn note_damage(
+        &self,
+        photo: PhotoId,
+        hash: &str,
+        damage: Option<crate::integrity::Damage>,
+    ) -> Result<()> {
+        match damage {
+            Some(d) => self.put_fact(
+                photo,
+                INTEGRITY,
+                &FactRow {
+                    version: 1,
+                    input_hash: hash.to_string(),
+                    value: serde_json::json!(d),
+                    blob: None,
+                },
+            ),
+            None => self
+                .db
+                .execute(
+                    "DELETE FROM facts WHERE photo_id = ?1 AND analyzer = ?2",
+                    params![photo, INTEGRITY],
+                )
+                .map(|_| ())
+                .map_err(db_err),
+        }
+    }
+
+    /// Decode a Photo's RAW now and record what [`crate::integrity::check`] finds, for
+    /// Photos imported before the check existed or a second look. JPEGs are never damaged here.
+    pub fn check_integrity(&self, photo: PhotoId) -> Result<Option<crate::integrity::Damage>> {
+        let p = self.find_photo(photo)?;
+        if p.kind != "raw" {
+            return Ok(None);
+        }
+        let hash: String = self
+            .db
+            .query_row("SELECT hash FROM photos WHERE id = ?1", [photo], |r| {
+                r.get(0)
+            })
+            .map_err(db_err)?;
+        let damage = crate::integrity::check(&crate::decode(std::path::Path::new(&p.path))?);
+        self.note_damage(photo, &hash, damage)?;
+        Ok(damage)
+    }
+
+    /// The damaged Photos ([`Self::note_damage`]), of one Shoot or all, in capture order.
+    pub fn damaged_photos(&self, shoot: Option<ShootId>) -> Result<Vec<super::DamagedPhoto>> {
+        let mut q = self
+            .db
+            .prepare_cached(
+                "SELECT p.id, p.file_name, f.value FROM facts f JOIN photos p ON p.id = f.photo_id
+                 WHERE f.analyzer = ?1 AND (?2 IS NULL OR p.shoot_id = ?2)
+                 ORDER BY p.captured_at, p.file_name",
+            )
+            .map_err(db_err)?;
+        let rows = q
+            .query_map(params![INTEGRITY, shoot], |r| {
+                Ok((
+                    r.get::<_, PhotoId>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(db_err)?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (photo_id, file_name, value) = row.map_err(db_err)?;
+            let v: serde_json::Value = serde_json::from_str(&value).unwrap_or_default();
+            out.push(super::DamagedPhoto {
+                photo_id,
+                file_name,
+                damage: crate::integrity::Damage {
+                    from: v["from"].as_f64().unwrap_or(0.0) as f32,
+                    share: v["share"].as_f64().unwrap_or(0.0) as f32,
+                },
+            });
+        }
+        Ok(out)
     }
 
     pub(crate) fn put_fact(&self, photo: PhotoId, analyzer: &str, row: &FactRow) -> Result<()> {

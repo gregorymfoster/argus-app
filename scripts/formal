@@ -47,9 +47,11 @@ def tlc_jar():
 
 
 def java():
-    j = os.environ.get("JAVA") or shutil.which("java")
-    if j and subprocess.run([j, "-version"], capture_output=True).returncode == 0:
-        return j
+    # Homebrew's openjdk is keg-only: not on PATH unless linked (Greg's Mac, 2026-11-07).
+    brew = [p for p in ("/opt/homebrew/opt/openjdk/bin/java", "/usr/local/opt/openjdk/bin/java") if os.path.exists(p)]
+    for j in [os.environ.get("JAVA"), shutil.which("java"), *brew]:
+        if j and subprocess.run([j, "-version"], capture_output=True).returncode == 0:
+            return j
     return None
 
 
@@ -247,10 +249,17 @@ def stale():
             continue
         sync = re.search(r"^sync: (\w+)", text, re.M).group(1)
         covers = re.findall(r"^- covers: (\S+)", text, re.M)
-        changed = subprocess.run(["git", "diff", "--name-only", sync, "--", *covers],
-                                 cwd=ROOT, capture_output=True, text=True).stdout.split()
+        name = os.path.basename(os.path.dirname(skill))
+        diff = subprocess.run(["git", "diff", "--name-only", sync, "--", *covers],
+                              cwd=ROOT, capture_output=True, text=True)
+        if diff.returncode != 0:
+            # A commit this clone doesn't have (the old argus repo's, or past a shallow
+            # clone's depth) used to read as "nothing changed".
+            print(f"formal: the {model.group(1)} model's sync commit {sync[:9]} isn't in this clone, so nobody "
+                  f"can say what changed since. Check the model against the code (skill {name}) and set a commit of this repo.")
+            continue
+        changed = diff.stdout.split()
         if changed:
-            name = os.path.basename(os.path.dirname(skill))
             print(f"formal: code the {model.group(1)} model covers changed since its sync commit {sync[:9]}: "
                   f"{' '.join(changed)}. Check the model still describes it (skill {name}), then move its sync commit.")
     return 0

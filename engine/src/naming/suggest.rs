@@ -122,6 +122,9 @@ pub fn suggest_shoot_name(
     }
 }
 
+/// Most output tokens a name reply may run to: `{"name": "Lisbon Old Town"}` is about 12.
+const NAME_MAX_TOKENS: u32 = 48;
+
 fn ask_ollama(o: &Ollama, sample: &[&Path]) -> Result<String> {
     let images: Vec<Value> = sample
         .iter()
@@ -132,6 +135,8 @@ fn ask_ollama(o: &Ollama, sample: &[&Path]) -> Result<String> {
     if images.is_empty() {
         return Err(Error("no thumbnails to show the model".into()));
     }
+    let mut options = o.options();
+    options["num_predict"] = json!(NAME_MAX_TOKENS);
     let body = json!({
         "model": o.model,
         "stream": false,
@@ -140,7 +145,9 @@ fn ask_ollama(o: &Ollama, sample: &[&Path]) -> Result<String> {
         // The cull's own options, so a loaded model answers at once: any difference
         // (a smaller num_ctx) made Ollama reload all 17 GB of it, and the name timed out.
         "keep_alive": "30m",
-        "options": o.options(),
+        // A name is a few words; a small model under structured output can loop, and an
+        // uncapped reply then runs to the context's end (tagging::MAX_REPLY_TOKENS).
+        "options": options,
         "messages": [{
             "role": "user",
             "content": "These photos are from one photo shoot. Suggest a short, specific name for \

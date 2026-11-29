@@ -40,6 +40,9 @@ pub struct TickOptions {
     pub drain: bool,
     /// Run at this Compute level instead of the queue's.
     pub compute: Option<Compute>,
+    /// Which jobs this worker takes. The side lane only runs its jobs: the main lane (or
+    /// the one worker of `argus work`) keeps the queue's housekeeping.
+    pub lane: Lane,
 }
 
 /// The background queue, one round at a time. The app's [`Worker`] and `argus work` both
@@ -54,6 +57,9 @@ pub struct Rounds {
 
 impl Rounds {
     pub fn tick(&mut self, tools: &Tools, opts: TickOptions) -> Result<Tick> {
+        if opts.lane == Lane::Side {
+            return self.tick_side(tools, opts);
+        }
         let mut lib = Library::open(tools.library())?;
         let mut cfg = config(&lib).unwrap_or_default();
         if cfg.battery_override && !power::on_battery() {
@@ -114,10 +120,28 @@ impl Rounds {
             }
         };
         let compute = opts.compute.unwrap_or(compute);
+        // Local model work waits while its model is missing (`--drain` runs it regardless).
+        let blocked = if opts.drain {
+            Vec::new()
+        } else {
+            model_blocked(tools, &lib).0
+        };
         self.awake.set(crate::prepare::wants_awake(&cfg, true));
         // Never hold the Library open across a job (docs/agents/concurrency.md).
         drop(lib);
-        let ran = run_next_claim(tools, compute, min_priority, held, &first);
+        let ran = run_next_unblocked(
+            tools,
+            compute,
+            min_priority,
+            held,
+            &first,
+            &blocked,
+            opts.lane,
+        );
+        if matches!(ran, Ok(None)) {
+            // Everything left is held or waits for a model: don't keep the Mac awake for it.
+            self.awake.set(false);
+        }
         if cfg.preparing {
             if let Ok(lib) = Library::open(tools.library()) {
                 if let Err(e) = crate::prepare::settle(&lib) {
@@ -135,78 +159,92 @@ impl Rounds {
     }
 }
 
-/// A background thread working through the queue until dropped.
+impl Rounds {
+    /// A round of the side lane: the same gate and holds as the main lane, its own kinds
+    /// only, and none of the housekeeping (the main lane does that once).
+    fn tick_side(&mut self, tools: &Tools, opts: TickOptions) -> Result<Tick> {
+        let lib = Library::open(tools.library())?;
+        if !lib.has_queued_jobs().unwrap_or(true) {
+            self.awake.set(false);
+            return Ok(Tick::Empty);
+        }
+        let cfg = config(&lib).unwrap_or_default();
+        let (compute, min_priority, held, first) = if opts.drain {
+            (effective_compute(&cfg), i64::MIN, &[][..], Vec::new())
+        } else {
+            match gate(&lib, &cfg) {
+                Gate::Run {
+                    compute,
+                    min_priority,
+                    held,
+                    first,
+                } => (compute, min_priority, held, first),
+                Gate::Wait(why) => {
+                    self.awake.set(false);
+                    return Ok(Tick::Wait(why));
+                }
+            }
+        };
+        let compute = opts.compute.unwrap_or(compute);
+        self.awake.set(crate::prepare::wants_awake(&cfg, true));
+        drop(lib);
+        let ran = run_next_unblocked(tools, compute, min_priority, held, &first, &[], Lane::Side);
+        if matches!(ran, Ok(None)) {
+            self.awake.set(false);
+        }
+        if cfg.preparing {
+            if let Ok(lib) = Library::open(tools.library()) {
+                if let Err(e) = crate::prepare::settle(&lib) {
+                    crate::logs::note(&format!("argus prepare: {e}"));
+                }
+            }
+        }
+        Ok(match ran? {
+            Some(job) => Tick::Ran {
+                job: Box::new(job),
+                compute,
+            },
+            None => Tick::Held,
+        })
+    }
+}
+
+/// The background threads working through the queue until dropped: the main lane and the
+/// side lane ([`Lane`]), each one job at a time.
 pub struct Worker {
     stop: Arc<AtomicBool>,
-    handle: Option<std::thread::JoinHandle<()>>,
+    handles: Vec<std::thread::JoinHandle<()>>,
 }
 
 impl Worker {
     /// Work on whichever Library `current` names (it can change, as when the person opens
     /// another one), with tools made by `make` so tests and the app can swap Providers.
     pub fn start(
-        current: impl Fn() -> Option<PathBuf> + Send + 'static,
-        make: impl Fn(PathBuf) -> Tools + Send + 'static,
+        current: impl Fn() -> Option<PathBuf> + Send + Sync + 'static,
+        make: impl Fn(PathBuf) -> Tools + Send + Sync + 'static,
     ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
-        let flag = stop.clone();
-        let handle = std::thread::Builder::new()
-            .name("argus-queue".into())
-            .spawn(move || {
-                // Parked between rounds; `stop` unparks it, so an idle queue wakes once per
-                // round instead of five times a second.
-                let sleep = |d: Duration| {
-                    let end = std::time::Instant::now() + d;
-                    while !flag.load(Ordering::Relaxed) {
-                        let left = end.saturating_duration_since(std::time::Instant::now());
-                        if left.is_zero() {
-                            break;
-                        }
-                        std::thread::park_timeout(left);
-                    }
-                };
-                let mut open: Option<(PathBuf, Tools)> = None;
-                let mut rounds = Rounds::default();
-                while !flag.load(Ordering::Relaxed) {
-                    let Some(library) = current() else {
-                        sleep(Duration::from_secs(2));
-                        continue;
-                    };
-                    if open.as_ref().map(|(p, _)| p) != Some(&library) {
-                        // A job a quit left running starts again.
-                        if let Ok(mut lib) = Library::open(&library) {
-                            let _ = lib.requeue_stale_jobs();
-                            // An Export or Import it left part way finishes now.
-                            if let Err(e) = queue_orphaned_runs(&mut lib) {
-                                crate::logs::note(&format!("argus resume: {e}"));
-                            }
-                        }
-                        open = Some((library.clone(), make(library.clone())));
-                    }
-                    let tools = &open.as_ref().expect("set above").1;
-                    match rounds.tick(tools, TickOptions::default()) {
-                        Ok(Tick::Ran { compute, .. }) => sleep(rest(compute)),
-                        Ok(Tick::Wait(_) | Tick::Held | Tick::Empty) => {
-                            sleep(Duration::from_secs(2))
-                        }
-                        Err(e) => {
-                            crate::logs::note(&format!("argus queue: {e}"));
-                            sleep(Duration::from_secs(10));
-                        }
-                    }
-                }
-            })
-            .expect("spawn queue worker");
-        Worker {
-            stop,
-            handle: Some(handle),
-        }
+        let (current, make) = (Arc::new(current), Arc::new(make));
+        let handles = [
+            (Lane::Main, "argus-queue"),
+            (Lane::Side, "argus-queue-side"),
+        ]
+        .into_iter()
+        .map(|(lane, name)| {
+            let (flag, current, make) = (stop.clone(), current.clone(), make.clone());
+            std::thread::Builder::new()
+                .name(name.into())
+                .spawn(move || work(lane, &flag, &*current, &*make))
+                .expect("spawn queue worker")
+        })
+        .collect();
+        Worker { stop, handles }
     }
 
     /// Stop after the current job.
     pub fn stop(mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        if let Some(h) = self.handle.take() {
+        for h in self.handles.drain(..) {
             h.thread().unpark();
             let _ = h.join();
         }
@@ -216,8 +254,65 @@ impl Worker {
 impl Drop for Worker {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        if let Some(h) = &self.handle {
+        for h in &self.handles {
             h.thread().unpark();
+        }
+    }
+}
+
+/// One lane's thread: rounds of the queue on whichever Library `current` names, until
+/// `flag` is set.
+fn work(
+    lane: Lane,
+    flag: &AtomicBool,
+    current: &dyn Fn() -> Option<PathBuf>,
+    make: &dyn Fn(PathBuf) -> Tools,
+) {
+    // Parked between rounds; `stop` unparks it, so an idle queue wakes once per round
+    // instead of five times a second.
+    let sleep = |d: Duration| {
+        let end = std::time::Instant::now() + d;
+        while !flag.load(Ordering::Relaxed) {
+            let left = end.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            std::thread::park_timeout(left);
+        }
+    };
+    let mut open: Option<(PathBuf, Tools)> = None;
+    let mut rounds = Rounds::default();
+    while !flag.load(Ordering::Relaxed) {
+        let Some(library) = current() else {
+            sleep(Duration::from_secs(2));
+            continue;
+        };
+        if open.as_ref().map(|(p, _)| p) != Some(&library) {
+            // A job a quit left running starts again. (Only jobs whose process is gone, so
+            // one lane never takes back what the other is running.)
+            if lane == Lane::Main {
+                if let Ok(mut lib) = Library::open(&library) {
+                    let _ = lib.requeue_stale_jobs();
+                    // An Export or Import it left part way finishes now.
+                    if let Err(e) = queue_orphaned_runs(&mut lib) {
+                        crate::logs::note(&format!("argus resume: {e}"));
+                    }
+                }
+            }
+            open = Some((library.clone(), make(library.clone())));
+        }
+        let tools = &open.as_ref().expect("set above").1;
+        let opts = TickOptions {
+            lane,
+            ..Default::default()
+        };
+        match rounds.tick(tools, opts) {
+            Ok(Tick::Ran { compute, .. }) => sleep(rest(compute)),
+            Ok(Tick::Wait(_) | Tick::Held | Tick::Empty) => sleep(Duration::from_secs(2)),
+            Err(e) => {
+                crate::logs::note(&format!("argus queue: {e}"));
+                sleep(Duration::from_secs(10));
+            }
         }
     }
 }

@@ -9,11 +9,13 @@ import {
   BatteryMedium,
   Check,
   Coffee,
+  PackageOpen,
   Pause,
   Play,
   Thermometer,
   Zap,
 } from "lucide-react";
+import { modelNeededCopy } from "../data/suggestions";
 import { go } from "../router";
 import { call } from "../data/backend";
 import { LIVE } from "../data/live";
@@ -33,7 +35,7 @@ import { COMPUTE_LABEL, dur, useQueueOrDemo } from "../ui/Queue";
 import { ai, gb, pct, Spark, useMeter } from "../ui/Meter";
 import { HeadLead, Hints, ModeSwitch } from "../ui/ViewBar";
 import { Kbd, Seg, ESC_OUTSIDE_DIALOGS } from "../ui/kit";
-import { eta } from "../ui/Progress";
+import { eta, etaLeft } from "../ui/Progress";
 import { Button } from "@/components/ui/button";
 import { StatusFoot } from "../ui/StatusBar";
 import { RunningRow, useRunning } from "../ui/Running";
@@ -44,6 +46,7 @@ const KIND: Record<string, string> = {
   suggest: "Suggestions",
   suggest_shoot: "Picking likely keepers",
   denoise: "Denoise",
+  denoise_full: "Denoise at full size",
   render_previews: "Previews",
   analyze: "Faces, focus, level",
   check_shoot: "AI flags",
@@ -368,12 +371,13 @@ export function WorkScreen() {
                 </span>
                 <span className="mono faint">
                   {[
-                    p.eta_s != null && !done ? `${dur(p.eta_s)} left` : null,
+                    !done ? etaLeft(p.eta_s) : null,
                     `${p.photos} Photos`,
                     p.keepers ? `${p.keepers} likely keepers` : null,
                     p.gentle
                       ? "at your Compute level while you cull"
-                      : "at Full",
+                      : // Prepare runs at Full whatever the Compute level above says, until you start culling.
+                        "at Full while you're away",
                   ]
                     .filter(Boolean)
                     .join(" · ")}
@@ -414,13 +418,13 @@ export function WorkScreen() {
                 <BatteryMedium size={11} /> On battery
               </span>
             ) : (
-              <span className="wm-pill ok">
+              <span className="wm-pill">
                 <Zap size={11} /> Plugged in
               </span>
             )}
             {(p && p.state === "running") || q?.run_now ? (
               <span
-                className="wm-pill warn"
+                className="wm-pill"
                 title="A closed lid still sleeps a MacBook that drives no display"
               >
                 <Coffee size={11} /> Keeping the Mac awake · lid open
@@ -429,6 +433,11 @@ export function WorkScreen() {
             {q?.thermal_paused && (
               <span className="wm-pill warn">
                 <Thermometer size={11} /> Hot: waiting to cool
+              </span>
+            )}
+            {q?.model_needed && (
+              <span className="wm-pill warn" data-testid="work-model-needed" title={modelNeededCopy(q.model_needed).line}>
+                <PackageOpen size={11} /> {modelNeededCopy(q.model_needed).short}
               </span>
             )}
           </div>
@@ -466,7 +475,7 @@ export function WorkScreen() {
             </div>
             <Button
               size="sm"
-              variant="default"
+              variant="outline"
               onClick={() => void runAll()}
               data-testid="work-run-all-button"
             >

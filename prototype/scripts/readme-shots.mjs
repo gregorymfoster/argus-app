@@ -2,11 +2,10 @@
 // 2026-10-21). Like release-shots.mjs it works on a copy of a Library that must hold only the
 // public-domain sample card (docs/release.md), never Greg's photos or the bench.
 //
-//   node scripts/readme-shots.mjs <culled-library> <card-folder> <edit-id> <agent-id>
+//   node scripts/readme-shots.mjs <culled-library> <card-folder> <edit-id>
 //
 // <culled-library> has the card imported, AI-culled and with Suggestions for <edit-id>;
 // <card-folder> is the card itself, imported again from a fake memory card for the Import clip.
-// The Agent request runs for real, so set ARGUS_PROVIDER (claude-code in the cloud).
 // PNG stills and WebM clips land in out/readme-shots/; scripts/readme-media.sh shrinks them.
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
@@ -16,9 +15,9 @@ import { createServer as httpServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const [source, card, editId, agentId] = process.argv.slice(2);
-if (!agentId) {
-  console.error('usage: node scripts/readme-shots.mjs <culled-library> <card-folder> <edit-id> <agent-id>');
+const [source, card, editId] = process.argv.slice(2);
+if (!editId) {
+  console.error('usage: node scripts/readme-shots.mjs <culled-library> <card-folder> <edit-id>');
   process.exit(2);
 }
 const only = (process.env.ONLY ?? '').split(',').filter(Boolean);
@@ -156,14 +155,6 @@ try {
       await p.keyboard.up('Backslash');
       await wait(p, 1800);
     });
-  }
-  if (want('agent')) {
-    await go(stills, `#/edit/${agentId}`);
-    await stills.getByPlaceholder(/A bit more on the face/).fill('Fix the lighting on this one');
-    await stills.getByRole('button', { name: 'Send' }).click();
-    await stills.locator('.agent').getByRole('button', { name: 'Undo', exact: true }).waitFor({ timeout: 300000 });
-    await wait(stills, 3000);
-    await shot('agent');
   }
 } finally {
   await browser.close();

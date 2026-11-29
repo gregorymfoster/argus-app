@@ -43,6 +43,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
             input_schema: json!({ "type": "object", "required": ["folder"], "properties": {
                 "folder": { "type": "string", "description": "Absolute path" },
                 "shoot_name": { "type": "string", "description": "Defaults to the folder's name" },
+                "shoot_id": { "type": "integer", "description": "Add the Photos to this existing Shoot instead of making a new one (it keeps its name and originals folder)" },
                 "files": { "type": "array", "items": { "type": "string" },
                     "description": "Absolute paths of the files to import, all inside folder (e.g. from scan_folder); default everything" },
                 "raw_only": { "type": "boolean",
@@ -122,8 +123,22 @@ pub(super) fn specs() -> Vec<ToolSpec> {
             read_only: true,
         },
         ToolSpec {
+            name: "check_raw",
+            description: "Decode a RAW (a file on a card or in a folder, or a Photo) and check that its sensor data is a photo all the way down. A failing memory card can hand back a file whose top is right and whose rest is another photo's data or noise; `damage` says where it starts (`from`, 0 at the top of the unrotated sensor, 1 at the bottom) and how much of it is gone (`share`), or is null when the file is whole. With `photo_id` the result is recorded, so damaged_photos lists it. Previews already run this check for every RAW they render. About a second per RAW.",
+            input_schema: json!({ "type": "object", "properties": {
+                "path": { "type": "string", "description": "Absolute path of a RAW file" },
+                "photo_id": id } }),
+            read_only: false,
+        },
+        ToolSpec {
+            name: "damaged_photos",
+            description: "Photos whose RAW data turns to noise or another photo partway down (found when their preview was rendered, or by check_raw): usually a sign the memory card they came from is failing. Each with `from` and `share` as check_raw gives them.",
+            input_schema: json!({ "type": "object", "properties": { "shoot_id": id } }),
+            read_only: true,
+        },
+        ToolSpec {
             name: "scan_folder",
-            description: "List the photos in a folder or on a card without importing them: path, name, size, capture time, camera, and whether the Library already has each one (same name, size and capture time). A RAW+JPEG frame is one entry, the RAW, with its JPEG beside it, as Import makes it one Photo. `shoots` splits the new photos into proposed Shoots wherever the camera sat idle for an hour or more (a stray frame joins the nearer Shoot), each with a name and the indexes of its photos; import each with import_folder's `files` and `shoot_name`. Fast: reads only file headers.",
+            description: "List the photos in a folder or on a card without importing them: path, name, size, capture time, camera, and whether the Library already has each one (same name, size and capture time). A RAW+JPEG frame is one entry, the RAW, with its JPEG beside it, as Import makes it one Photo. `shoots` splits the new photos into proposed Shoots wherever the camera sat idle for an hour or more (a stray frame joins the nearer Shoot), each with a name and the indexes of its photos; import each with import_folder's `files` and `shoot_name`. A file whose first bytes aren't a photo's has `damaged` (why) and is left out of `new` and `shoots`; `damaged` counts them. Fast: reads only file headers.",
             input_schema: json!({ "type": "object", "required": ["folder"], "properties": {
                 "folder": { "type": "string", "description": "Absolute path, e.g. a card from find_cards" } } }),
             read_only: true,
@@ -205,173 +220,8 @@ impl Tools {
                     .collect::<Vec<_>>())
             }
             "import_folder" => {
-                let mut tool = args.clone();
-                if let Some(o) = tool.as_object_mut() {
-                    o.remove("resume_run");
-                }
-                let a: ImportFolder = parse(args)?;
-                let folder = Path::new(&a.folder);
-                let since = crate::library::time::now();
-                // A resumable run, so a quit, crash or closed lid mid-Import finishes into
-                // the same Shoot on the next start ([`crate::jobs::queue_orphaned_runs`]).
-                let (run, resume) = match a.resume_run {
-                    Some(id) => {
-                        let r = lib.run(id)?;
-                        let shoot = r.args.get("shoot_id").and_then(Value::as_i64);
-                        let resume = shoot
-                            .filter(|s| {
-                                lib.shoots().is_ok_and(|all| all.iter().any(|x| x.id == *s))
-                            })
-                            .map(|shoot_id| crate::library::ImportResume {
-                                shoot_id,
-                                copy_dir: r
-                                    .args
-                                    .get("copy_dir")
-                                    .and_then(Value::as_str)
-                                    .map(|d| lib.resolve(d)),
-                            });
-                        (id, resume)
-                    }
-                    None => {
-                        let name = folder
-                            .file_name()
-                            .map_or_else(|| a.folder.clone(), |n| n.to_string_lossy().into_owned());
-                        let label =
-                            format!("Importing {}", a.shoot_name.as_deref().unwrap_or(&name));
-                        (
-                            lib.start_run("import", &label, &json!({ "tool": tool }), 0)?,
-                            None,
-                        )
-                    }
-                };
-                if !folder.is_dir() && a.resume_run.is_some() {
-                    // The card isn't connected: it resumes once it is.
-                    lib.set_run_status(run, "paused", Some("card"))?;
-                    return one(json!({ "run_id": run, "waiting": "card" }));
-                }
-                lib.set_run_status(run, "running", None)?;
-                let awake = format!("run:{run}");
-                crate::power::hold_awake(&awake, true);
-                let report = lib.import(
-                    folder,
-                    &ImportOptions {
-                        shoot_name: a.shoot_name,
-                        files: a.files.map(|f| f.into_iter().map(PathBuf::from).collect()),
-                        raw_only: a.raw_only,
-                        copy: a.copy.unwrap_or_else(|| is_on_card(folder)),
-                        run: Some(run),
-                        resume,
-                        ..Default::default()
-                    },
-                );
-                crate::power::hold_awake(&awake, false);
-                let report = match report {
-                    Ok(r) => r,
-                    Err(e) => {
-                        let _ = lib.set_run_status(run, "stopped", Some(&e.0));
-                        return Err(e);
-                    }
-                };
-                if report.card_gone {
-                    // The card went away part way (ejected, or the lid closed on a reader
-                    // that unmounts): the rest comes in when it is back.
-                    lib.set_run_status(run, "paused", Some("card"))?;
-                    return one(report);
-                }
-                lib.set_run_status(run, "done", None)?;
-                // RAWs come in showing the camera's preview; Argus's own render follows on
-                // the background Queue at the Compute level.
-                if let (Some(shoot), 1..) = (report.shoot_id, report.camera_previews) {
-                    jobs::enqueue(
-                        &mut lib,
-                        "render_previews",
-                        &json!({ "shoot_id": shoot }),
-                        None,
-                        None,
-                    )?;
-                }
-                // The specialist models' Facts, after the previews they're read from.
-                if let Some(shoot) = report.shoot_id {
-                    crate::analyzers::enqueue(&mut lib, Some(shoot), None)?;
-                }
-                // Auto first, so the cull and Suggestions see the toned Photos. A failed
-                // Auto leaves the Import as it is.
-                if let (Some(shoot), true) = (report.shoot_id, a.auto) {
-                    let auto = lib
-                        .begin_batch(Author::Person, "Auto on import")
-                        .and_then(|b| {
-                            let a = AutoEdit {
-                                photo_ids: None,
-                                shoot_id: Some(shoot),
-                                compute: None,
-                                fixes: None,
-                            };
-                            auto_edit(&mut lib, a, Some(b))
-                        });
-                    if let Err(e) = auto {
-                        eprintln!("argus import: Auto failed: {e}");
-                    }
-                }
-                // The new Shoot goes to every Backup place set to back up after Import.
-                if let Some(shoot) = report.shoot_id {
-                    let after: Vec<String> = lib
-                        .backup_places()?
-                        .into_iter()
-                        .filter(|p| {
-                            p.when == crate::library::BackupWhen::AfterImport && p.available()
-                        })
-                        .map(|p| p.id)
-                        .collect();
-                    let name = lib
-                        .shoots()?
-                        .into_iter()
-                        .find(|s| s.id == shoot)
-                        .map(|s| s.name);
-                    for id in after {
-                        super::backup::queue_backups(
-                            &mut lib,
-                            &super::backup::RunBackup {
-                                id: Some(id),
-                                shoot_id: Some(shoot),
-                                why: Some(match &name {
-                                    Some(n) => format!("Import · {n}"),
-                                    None => "Import".into(),
-                                }),
-                                ..Default::default()
-                            },
-                        )?;
-                    }
-                }
-                // Queued here rather than by the caller, so the app can leave the dialog
-                // (and reload into the new Shoot) while the Import still runs.
-                if let Some(shoot) = report.shoot_id {
-                    let kinds = [
-                        // The rules' cull runs at once; a model's waits like other model work.
-                        (
-                            match cull::check(None) {
-                                cull::Check::Rules => "check_shoot",
-                                cull::Check::Model => "cull_shoot",
-                            },
-                            a.cull,
-                        ),
-                        ("suggest_shoot", a.suggest.unwrap_or(a.cull)),
-                        ("tag_photos", a.tag.unwrap_or(a.cull)),
-                    ];
-                    let mut args = json!({ "shoot_id": shoot });
-                    if let Some(p) = &a.provider {
-                        args["provider"] = json!(p);
-                    }
-                    for (kind, _) in kinds.iter().filter(|(_, on)| *on) {
-                        // Keywords wait behind the keepers' Suggestions: those are what the
-                        // person comes back to edit.
-                        let priority = (*kind == "tag_photos").then_some(jobs::PRIORITY_KEYWORDS);
-                        jobs::enqueue(&mut lib, kind, &args, priority, None)?;
-                    }
-                    if a.prepare.unwrap_or(a.suggest.unwrap_or(a.cull)) {
-                        crate::prepare::start(&mut lib, shoot, &since)?;
-                    }
-                }
-                one(report)
+                let req: super::import::ImportRequest = parse(args)?;
+                one(super::import::import_files(&mut lib, req)?)
             }
             "estimate_import" => {
                 let a: EstimateImport = parse(args)?;
@@ -405,6 +255,15 @@ impl Tools {
                 one(lib.relink(Path::new(&a.folder))?)
             }
             "find_cards" => one(crate::library::find_cards()),
+            "check_raw" => {
+                let damage = match (args["photo_id"].as_i64(), args["path"].as_str()) {
+                    (Some(id), _) => lib.check_integrity(id)?,
+                    (None, Some(path)) => crate::integrity::check(&crate::decode(Path::new(path))?),
+                    _ => return Err(Error("check_raw: needs `path` or `photo_id`".into())),
+                };
+                one(json!({ "damage": damage }))
+            }
+            "damaged_photos" => one(lib.damaged_photos(args["shoot_id"].as_i64())?),
             "scan_folder" => {
                 let a: ScanFolder = parse(args)?;
                 one(lib.scan(Path::new(&a.folder))?)
@@ -466,34 +325,6 @@ struct MovePhotos {
 struct RenameShoot {
     shoot_id: ShootId,
     name: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ImportFolder {
-    folder: String,
-    shoot_name: Option<String>,
-    files: Option<Vec<String>>,
-    #[serde(default)]
-    raw_only: bool,
-    copy: Option<bool>,
-    /// Queue an AI cull once the Photos are in.
-    #[serde(default)]
-    cull: bool,
-    /// Queue edit Suggestions once the Photos are in (default: as `cull`).
-    suggest: Option<bool>,
-    /// Queue the AI's captions and Keywords once the Photos are in (default: as `cull`).
-    tag: Option<bool>,
-    /// Lightroom's Auto on every new Photo, as one batch of the person's (⌘Z undoes it).
-    #[serde(default)]
-    auto: bool,
-    /// The model the queued cull and Suggestions use (default: ARGUS_PROVIDER, else Ollama).
-    provider: Option<String>,
-    /// Then Prepare the new Shoot ([`crate::prepare`]): its heavy work now, at Full, keeping
-    /// the Mac awake (default: as `suggest`).
-    prepare: Option<bool>,
-    /// The Queue's `resume_run`: carry on the run a quit or crash interrupted.
-    resume_run: Option<i64>,
 }
 
 #[derive(Deserialize)]

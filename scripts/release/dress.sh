@@ -8,7 +8,7 @@ set -euo pipefail
 TAG="${1:?usage: $0 vX.Y.Z}"
 VERSION="${TAG#v}"
 RELEASE_REPO=${RELEASE_REPO:-gregorymfoster/argus-releases}
-cd "$(git rev-parse --show-toplevel)"
+cd "$(dirname "$0")/../.."  # Argus root inside Hydra
 
 # One line per asset: id, name, sha256.
 assets=$(gh api "repos/$RELEASE_REPO/releases/tags/$TAG" --jq '.assets[] | [.id, .name, ((.digest // "") | sub("^sha256:"; ""))] | @tsv')

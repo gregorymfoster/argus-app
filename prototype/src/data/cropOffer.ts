@@ -6,7 +6,7 @@
 import { useMemo } from 'react';
 import { toast } from 'sonner';
 import { acceptMany, dismissSuggestion, useShootTakes } from './suggestions';
-import { undoBatch } from './liveAgent';
+import { undoBatch } from './batches';
 import type { Suggestion } from '../domain/types';
 
 /** The start of an offer's title (`crop_offer::PREFIX`). */

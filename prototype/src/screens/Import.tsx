@@ -11,13 +11,13 @@ import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { ProgressBar, eta, useEngineTask, useTimedEstimate } from '../ui/Progress';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/menu';
-import { Check, ChevronDown, ChevronRight, Folder, HardDrive, Plus, RotateCw, Sparkles, X } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, FileWarning, Folder, HardDrive, ImageOff, Plus, RotateCw, Sparkles, X } from 'lucide-react';
 import { gapText, shootGroups, timeRange } from '../domain/splits';
 import { useHotkeys } from 'react-hotkeys-hook';
 import { Kbd, MenuKeys, Seg } from '../ui/kit';
 import { usePref } from '../store/variants';
 import { bytes, libraryInfo, tidy } from '../data/libraries';
-import { LIVE, PROVIDERS, chosenProvider, estimateImport, formatShootName, importSeconds, type ImportEstimate, findCards, liveImport, scanFolder, suggestName, thumbnail, type Card, type NameSuggestion, type Scan, type ScannedPhoto } from '../data/live';
+import { LIVE, PROVIDERS, listShoots, type ShootRow, chosenProvider, estimateImport, formatShootName, importSeconds, type ImportEstimate, findCards, importFailureText, liveImport, scanFolder, suggestName, thumbnail, type Card, type NameSuggestion, type Scan, type ScannedPhoto } from '../data/live';
 import { pickFolder } from '../data/backend';
 import { whileShown } from '../data/poll';
 
@@ -72,8 +72,8 @@ function LiveImportDialog({ open, autoCull, setAutoCull }: ImportProps) {
   const [aiNamePref] = usePref<'1' | '0'>('import-ai-name', '1');
   // Menus here are controlled: the dialog sees Esc first (Radix keeps two layer stacks),
   // so it closes the open menu instead of itself.
-  const [menu, setMenu] = useState<'source' | 'show' | null>(null);
-  const menuProps = (m: 'source' | 'show') => ({ open: menu === m, onOpenChange: (o: boolean) => setMenu(o ? m : null) });
+  const [menu, setMenu] = useState<'source' | 'show' | 'dest' | null>(null);
+  const menuProps = (m: 'source' | 'show' | 'dest') => ({ open: menu === m, onOpenChange: (o: boolean) => setMenu(o ? m : null) });
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   // RAW+JPEG frames are one Photo either way; RAW only (Greg's default) leaves the JPEG behind.
@@ -95,6 +95,13 @@ function LiveImportDialog({ open, autoCull, setAutoCull }: ImportProps) {
   const [namingShoots, setNamingShoots] = useState(false);
   const [dropOn, setDropOn] = useState<number | null>(null);
   const [thumb, setThumb] = useState(150);
+  // Where the photos go: a new Shoot (the default) or one already in the Library, as Lightroom's "Add to".
+  const [shootList, setShootList] = useState<ShootRow[]>([]);
+  const [addTo, setAddTo] = useState<number | null>(null);
+  useEffect(() => {
+    if (open) void listShoots().then((l) => setShootList(l.slice().reverse()), () => {});
+  }, [open]);
+  const addToShoot = shootList.find((s) => s.id === addTo);
   const [recent] = useState(recentFolders);
   const [libraryRoot, setLibraryRoot] = useState<string | null>(null);
   useEffect(() => {
@@ -131,7 +138,7 @@ function LiveImportDialog({ open, autoCull, setAutoCull }: ImportProps) {
     try {
       const s = await scanFolder(path);
       setScan(s);
-      setChosen(new Set(s.photos.filter((p) => !p.imported).map((p) => p.path)));
+      setChosen(new Set(s.photos.filter((p) => !p.imported && !p.damaged).map((p) => p.path)));
       setRemoved(new Set());
       setMoved(new Map());
       setShootNames({});
@@ -166,7 +173,7 @@ function LiveImportDialog({ open, autoCull, setAutoCull }: ImportProps) {
 
   // Name the Shoot from what's new on the card, unless Greg has typed one.
   const proposals = scan?.shoots ?? [];
-  const splitting = splitOn && show === 'new' && proposals.length > 1;
+  const splitting = splitOn && show === 'new' && proposals.length > 1 && addTo == null;
   useEffect(() => {
     if (!scan) return;
     if (scan.photos.length === 0 || splitting) return setNaming('idle');
@@ -207,13 +214,15 @@ function LiveImportDialog({ open, autoCull, setAutoCull }: ImportProps) {
   }, [scan, splitting, askAgain]);
 
   const photos = scan?.photos ?? [];
-  const fresh = photos.filter((p) => !p.imported);
-  const visible = show === 'new' ? fresh : photos;
-  const files = visible.filter((p) => chosen.has(p.path)).map((p) => p.path);
+  // Damaged files show (so the card's problem is seen) but are never counted or ticked.
+  const fresh = photos.filter((p) => !p.imported && !p.damaged);
+  const visible = show === 'new' ? photos.filter((p) => !p.imported) : photos;
+  const importable = visible.filter((p) => !p.damaged);
+  const files = importable.filter((p) => chosen.has(p.path)).map((p) => p.path);
   const setMany = (list: ScannedPhoto[], on: boolean) =>
     setChosen((cur) => {
       const next = new Set(cur);
-      for (const p of list) on ? next.add(p.path) : next.delete(p.path);
+      for (const p of list) if (!p.damaged) on ? next.add(p.path) : next.delete(p.path);
       return next;
     });
   const setAll = (on: boolean) => setMany(visible, on);
@@ -256,6 +265,7 @@ function LiveImportDialog({ open, autoCull, setAutoCull }: ImportProps) {
     if (picked) choose(picked);
   };
   const toggle = (path: string) =>
+    !scan?.photos.find((p) => p.path === path)?.damaged &&
     setChosen((cur) => {
       const next = new Set(cur);
       if (next.has(path)) next.delete(path);
@@ -270,9 +280,11 @@ function LiveImportDialog({ open, autoCull, setAutoCull }: ImportProps) {
     try {
       // Format what's in the field now, not the preview, which may lag a keystroke behind.
       const shoot = name.trim() ? await formatShootName(name, firstCapture).catch(() => name.trim()) : null;
-      const shoots = shootsToImport ? await Promise.all(shootsToImport.map(async (g) => ({ ...g, shoot_name: await formatShootName(g.shoot_name, null).catch(() => g.shoot_name) }))) : undefined;
-      const r = await liveImport(folder, shoot, autoCull, files, rawOnly, copy, estimate?.original_bytes, autoTone, suggest, shoots, walkedAway ? '#/work' : '#/cull');
-      if (r.shoot_id == null) setNote(`Nothing new: all ${r.duplicates} photos are already in the Library.`);
+      // Each Shoot is dated by its own first frame, as its header shows, never by today.
+      const shoots = shootsToImport && addTo == null ? await Promise.all(shootsToImport.map(async ({ captured_at, ...g }) => ({ ...g, shoot_name: await formatShootName(g.shoot_name, captured_at).catch(() => g.shoot_name) }))) : undefined;
+      const r = await liveImport(folder, shoot, autoCull, files, rawOnly, copy, estimate?.original_bytes, autoTone, suggest, shoots, walkedAway ? '#/work' : '#/cull', addTo ?? undefined);
+      if (r.failed.length > 0) setNote(importFailureText(r.failed));
+      else if (r.shoot_id == null) setNote(`Nothing new: all ${r.duplicates} photos are already in the Library.`);
     } catch (e) {
       setNote(String(e));
     } finally {
@@ -285,11 +297,39 @@ function LiveImportDialog({ open, autoCull, setAutoCull }: ImportProps) {
   const sourceName = folder ? (card ? card.name : tidy(folder)) : cards === null ? 'Looking for a memory card…' : 'No memory card';
   const sourceMeta = folder ? [camera, scan ? `${scan.photos.length} photos` : scanning ? 'reading…' : null].filter(Boolean).join(' · ') : cards === null ? '' : 'choose a folder';
   const groups = splitting
-    ? shootGroups(photos, proposals, removed, moved).map((g) => ({ day: `shoot-${g.key}`, label: shootNames[g.key] ?? g.proposed, photos: g.photos, shoot: g }))
+    ? distinctLabels(shootGroups(photos, proposals, removed, moved).map((g) => ({ day: `shoot-${g.key}`, label: shootNames[g.key] ?? g.proposed, photos: g.photos, shoot: g })))
     : byDay(visible).map((g) => ({ ...g, shoot: null }));
   const shootsToImport = splitting
-    ? groups.map((g) => ({ shoot_name: g.label, files: g.photos.filter((p) => chosen.has(p.path)).map((p) => p.path) })).filter((g) => g.files.length > 0)
+    ? groups.map((g) => ({ shoot_name: g.label, captured_at: g.photos.find((p) => p.captured_at)?.captured_at ?? null, files: g.photos.filter((p) => chosen.has(p.path)).map((p) => p.path) })).filter((g) => g.files.length > 0)
     : null;
+  // The whole card's tick count and keys: on the split bar when there is one, else on its own bar
+  // over several days, and in the group's head only when there is just the one group (2026-11-09:
+  // in the first Shoot's head it read as that Shoot's).
+  const splitBar = proposals.length > 1 && show === 'new' && addTo == null;
+  const countsIn: 'split' | 'bar' | 'group' = splitBar ? 'split' : groups.length > 1 ? 'bar' : 'group';
+  const counts = scan && (
+    <span className="imp-keys" data-testid="import-counts">
+      <span className="muted">
+        {files.length} of {importable.length} ticked
+        {scan!.imported > 0 && show === 'new' ? ` · ${scan!.imported} already in, hidden` : ''}
+      </span>
+      <span>
+        <Kbd quiet>⌘</Kbd>
+        <Kbd quiet>A</Kbd>{' '}
+        <button className="import-link" onClick={() => setAll(true)} disabled={busy} data-testid="import-check-all">
+          all
+        </button>
+        {' · '}
+        <button className="import-link" onClick={() => setAll(false)} disabled={busy} data-testid="import-uncheck-all">
+          none
+        </button>
+      </span>
+      <span>
+        <Kbd quiet>space</Kbd> toggle
+      </span>
+      <span>pinch to resize</span>
+    </span>
+  );
   const model = PROVIDERS.find((x) => x.id === chosenProvider());
   const namedBy = typeof naming === 'object' && naming.by === 'ai' && !typed ? `Named by ${modelName(model?.model ?? model?.label ?? 'AI')} from ${Math.min(4, fresh.length || photos.length)} photos` : null;
   const into = savedAs && libraryRoot ? `into ${tidy(libraryRoot)}/originals/${savedAs}/` : null;
@@ -453,12 +493,13 @@ function LiveImportDialog({ open, autoCull, setAutoCull }: ImportProps) {
           </button>
         </header>
 
-        {proposals.length > 1 && show === 'new' && (
+        {splitBar && (
           <div className="imp-split" data-testid="import-split-bar">
             <Sparkles size={12} className="ai-icon" />
             <span className="imp-split-lead">{splitting ? `Split into ${groups.length} Shoots` : `${proposals.length} outings on this card`}</span>
             <span className="muted imp-split-why">{splitting ? 'by gaps in capture time. Drag a photo to another Shoot, or remove a Split.' : 'Importing as one Shoot.'}</span>
             <span className="grow" />
+            {counts}
             <Seg
               quiet
               label="One Shoot or split"
@@ -469,6 +510,12 @@ function LiveImportDialog({ open, autoCull, setAutoCull }: ImportProps) {
                 { value: 'split', label: `Split · ${proposals.length - removed.size}` },
               ]}
             />
+          </div>
+        )}
+        {countsIn === 'bar' && counts && (
+          <div className="imp-split">
+            <span className="grow" />
+            {counts}
           </div>
         )}
         <div className="imp-body" ref={gridRef}>
@@ -483,6 +530,12 @@ function LiveImportDialog({ open, autoCull, setAutoCull }: ImportProps) {
               <Button onClick={pickOther} data-testid="import-folder-empty">
                 <Folder size={13} /> Choose a folder <MenuKeys keys={['⌘', 'O']} />
               </Button>
+            </div>
+          )}
+          {scan && scan.damaged > 0 && (
+            <div className="imp-pad imp-damaged" role="status" data-testid="import-damaged-note">
+              <FileWarning size={13} />
+              {scan.damaged} file{scan.damaged > 1 ? 's' : ''} on this card {scan.damaged > 1 ? 'are' : 'is'} damaged and can't be imported. The card may be failing: import the rest, keep the card, and don't format it until you've checked {scan.damaged > 1 ? 'those' : 'that one'} on the camera.
             </div>
           )}
           {note && (
@@ -529,7 +582,7 @@ function LiveImportDialog({ open, autoCull, setAutoCull }: ImportProps) {
                 )}
                 <div className="imp-group-head">
                   <Checkbox
-                    checked={ticked === g.photos.length ? true : ticked ? 'indeterminate' : false}
+                    checked={ticked === g.photos.filter((p) => !p.damaged).length ? true : ticked ? 'indeterminate' : false}
                     onCheckedChange={(c) => setMany(g.photos, c === true)}
                     disabled={busy}
                     aria-label={`Tick every photo from ${g.label}`}
@@ -558,36 +611,16 @@ function LiveImportDialog({ open, autoCull, setAutoCull }: ImportProps) {
                       </span>
                     </>
                   )}
-                  {gi === 0 && (
+                  {gi === 0 && countsIn === 'group' && (
                     <>
                       <span className="grow" />
-                      <span className="imp-keys" data-testid="import-counts">
-                        <span className="muted">
-                          {files.length} of {visible.length} ticked
-                          {scan!.imported > 0 && show === 'new' ? ` · ${scan!.imported} already in, hidden` : ''}
-                        </span>
-                        <span>
-                          <Kbd quiet>⌘</Kbd>
-                          <Kbd quiet>A</Kbd>{' '}
-                          <button className="import-link" onClick={() => setAll(true)} disabled={busy} data-testid="import-check-all">
-                            all
-                          </button>
-                          {' · '}
-                          <button className="import-link" onClick={() => setAll(false)} disabled={busy} data-testid="import-uncheck-all">
-                            none
-                          </button>
-                        </span>
-                        <span>
-                          <Kbd quiet>space</Kbd> toggle
-                        </span>
-                        <span>pinch to resize</span>
-                      </span>
+                      {counts}
                     </>
                   )}
                 </div>
                 <div className="import-grid" data-testid="import-grid" style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${Math.round(thumb)}px, 1fr))` }}>
                   {g.photos.map((p) => (
-                    <ScanTile key={p.path} photo={p} on={chosen.has(p.path)} onToggle={() => toggle(p.path)} onFocus={() => setFocused(p.path)} disabled={busy} draggable={!!sh} />
+                    <ScanTile key={p.path} photo={p} on={chosen.has(p.path)} changed={chosen.has(p.path) !== (!p.imported && !p.damaged)} onToggle={() => toggle(p.path)} onFocus={() => setFocused(p.path)} disabled={busy} draggable={!!sh} />
                   ))}
                 </div>
               </section>
@@ -596,7 +629,14 @@ function LiveImportDialog({ open, autoCull, setAutoCull }: ImportProps) {
         </div>
 
         <footer className="imp-foot">
-          {splitting ? (
+          {addToShoot ? (
+            <div className="imp-row" data-testid="import-add-to-note">
+              <span className="imp-label">Shoot</span>
+              <span className="imp-hint">
+                Adding {files.length} to <span className="mono">{addToShoot.name}</span>, which keeps its name and originals folder
+              </span>
+            </div>
+          ) : splitting ? (
             <div className="imp-row" data-testid="import-split-names">
               <span className="imp-label">Shoots</span>
               {namingShoots ? (
@@ -671,6 +711,28 @@ function LiveImportDialog({ open, autoCull, setAutoCull }: ImportProps) {
               <Checkbox checked={autoTone} onCheckedChange={(c) => setAutoTone(c === true)} disabled={busy} data-testid="import-auto-tone" />
               Auto tone
             </label>
+            <DropdownMenu {...menuProps('dest')}>
+              <DropdownMenuTrigger asChild>
+                <button className="import-pick" disabled={busy} data-testid="import-dest" title={addToShoot ? `Adding to ${addToShoot.name}` : 'Where the photos go'}>
+                  <span className="muted">Add to</span> <span className="imp-dest-name">{addToShoot ? addToShoot.name : 'New Shoot'}</span>
+                  <ChevronDown size={12} />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" className="max-h-[320px] min-w-[260px] overflow-y-auto" data-testid="import-dest-menu">
+                <DropdownMenuItem onSelect={() => setAddTo(null)} data-testid="import-dest-new">
+                  New Shoot <span className="grow" /> {addTo == null && <Check size={13} />}
+                </DropdownMenuItem>
+                {shootList.length > 0 && <div className="menu-label">Existing Shoots</div>}
+                {shootList.map((s) => (
+                  <DropdownMenuItem key={s.id} onSelect={() => setAddTo(s.id)} data-testid="import-dest-shoot">
+                    <span className="mono">{s.name}</span>
+                    <span className="grow" />
+                    <span className="mono faint">{s.photos}</span>
+                    {addTo === s.id && <Check size={13} />}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
             <span className="grow" />
             {busy ? (
               <div style={{ width: 320 }}>
@@ -683,7 +745,7 @@ function LiveImportDialog({ open, autoCull, setAutoCull }: ImportProps) {
               </span>
             ) : (
               estimate && (
-                <span className={`mono imp-space ${tooBig ? 'too-big' : ''}`} data-testid="import-space">
+                <span className={`mono imp-space ${tooBig ? 'too-big' : ''}`} data-testid="import-space" title={estimate.free_bytes != null ? `${bytes(estimate.needed_bytes)} of ${bytes(estimate.free_bytes)} free` : undefined}>
                   {tooBig ? 'Not enough room: ' : ''}
                   {estimate.photos} photos · {bytes(estimate.needed_bytes)} · {eta(importSeconds(estimate.original_bytes, copy))}
                   {estimate.free_bytes != null && (
@@ -691,7 +753,7 @@ function LiveImportDialog({ open, autoCull, setAutoCull }: ImportProps) {
                       <span className="imp-disk" title={`${bytes(estimate.needed_bytes)} of ${bytes(estimate.free_bytes)} free`}>
                         <span style={{ width: `${Math.min(100, Math.max(2, (100 * estimate.needed_bytes) / estimate.free_bytes))}%` }} />
                       </span>
-                      {bytes(estimate.free_bytes)} free
+                      <span className="imp-free">{bytes(estimate.free_bytes)} free</span>
                     </>
                   )}
                 </span>
@@ -701,7 +763,7 @@ function LiveImportDialog({ open, autoCull, setAutoCull }: ImportProps) {
               Cancel <Kbd quiet>esc</Kbd>
             </Button>
             <Button variant="default" onClick={() => void run()} disabled={!canImport} data-testid="import-start" title={prepareCard ? 'Import, then prepare: previews, AI flags, edits and denoise for the likely keepers' : undefined}>
-              {busy ? 'Importing…' : `${prepareCard ? 'Import and prepare' : 'Import'} ${files.length}${shootsToImport ? ` into ${shootsToImport.length} Shoots` : ''}`} {!busy && <Kbd>↵</Kbd>}
+              {busy ? 'Importing…' : `${prepareCard ? 'Import and prepare' : 'Import'} ${files.length}${shootsToImport && addTo == null ? ` into ${shootsToImport.length} Shoots` : ''}`} {!busy && <Kbd>↵</Kbd>}
             </Button>
           </div>
         </footer>
@@ -711,6 +773,17 @@ function LiveImportDialog({ open, autoCull, setAutoCull }: ImportProps) {
 }
 
 /** Photos grouped by the day they were taken, newest day first (undated last). */
+/** Split Shoots never share a name: a repeat gets -2, -3 (the model named two outings
+ *  "Spring Walk" and the Library got two identical Shoots, 2026-11-07). */
+function distinctLabels<T extends { label: string }>(groups: T[]): T[] {
+  const seen = new Map<string, number>();
+  return groups.map((g) => {
+    const n = (seen.get(g.label) ?? 0) + 1;
+    seen.set(g.label, n);
+    return n === 1 ? g : { ...g, label: `${g.label}-${n}` };
+  });
+}
+
 function byDay(photos: ScannedPhoto[]): { day: string; label: string; photos: ScannedPhoto[] }[] {
   const days = new Map<string, ScannedPhoto[]>();
   for (const p of photos) {
@@ -747,28 +820,29 @@ function rememberFolder(path: string, count: number) {
 }
 
 /** One file on the card: its embedded preview once it scrolls into view, and a tick. */
-function ScanTile({ photo, on, onToggle, onFocus, disabled, draggable = false }: { photo: ScannedPhoto; on: boolean; onToggle: () => void; onFocus: () => void; disabled: boolean; draggable?: boolean }) {
+function ScanTile({ photo, on, changed = false, onToggle, onFocus, disabled, draggable = false }: { photo: ScannedPhoto; on: boolean; changed?: boolean; onToggle: () => void; onFocus: () => void; disabled: boolean; draggable?: boolean }) {
   const ref = useRef<HTMLButtonElement>(null);
   const [src, setSrc] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
   useEffect(() => {
     const el = ref.current;
-    if (!el) return;
+    if (!el || photo.damaged) return;
     let live = true;
     const io = new IntersectionObserver((entries) => {
       if (!entries.some((e) => e.isIntersecting)) return;
       io.disconnect();
-      queueThumb(photo.path).then((s) => live && setSrc(s), () => {});
+      queueThumb(photo.path).then((s) => live && setSrc(s), () => live && setFailed(true));
     });
     io.observe(el);
     return () => {
       live = false;
       io.disconnect();
     };
-  }, [photo.path]);
+  }, [photo.path, photo.damaged]);
   return (
     <button
       ref={ref}
-      className={`import-tile ${on ? 'on' : ''} ${photo.imported ? 'imported' : ''}`}
+      className={`import-tile ${on ? 'on' : ''} ${changed ? 'changed' : ''} ${photo.imported ? 'imported' : ''} ${photo.damaged ? 'damaged' : ''}`}
       onClick={() => {
         onFocus();
         onToggle();
@@ -778,13 +852,28 @@ function ScanTile({ photo, on, onToggle, onFocus, disabled, draggable = false }:
       draggable={draggable && !disabled}
       onDragStart={draggable ? (e) => (e.dataTransfer.setData('text/x-argus-path', photo.path), (e.dataTransfer.effectAllowed = 'move')) : undefined}
       aria-pressed={on}
-      title={photo.file_name}
+      title={photo.damaged ? `${photo.file_name}: ${photo.damaged}` : photo.file_name}
       data-testid="import-tile"
+      data-damaged={photo.damaged ? true : undefined}
       data-imported={photo.imported || undefined}
     >
       <span className="import-ph">
-        {src ? <img src={src} alt="" draggable={false} /> : <span className="import-tile-blank" />}
-        <span className="import-tick">{on && <Check size={11} strokeWidth={3} />}</span>
+        {photo.damaged ? (
+          <span className="import-bad" data-testid="import-tile-damaged">
+            <FileWarning size={18} />
+            Damaged
+          </span>
+        ) : src ? (
+          <img src={src} alt="" draggable={false} />
+        ) : failed ? (
+          <span className="import-bad" title="Argus couldn't read this file's preview" data-testid="import-tile-unreadable">
+            <ImageOff size={18} />
+            Can't read
+          </span>
+        ) : (
+          <span className="import-tile-blank" />
+        )}
+        {!photo.damaged && <span className="import-tick">{on && <Check size={11} strokeWidth={3} />}</span>}
         {photo.imported ? <span className="import-tag">Imported</span> : photo.jpeg && <span className="import-tag">RAW+JPEG</span>}
       </span>
       <span className="import-name mono">{photo.file_name}</span>

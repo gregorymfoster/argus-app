@@ -55,10 +55,13 @@ pub use places::{
     find_places, Copies, Estimate as BackupEstimate, Found as FoundPlace, Kind as PlaceKind, Place,
     PlaceStatus, Report as BackupReport, When as BackupWhen,
 };
-pub use previews::PreviewReport;
+pub use previews::{DamagedPhoto, PreviewReport};
 pub use ratings::{BestPhoto, CullState};
 pub use remove::{Removal, RemoveReport, RestoreReport, TRASH_FILE};
-pub use runs::{alive as process_alive, ItemState, Run, RunId};
+pub use runs::{
+    alive as process_alive, awake_name, ItemState, LiveRun, PauseNote, Run, RunEnd, RunId,
+    RunStatus, INTERRUPTED,
+};
 pub use scan::{find_cards, is_on_card, Card, Scan, ScanShoot, ScannedPhoto};
 pub use search::{Album, Hit as SearchHit};
 pub use shoots::{MoveTo, PhotoMoveReport, RenameReport};

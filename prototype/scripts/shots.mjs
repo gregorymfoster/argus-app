@@ -141,18 +141,6 @@ await shot('03d4-cull-pinched-large', '#/cull', {
     await p.waitForTimeout(600);
   },
 });
-await shot('03e-agent-provider-menu', '#/cull', {
-  act: async (p) => {
-    await p.getByTestId('provider').click();
-    await p.waitForTimeout(300);
-    // Each option's title and note stay inside its own row (they overlapped, Greg 2026-10-18).
-    const rows = await p.locator('[role=menuitem]').evaluateAll((els) => els.map((e) => [e.getBoundingClientRect(), e.scrollHeight - e.clientHeight]));
-    rows.forEach(([r, spill], i) => {
-      if (spill > 0) throw new Error(`provider option ${i} spills out of its row`);
-      if (i && r.top < rows[i - 1][0].bottom - 0.5) throw new Error(`provider option ${i} overlaps the one above`);
-    });
-  },
-});
 await shot('03f-zoom-80', '#/cull', { zoom: 0.8 });
 await shot('03g-zoom-125', '#/cull', { zoom: 1.25 });
 await shot('03h-zoom-125-edit', '#/edit/p15', { zoom: 1.25 });
@@ -240,19 +228,28 @@ await shot('05g-export-mode', '#/cull', {
     await p.waitForTimeout(900);
   },
 });
+// The demo starts with no Look: tune the first Pick in Edit (D), then Sync to Look, the way a
+// person makes one now the Agent that built Looks from words is gone (2026-11-28).
+async function makeLook(p) {
+  await p.keyboard.press('d');
+  await p.getByRole('slider', { name: 'Exposure' }).first().waitFor();
+  await p.getByRole('slider', { name: 'Exposure' }).first().focus();
+  for (let i = 0; i < 6; i++) await p.keyboard.press('ArrowRight');
+  await p.getByRole('slider', { name: 'Temp' }).first().focus();
+  for (let i = 0; i < 4; i++) await p.keyboard.press('ArrowRight');
+  await p.evaluate(() => (location.hash = '#/look'));
+  await p.getByTestId('look-sync').click();
+  await p.waitForTimeout(600);
+}
+
 await shot('06-look-empty', '#/look');
 await shot('07-look-applied', '#/look', {
   act: async (p) => {
-    await p.getByRole('button', { name: /Warm, soft/ }).click();
-    await p.waitForTimeout(2600);
+    await makeLook(p);
   },
 });
 await shot('08-edit', '#/edit/p15', {
   act: async (p) => {
-    // Under Edit the Agent shows its suggestions once the composer has focus.
-    await p.getByPlaceholder(/A bit more on the face/).click();
-    await p.getByRole('button', { name: /Brighten her face/ }).click();
-    await p.waitForTimeout(3200);
     await p.keyboard.press('o');
     await p.waitForTimeout(300);
   },
@@ -261,13 +258,6 @@ await shot('08b-edit-suggestions', '#/edit/p15', {
   act: async (p) => {
     await p.keyboard.press('Tab');
     await p.keyboard.press('Tab');
-    await p.waitForTimeout(300);
-  },
-});
-await shot('09b-palette-ask', '#/cull', {
-  act: async (p) => {
-    await p.keyboard.press('Control+k');
-    await p.keyboard.type('which photos have closed eyes');
     await p.waitForTimeout(300);
   },
 });
@@ -797,8 +787,8 @@ await check('smoke-modes', async () => {
   const rows = await p.locator('.moment-row').count();
   if (rows < 10) throw new Error(`expected every moment in the rail, got ${rows}`);
   // Every Photo is in exactly one moment: the rail's frame counts add up to the Shoot.
-  const counts = await p.locator('.moment-row .moment-state').allTextContents();
-  const total = counts.reduce((a, c) => a + Number(c), 0);
+  const counts = await p.locator('.moment-row .moment-text .faint').allTextContents();
+  const total = counts.reduce((a, c) => a + Number(c.match(/\d+/)?.[0] ?? 0), 0);
   if (total !== 112) throw new Error(`moments cover ${total} of 112 Photos`);
   // Z keeps, ↵ moves on and counts the moment done.
   const before = await p.getByTestId('bursts-progress-count').textContent();
@@ -879,12 +869,12 @@ await check('smoke-cull-merge', async () => {
   await p.keyboard.press('n');
   await p.waitForTimeout(300);
   // From a Stack, show moments together until a second Stack is in view, then merge them.
-  for (let i = 0; i < 40 && !(await p.locator('.view-file').textContent())?.startsWith('Stack'); i++) await p.keyboard.press('Tab');
+  for (let i = 0; i < 40 && !(await p.locator('.view-file').textContent())?.includes('Stack of'); i++) await p.keyboard.press('Tab');
   for (let i = 0; i < 6 && !(await p.getByTestId('merge-stacks').count()); i++) {
     await p.keyboard.press('Shift+ArrowDown');
     await p.waitForTimeout(80);
   }
-  const stackFrames = await p.locator('.moment-band').evaluateAll((els) => els.filter((e) => e.textContent.startsWith('Stack')).reduce((a, e) => a + e.querySelectorAll('.burst-cell').length, 0));
+  const stackFrames = await p.locator('.moment-band').evaluateAll((els) => els.filter((e) => e.textContent.includes('Stack of')).reduce((a, e) => a + e.querySelectorAll('.burst-cell').length, 0));
   if (!(await p.getByTestId('merge-stacks').count())) throw new Error('no two Stacks to merge');
   const n = stackFrames;
   await p.keyboard.press('Shift+M');
@@ -902,7 +892,7 @@ await check('smoke-bursts-keep-and-next', async () => {
   await p.keyboard.press('n');
   await p.waitForTimeout(400);
   // Cull mode opens on the first moment; go to the first Stack.
-  for (let i = 0; i < 40 && !(await p.locator('.view-file').textContent())?.startsWith('Stack'); i++) await p.keyboard.press('Tab');
+  for (let i = 0; i < 40 && !(await p.locator('.view-file').textContent())?.includes('Stack of'); i++) await p.keyboard.press('Tab');
   const first = await p.locator('.view-file').textContent();
   const cells = p.locator('.burst-cell');
   const n = await cells.count();
@@ -920,7 +910,7 @@ await check('smoke-bursts-keep-and-next', async () => {
   if ((await p.getByTestId('bursts-progress').getAttribute('title'))?.startsWith('0 ')) throw new Error('progress did not move');
   // Two Picks of your own: Enter rejects the others.
   await p.keyboard.press('Tab');
-  for (let i = 0; i < 40 && !(await p.locator('.view-file').textContent())?.startsWith('Stack'); i++) await p.keyboard.press('Tab');
+  for (let i = 0; i < 40 && !(await p.locator('.view-file').textContent())?.includes('Stack of'); i++) await p.keyboard.press('Tab');
   await p.waitForTimeout(200);
   const ids2 = await p.locator('.burst-cell').evaluateAll((els) => els.map((e) => e.getAttribute('data-testid')));
   await p.keyboard.press('p');
@@ -941,7 +931,7 @@ await check('smoke-cull-flags-every-photo', async () => {
   const before = await count();
   if (!before) throw new Error('no unflagged count in the rail');
   // A run of singles with nothing picked: Enter rejects them all, so none stays Unflagged.
-  for (let i = 0; i < 40 && !(await p.locator('.view-file').textContent())?.startsWith('Singles'); i++) await p.keyboard.press('Tab');
+  for (let i = 0; i < 40 && !(await p.locator('.view-file').textContent())?.includes('single frames'); i++) await p.keyboard.press('Tab');
   const n = await p.locator('.burst-cell').count();
   await p.keyboard.press('Enter');
   await settled(p, 200, async () => {
@@ -950,7 +940,7 @@ await check('smoke-cull-flags-every-photo', async () => {
   // Skipped moments come back: Go to next lands on the first moment still unflagged.
   await p.getByTestId('next-unflagged').click();
   await settled(p, 200, async () => {
-    if (!/^(Single|Stack) 1 of/.test(await p.locator('.view-file').textContent())) throw new Error(`Go to next opened ${await p.locator('.view-file').textContent()}`);
+    if (!/^Moment 1 of/.test(await p.locator('.view-file').textContent())) throw new Error(`Go to next opened ${await p.locator('.view-file').textContent()}`);
   });
   // Leaving with Photos unflagged says how many.
   await p.keyboard.press('Escape');
@@ -1007,7 +997,7 @@ await check('smoke-cull-round-two', async () => {
   const title = async () => (await p.locator('.view-file').textContent()) ?? '';
   if (!(await title()).startsWith('Round 2 · ')) throw new Error(`Round 2 did not open: "${await title()}"`);
   if (!(await p.evaluate(() => location.hash)).startsWith('#/round/2')) throw new Error(`Round 2 is not in the URL: ${await p.evaluate(() => location.hash)}`);
-  const pool = (await p.locator('.moment-row .moment-state').allTextContents()).reduce((a, c) => a + Number(c), 0);
+  const pool = (await p.locator('.moment-row .moment-text .faint').allTextContents()).reduce((a, c) => a + Number(c.match(/\d+/)?.[0] ?? 0), 0);
   if (!(pool >= 2)) throw new Error(`Round 2 holds ${pool} Photos`);
   // Keep the first frame; cut everything else.
   await p.keyboard.press('z');
@@ -1158,8 +1148,7 @@ await check('smoke-cull-page-bar', async () => {
 
 await check('smoke-look-slider', async () => {
   const { p, ctx } = await page('#/look');
-  await p.getByRole('button', { name: /Warm, soft/ }).click();
-  await p.waitForTimeout(2600);
+  await makeLook(p);
   const before = await p.locator('.look-after img').first().evaluate((el) => getComputedStyle(el).filter);
   await p.getByRole('button', { name: 'Adjust' }).click();
   await p.getByRole('slider', { name: 'Exposure' }).first().focus();
@@ -1223,17 +1212,6 @@ await check('smoke-sync-to-look', async () => {
   await p.waitForTimeout(400);
   const h = await p.locator('[data-testid="look-card"] h3').getAttribute('aria-label');
   if (!/Shoot Look/.test(h ?? '')) throw new Error(`expected a Shoot Look, got ${h}`);
-  await ctx.close();
-});
-
-await check('smoke-agent-edit-masks', async () => {
-  const { p, ctx } = await page('#/edit/p15');
-  await p.getByPlaceholder(/A bit more on the face/).click();
-  await p.getByRole('button', { name: /Brighten her face/ }).click();
-  await p.waitForTimeout(3200);
-  await p.getByRole('tab', { name: 'Masking' }).click();
-  const n = await p.locator('.mask-row').count();
-  if (n < 2) throw new Error(`expected Masks, got ${n}`);
   await ctx.close();
 });
 
@@ -1482,6 +1460,56 @@ await check('smoke-import-path-no-spaces', async () => {
   await p.locator('#copy').fill('~/Pictures/My Shoot');
   const typed = await p.locator('#copy').inputValue();
   if (/\s/.test(typed)) throw new Error(`typed path kept spaces: ${typed}`);
+  await ctx.close();
+});
+
+// A missing local model is said once, with the fix, in the Background work panel and Work mode:
+// its jobs wait instead of failing (2026-11-27: 24 jobs failed on an Ollama 404).
+await check('smoke-queue-says-which-model-it-needs', async () => {
+  const { p, ctx } = await page('#/cull');
+  await p.goto(`${base}?queue=needs-model#/cull`);
+  await p.reload();
+  await p.locator('[data-testid="status-bar"] [data-testid="status-prepare"]').first().click();
+  const note = p.getByTestId('queue-model-needed');
+  await note.waitFor();
+  const text = await note.innerText();
+  if (!/Keywords need the model qwen3-vl:2b-instruct/.test(text) || !/ollama pull qwen3-vl:2b-instruct/.test(text) || !/21 jobs/.test(text)) throw new Error(`The model notice reads "${text}"`);
+  if (/—/.test(text)) throw new Error('The model notice has an em-dash');
+  await p.getByTestId('queue-popover').screenshot({ path: `${out}15b-queue-needs-model.png` });
+  await p.keyboard.press('Escape');
+  await p.keyboard.press('ControlOrMeta+5');
+  const pill = p.getByTestId('work-model-needed');
+  await pill.waitFor();
+  if ((await pill.innerText()).trim() !== 'Needs a model') throw new Error(`Work mode's pill reads "${await pill.innerText()}"`);
+  await p.locator('.wm-pills').screenshot({ path: `${out}15c-work-needs-model.png` });
+  await ctx.close();
+});
+
+// Both lanes busy: the panel lists the main lane's job and the Denoise beside it, which says
+// what it waits on (2026-11-28: it named only whichever started first).
+await check('smoke-queue-lists-both-lanes', async () => {
+  const { p, ctx } = await page('#/cull');
+  await p.goto(`${base}?queue=two-lanes#/cull`);
+  await p.reload();
+  await p.locator('[data-testid="status-bar"] [data-testid="status-prepare"]').first().click();
+  const panel = p.getByTestId('queue-popover');
+  await panel.waitFor();
+  const text = await panel.innerText();
+  if (!/Denoise DSC08290\.ARW/.test(text) || !/Waiting: the language model is answering/.test(text) || !/Suggestions · Tahoe/.test(text)) throw new Error(`The panel reads "${text}"`);
+  await panel.screenshot({ path: `${out}15d-queue-two-lanes.png` });
+  await ctx.close();
+});
+
+await check('smoke-queue-says-denoise-waits-for-a-calmer-mac', async () => {
+  const { p, ctx } = await page('#/cull');
+  await p.goto(`${base}?queue=denoise-waits#/cull`);
+  await p.reload();
+  await p.locator('[data-testid="status-bar"] [data-testid="status-prepare"]').first().click();
+  const panel = p.getByTestId('queue-popover');
+  await panel.waitFor();
+  const note = await p.getByTestId('queue-denoise-waiting').innerText();
+  if (!/Mac is busy with other work/.test(note) || !/still runs/.test(note)) throw new Error(`The note reads "${note}"`);
+  await panel.screenshot({ path: `${out}15e-queue-denoise-waits.png` });
   await ctx.close();
 });
 

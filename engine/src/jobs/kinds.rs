@@ -108,6 +108,14 @@ pub fn enqueue(
                 PRIORITY_OTHER,
             )
         }
+        "denoise_full" => {
+            let p = id("photo_id").ok_or_else(|| Error("denoise_full needs photo_id".into()))?;
+            (
+                format!("Denoise at full size {}", name(Some(p))),
+                format!("denoise_full:{p}"),
+                crate::denoise::PRIORITY_FULL_IDLE,
+            )
+        }
         "pre_edit_shoot" => (
             shoot("Shoot match"),
             format!(
@@ -229,9 +237,9 @@ pub(super) fn execute(tools: &Tools, job: &Job, compute: Compute) -> Result<Valu
             if a.count.is_none() && a.reference_id.is_none() {
                 a.count = Some(config(&Library::open(tools.library())?)?.takes as usize);
             }
+            a.provider = Some(suggest::provider(a.provider.as_deref()));
             let mut chat = tools.chat(a.provider.as_deref(), Some(compute), suggest::schema())?;
             chat.cap_output(suggest::MAX_REPLY_TOKENS);
-            chat.prefer_models(crate::providers::SUGGEST_OLLAMA_MODELS);
             let ids = suggest::suggest_photo(
                 tools,
                 chat.as_ref(),
@@ -463,13 +471,12 @@ pub(super) fn execute(tools: &Tools, job: &Job, compute: Compute) -> Result<Valu
                 a.photo_ids.as_deref(),
                 a.redo,
             )?;
-            let chat = tools.chat(
+            let mut chat = tools.chat(
                 a.provider.as_deref(),
                 Some(compute),
                 crate::tagging::schema(),
             )?;
-            // Keywords stay on the default model (its MLX build when installed): on 20
-            // Halloween Photos gemma4:26b-a4b gave 44 vague Keywords to qwen3.8:27b's 129.
+            chat.cap_output(crate::tagging::MAX_REPLY_TOKENS);
             let progress = Library::open(tools.library())?;
             let id = job.id;
             let n =
@@ -478,10 +485,14 @@ pub(super) fn execute(tools: &Tools, job: &Job, compute: Compute) -> Result<Valu
                 })?;
             Ok(json!({ "tagged": n, "photos": photos.len() }))
         }
-        "denoise" => {
+        "denoise" | "denoise_full" => {
+            use crate::denoise::Size;
             #[derive(Deserialize)]
             struct A {
                 photo_id: PhotoId,
+                /// The half-size base, with the full one (`denoise_full`) queued behind it.
+                #[serde(default)]
+                half: bool,
                 #[serde(default)]
                 precompute: bool,
                 /// Prepare's: for a likely keeper, Pick or not yet.
@@ -498,7 +509,16 @@ pub(super) fn execute(tools: &Tools, job: &Job, compute: Compute) -> Result<Valu
                 .map(|v| Recipe::from_value(&v.recipe))
                 .transpose()?
                 .unwrap_or_default();
-            if crate::denoise::ready(&photo).is_some() {
+            let size = if a.half && job.kind == "denoise" {
+                Size::Half
+            } else {
+                Size::Full
+            };
+            let made_already = match size {
+                Size::Half => crate::denoise::ready(&photo),
+                Size::Full => crate::denoise::full_ready(&photo),
+            };
+            if made_already.is_some() {
                 return Ok(json!({ "photo_id": a.photo_id, "skipped": "already made" }));
             }
             // A Pick's precompute: only for a frame noisy enough to want Denoise, still a Pick.
@@ -509,8 +529,8 @@ pub(super) fn execute(tools: &Tools, job: &Job, compute: Compute) -> Result<Valu
                 );
             }
             if a.precompute
-                && job.priority < PRIORITY_FOCUS
-                && !crate::denoise::room_to_precompute(tools.library())
+                && job.priority < crate::denoise::PRIORITY_FULL_OPEN
+                && !crate::denoise::room_to_precompute(tools.library(), size)
             {
                 return Ok(json!({ "photo_id": a.photo_id, "skipped": "denoise cache full" }));
             }
@@ -519,28 +539,84 @@ pub(super) fn execute(tools: &Tools, job: &Job, compute: Compute) -> Result<Valu
             }
             let focused = crate::denoise::focused(&lib)?
                 .and_then(|f| lib.photo(f).ok().flatten())
-                .and_then(|p| crate::denoise::base_file(&p));
+                .and_then(|p| crate::denoise::ready(&p));
             let started = std::time::Instant::now();
             let id = job.id;
             let progress = std::sync::Mutex::new(lib);
-            compute.cpu_pool()?.install(|| {
-                crate::denoise::compute(&photo, &|done, total| {
+            let task = crate::progress::here();
+            // Made ahead with nobody waiting: on Core ML or not at all. Minutes of every core
+            // on the CPU are for a base someone asked for.
+            let or = if a.precompute && job.priority < crate::denoise::PRIORITY_FULL_OPEN {
+                crate::denoise::IfCoreMlFails::GiveUp
+            } else {
+                crate::denoise::IfCoreMlFails::UseCpu
+            };
+            let computed = compute.cpu_pool()?.install(|| {
+                crate::denoise::compute_or(&photo, size, or, &|done, total| {
                     if let Ok(l) = progress.lock() {
                         let _ = l.job_progress(id, done as i64, total as i64);
                     }
+                    // Between rows of tiles, step aside while the language model is asked
+                    // for something: the two share the GPU, and a Suggestion for the open
+                    // Photo shouldn't crawl behind a Denoise in the other lane.
+                    if done < total {
+                        yield_to_the_model(&task);
+                    }
                 })
             })?;
+            let made = match computed {
+                Ok((_, made)) => made,
+                // It is made when the Photo is opened, or by the next Prepare.
+                Err(gave_up) => {
+                    return Ok(json!({
+                        "photo_id": a.photo_id,
+                        "skipped": "Core ML is busy",
+                        "error": gave_up.0,
+                    }));
+                }
+            };
             // Stay under the cache cap: the new base and the open Photo's stay.
-            let keep: Vec<_> = crate::denoise::base_file(&photo)
+            let keep: Vec<_> = crate::denoise::file_of(&photo, size)
                 .into_iter()
                 .chain(focused)
                 .collect();
             let dropped = crate::denoise::evict(tools.library(), crate::denoise::CACHE_CAP, &keep)?;
+            if size == Size::Half {
+                // The full-size base follows: right behind the open Photo's work when the
+                // person asked for this one, else the last thing an idle Mac does.
+                let priority = if job.priority >= PRIORITY_FOCUS {
+                    crate::denoise::PRIORITY_FULL_OPEN
+                } else {
+                    crate::denoise::PRIORITY_FULL_IDLE
+                };
+                let mut lib = Library::open(tools.library())?;
+                crate::denoise::queue_full(&mut lib, a.photo_id, priority, a.precompute, a.keeper)?;
+            } else if let Some(half) = crate::denoise::half_file(&photo) {
+                // The full base covers every size: the half one has done its job. (An export
+                // that makes a full base for itself drops it after, so it leaves the half.)
+                let _ = std::fs::remove_file(half);
+            }
             Ok(
-                json!({ "photo_id": a.photo_id, "seconds": started.elapsed().as_secs(), "evicted": dropped }),
+                json!({ "photo_id": a.photo_id, "seconds": started.elapsed().as_secs(), "evicted": dropped, "made": made }),
             )
         }
         other => Err(Error(format!("unknown job kind {other:?}"))),
+    }
+}
+
+/// Wait while the local language model is in use ([`crate::model_lock::wanted`]), saying so
+/// on the job's task.
+fn yield_to_the_model(task: &crate::progress::Here) {
+    let mut said = false;
+    while let Some(who) = crate::model_lock::wanted() {
+        if !said {
+            task.waiting(Some(&who));
+            said = true;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    if said {
+        task.waiting(None);
     }
 }
 
@@ -616,4 +692,37 @@ fn send_photos(tools: &Tools, job: &Job) -> Result<Value> {
         )?;
     }
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    /// Denoise steps aside while the language model is asked for something, says so on its
+    /// task, and goes on when the model is free.
+    #[test]
+    fn denoise_waits_while_the_language_model_is_asked() {
+        let task = crate::progress::Task::start("test-denoise-yield", "Denoise", 0);
+        let entered = task.enter();
+        let here = crate::progress::here();
+        drop(entered);
+        let waiting = || {
+            crate::progress::snapshot()
+                .iter()
+                .any(|t| t.label == "Denoise" && t.waiting.is_some())
+        };
+        let turn = crate::model_lock::take(&|_| {});
+        assert!(crate::model_lock::wanted().is_some());
+        let stepped_aside = std::thread::spawn(move || super::yield_to_the_model(&here));
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !waiting() {
+            assert!(std::time::Instant::now() < limit, "never said it waits");
+            std::thread::yield_now();
+        }
+        assert!(
+            !stepped_aside.is_finished(),
+            "it went on with the model in use"
+        );
+        drop(turn);
+        stepped_aside.join().unwrap();
+        assert!(!waiting(), "working again");
+    }
 }

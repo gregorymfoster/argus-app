@@ -8,33 +8,12 @@
 // step holds that batch, so ⌘Z is the engine's `undo_batch` and ⇧⌘Z undoes the Undo.
 // Nothing here keeps its own copy to sync back.
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, type ReactNode } from 'react';
-import { LIVE, aiName, asPerson, providerDown, liveShootId, readCull, saveChats, savedChats, saveRecipe, undoBatch, writeCull, type CullState, type CullWrite, type Written } from '../data/live';
+import { createContext, useCallback, useContext, useMemo, useReducer, useRef, type ReactNode } from 'react';
+import { LIVE, asPerson, liveShootId, readCull, saveRecipe, undoBatch, writeCull, type CullState, type CullWrite, type Written } from '../data/live';
 import { PHOTOS, PHOTO_BY_ID } from '../data/dummy';
 import { addAdjust, emptyRecipe } from '../domain/render';
 import { roundOf, marksFrom, type Marks, type Round } from '../domain/rounds';
 import type { Actor, Adjust, Correction, NumKey, LocalAdjust, Look, Recipe, Verdict, Version } from '../domain/types';
-
-interface ChatStep {
-  label: string;
-  ms: number;
-  done: boolean;
-  /** Ended in an error: shown with a cross, not a tick. */
-  failed?: boolean;
-  /** The person stopped it: neither a tick nor a failure's cross. */
-  stopped?: boolean;
-  /** While running, the engine task (`progress` kind) it is: shown as its progress row, not a spinner. */
-  task?: string;
-}
-
-export interface ChatMessage {
-  id: string;
-  role: 'you' | 'agent';
-  text?: string;
-  steps?: ChatStep[];
-  /** `batch`: an engine batch to undo (live), instead of the prototype's own undo stack. */
-  actions?: { label: string; kind: 'review' | 'undo'; ids?: string[]; batch?: number }[];
-}
 
 interface Undoable {
   aiVerdicts: Record<string, Verdict>;
@@ -68,6 +47,8 @@ interface Step {
 
 export interface State extends Undoable {
   imported: number;
+  /** Bumps when the open Shoot's Stacks change outside the person's hand (bursts stacked after Import). */
+  stacksRev?: number;
   /** Live: how many Photos the running Import will bring in, and its ETA. */
   importTotal?: number;
   importEta?: number | null;
@@ -78,12 +59,9 @@ export interface State extends Undoable {
   versions: Record<string, Version[]>;
   past: Step[];
   future: Step[];
-  chats: Record<string, ChatMessage[]>;
   overrideLog: OverrideLog[];
   /** Shown by Sonner. `undo` adds an Undo button (batches, Sync, Look changes). */
   toast: { text: string; at: number; undo?: boolean; redo?: boolean } | null;
-  /** Ids an Agent batch just touched, for "Review changes". */
-  highlight: string[];
 }
 
 export type Action =
@@ -109,19 +87,18 @@ export type Action =
   | { type: 'recipe/local-adjust'; id: string; localId: string; key: NumKey; value: number; by: Actor }
   | { type: 'recipe/local-remove'; id: string; localId: string }
   | { type: 'version/restore'; id: string; n: number }
-  | { type: 'batch'; label: string; actions: Action[] }
+  /** `quiet`: the caller shows its own result toast with Undo, so no generic one. */
+  | { type: 'batch'; label: string; actions: Action[]; quiet?: boolean }
   | { type: 'undo'; batch?: Promise<Written> }
   | { type: 'redo'; batch?: Promise<Written> }
   | { type: 'engine/saving'; change: Action; batch: Promise<Written> }
   | { type: 'engine/saved'; label: string; batch: Promise<Written> }
   | { type: 'look/load'; looks: Look[] }
   | { type: 'cull/states'; states: CullState[] }
-  | { type: 'chat/push'; ctx: string; msg: ChatMessage }
-  | { type: 'chat/patch'; ctx: string; msgId: string; patch: Partial<ChatMessage> }
-  | { type: 'highlight'; ids: string[] }
   | { type: 'toast'; text: string }
   /** Photos left or came back (Remove from Library, its Undo): the grid shows `imported` of PHOTOS. */
   | { type: 'photos/changed'; imported: number }
+  | { type: 'stacks/changed' }
   | { type: 'import/live'; n: number; done: number; total: number; eta: number | null; importing: boolean; label?: string }
   | { type: 'reset'; skipImport?: boolean };
 
@@ -140,45 +117,8 @@ function initial(skipImport = false): State {
     versions: {},
     past: [],
     future: [],
-    chats: (LIVE && restoredChats()) || (skipImport ? { cull: [seedCullMessage()] } : {}),
     overrideLog: [],
     toast: null,
-    highlight: [],
-  };
-}
-
-/** Live: the Shoot's earlier conversations. A step still running when the page went away is shown as stopped. */
-function restoredChats(): Record<string, ChatMessage[]> | null {
-  const chats = savedChats<Record<string, ChatMessage[]>>();
-  if (!chats) return null;
-  for (const list of Object.values(chats)) for (const m of list) m.steps = m.steps?.map((st) => ({ ...st, done: true }));
-  // The intro is always today's copy, not the one saved with an older version.
-  if (chats.cull?.[0]?.id === 'seed') chats.cull[0] = seedCullMessage();
-  return chats;
-}
-
-function seedCullMessage(): ChatMessage {
-  const n = (v: Verdict) => PHOTOS.filter((p) => p.aiVerdict === v).length;
-  if (LIVE && PHOTOS.length === 0) {
-    return { id: 'seed', role: 'agent', text: 'Your Library is empty. Import a folder or memory card and I can cull it for you.' };
-  }
-  if (LIVE) {
-    return {
-      id: 'seed',
-      role: 'agent',
-      // Name the model only when it can run: the panel says what's wrong otherwise.
-      text: `Ask me to cull this Shoot and ${providerDown() ? 'I' : aiName()} will flag, star and stack all ${PHOTOS.length} Photos. Open a Photo and ask me to fix the light, or ask here to make the whole Shoot consistent. Everything I do can be undone.`,
-    };
-  }
-  return {
-    id: 'seed',
-    role: 'agent',
-    steps: [
-      { label: 'Scored 112 photos ·3.8s', ms: 0, done: true },
-      { label: 'Found 9 bursts ·0.4s', ms: 0, done: true },
-      { label: 'Wrote Verdicts and stars ·0.1s', ms: 0, done: true },
-    ],
-    text: `I went through all ${PHOTOS.length}. ${n('pick')} are keepers, ${n('unflagged')} are close calls I left unflagged, and the rest are soft, mid-blink or duplicates. Bursts are collapsed to their best frame.`,
   };
 }
 
@@ -221,6 +161,8 @@ function apply(s: State, a: Action): State {
       return { ...s, imported: Math.min(PHOTOS.length, a.n), importing: a.n < PHOTOS.length };
     case 'photos/changed':
       return { ...s, imported: a.imported };
+    case 'stacks/changed':
+      return { ...s, stacksRev: (s.stacksRev ?? 0) + 1 };
     case 'import/live':
       return { ...s, imported: a.n, importing: a.importing, importTotal: a.total, importEta: a.eta, importLabel: a.label, importDone: a.done };
     case 'cull/start':
@@ -308,10 +250,6 @@ function apply(s: State, a: Action): State {
     }
     case 'batch':
       return a.actions.reduce(apply, s);
-    case 'chat/push':
-      return { ...s, chats: { ...s.chats, [a.ctx]: [...(s.chats[a.ctx] ?? []), a.msg] } };
-    case 'chat/patch':
-      return { ...s, chats: { ...s.chats, [a.ctx]: (s.chats[a.ctx] ?? []).map((m) => (m.id === a.msgId ? { ...m, ...a.patch } : m)) } };
     case 'cull/states': {
       // What the Library has now. The person's own Verdict and stars win, as in the engine.
       const [aiVerdicts, overrides, aiStars, starOverrides, passMarks] = [{ ...s.aiVerdicts }, { ...s.overrides }, { ...s.aiStars }, { ...s.starOverrides }, { ...s.passMarks }];
@@ -339,8 +277,6 @@ function apply(s: State, a: Action): State {
       const look = a.looks.filter((l) => under.has(l.id)).sort((x, y) => under.get(y.id)! - under.get(x.id)!)[0] ?? null;
       return { ...s, look };
     }
-    case 'highlight':
-      return { ...s, highlight: a.ids };
     case 'toast':
       return { ...s, toast: { text: a.text, at: Date.now() } };
     default:
@@ -419,7 +355,7 @@ function record(s: State, a: Action, batch?: Promise<Written>): State {
     return { ...out, past: [...s.past.slice(0, -1), { ...prev, at: Date.now() }], future: [] };
   }
   const big = a.type === 'batch' || (a.type === 'recipe/set' && !a.key) || a.type === 'look/sync' || a.type === 'look/clear' || a.type === 'version/restore';
-  return { ...out, past: [...s.past, { snap: snap(s), label, key, at: Date.now(), batch }], future: [], toast: big ? { text: label, at: Date.now(), undo: true } : out.toast };
+  return { ...out, past: [...s.past, { snap: snap(s), label, key, at: Date.now(), batch }], future: [], toast: big && !(a.type === 'batch' && a.quiet) ? { text: label, at: Date.now(), undo: true } : out.toast };
 }
 
 const RECIPE_CHANGES = new Set<Action['type']>(['recipe/global', 'recipe/local-adjust', 'correction/set', 'recipe/local-upsert', 'recipe/local-remove', 'recipe/set']);
@@ -602,9 +538,6 @@ export function LibraryProvider({ children, skipImport }: { children: ReactNode;
     }
     send(a);
   }, []);
-  useEffect(() => {
-    if (LIVE) saveChats(state.chats);
-  }, [state.chats]);
   const value = useMemo(() => ({ state, dispatch }), [state, dispatch]);
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

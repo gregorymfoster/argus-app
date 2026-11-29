@@ -21,12 +21,6 @@ export interface Command {
   run: () => void;
 }
 
-/** Hand a request to the grid's Agent, opening the grid first if another screen is up. */
-function askFromPalette(text: string) {
-  go({ name: 'cull' });
-  setTimeout(() => window.dispatchEvent(new CustomEvent('argus:ask', { detail: text })), 150);
-}
-
 /** ⌘K, built on cmdk (fuzzy filter and keyboard handling come from it). */
 export function Palette({ open, onOpenChange, extra }: { open: boolean; onOpenChange: (o: boolean) => void; extra: Command[] }) {
   const { state, dispatch } = useLibrary();
@@ -65,7 +59,7 @@ export function Palette({ open, onOpenChange, extra }: { open: boolean; onOpenCh
   return (
     <CommandDialog open={open} onOpenChange={onOpenChange} label="Command palette">
       <CommandInput
-        placeholder="Search photos by Keyword or caption, type a command, or ask the Agent…"
+        placeholder="Search photos by Keyword or caption, or type a command…"
         value={query}
         onValueChange={setQuery}
         onKeyDown={(e) => {
@@ -158,22 +152,6 @@ export function Palette({ open, onOpenChange, extra }: { open: boolean; onOpenCh
             ))}
           </CommandGroup>
         ))}
-        {query.trim() && (
-          <CommandGroup heading="Agent" forceMount>
-            <CommandItem
-              value="agent-ask"
-              forceMount
-              onSelect={() => {
-                onOpenChange(false);
-                askFromPalette(query.trim());
-              }}
-              data-testid="palette-ask"
-            >
-              <span className="grow">Ask the Agent: “{query.trim()}”</span>
-              <Kbd>↵</Kbd>
-            </CommandItem>
-          </CommandGroup>
-        )}
       </CommandList>
       <CommandFooter>{found && found.count > 0 ? <span className="flex items-center gap-1.5"><MenuKeys keys={['⌘', '↵']} /> All in the grid</span> : null}</CommandFooter>
     </CommandDialog>

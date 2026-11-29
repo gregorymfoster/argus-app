@@ -58,7 +58,10 @@ pub use worker::*;
 /// - `denoise` {photo_id}: AI Denoise's base for one RAW ([`crate::denoise`]), queued when the
 ///   person saves a Denoise Amount, or opens a Photo whose AI edit has one; with `precompute`,
 ///   queued for each RAW Pick at the lowest priority so it runs while the Mac is idle, kept
-///   under [`crate::denoise::CACHE_CAP`]
+///   under [`crate::denoise::CACHE_CAP`]; with `half`, the half-size base, a quarter of the
+///   work, which then queues
+/// - `denoise_full` {photo_id}: the full-size base, behind the open Photo's work or, for a
+///   precompute, last of all
 /// - `pre_edit_shoot` {shoot_id, every?}: edit as you cull, a Shoot match Suggestion for each Pick and
 ///   likely keeper from the Shoot's hand edits ([`crate::pre_edit`], no model), queued when the
 ///   person saves an edit of a RAW and when the AI's stars refresh; with `every` (Lock look) for
@@ -82,6 +85,7 @@ pub const KINDS: &[&str] = &[
     "tag_photos",
     "analyze",
     "denoise",
+    "denoise_full",
     "pre_edit_shoot",
     "download_model",
     "suggest",
@@ -114,5 +118,9 @@ pub const PRIORITY_PREVIEWS: i64 = 60;
 /// The Photo open in Loupe or Edit: ahead of everything, and run at Full (Greg,
 /// 2026-10-18: AI work on the Photo he's on goes before any batch).
 pub const PRIORITY_FOCUS: i64 = 100;
+/// What follows from the open Photo's own work (its full-size denoised base): behind
+/// everything at [`PRIORITY_FOCUS`], and like it free of the wait for an idle Mac. The
+/// person asked for it by opening the Photo. On battery or a hot Mac it still waits.
+pub const PRIORITY_FOCUS_NEXT: i64 = PRIORITY_FOCUS - 10;
 /// The next few Photos in the filmstrip, so they're ready when he gets there.
 pub const PRIORITY_PREFETCH: i64 = 70;

@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""Read-only exFAT recovery for Greg's card. Opens the raw partition read-only, walks
+DCIM/100MSDCF, and for each wanted file writes two copies:
+  NAME            data read contiguously from its FirstCluster (how cameras write)
+  fatchain/NAME   data read by following the FAT chain
+plus report.json with each file's FirstCluster, NoFatChain flag and FAT contiguity.
+Usage: exfat_recover.py DEVICE OUTDIR OWNER_UID FIRST LAST   (DSC numbers, inclusive)
+Never writes to DEVICE (opened O_RDONLY)."""
+import json, os, struct, sys
+
+dev, out, uid, first, last = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])
+fd = os.open(dev, os.O_RDONLY)
+SECT = 512
+
+def pread(off, n):
+    # raw devices need sector-aligned offsets and sizes
+    a = off - off % SECT
+    end = off + n
+    b = end + (-end) % SECT
+    buf = b""
+    while len(buf) < b - a:
+        chunk = os.pread(fd, min(8 << 20, b - a - len(buf)), a + len(buf))
+        if not chunk:
+            break
+        buf += chunk
+    return buf[off - a: off - a + n]
+
+boot = pread(0, 512)
+assert boot[3:11] == b"EXFAT   ", boot[3:11]
+fat_off = struct.unpack_from("<I", boot, 80)[0]
+heap_off = struct.unpack_from("<I", boot, 88)[0]
+count = struct.unpack_from("<I", boot, 92)[0]
+root = struct.unpack_from("<I", boot, 96)[0]
+bps = 1 << boot[108]
+cs = bps << boot[109]
+print(f"bytes/sector {bps} cluster {cs} clusters {count} root {root}", flush=True)
+
+def fat(c):
+    return struct.unpack("<I", pread(fat_off * bps + c * 4, 4))[0]
+
+def chain(c, n_clusters=None):
+    out_ = []
+    while 2 <= c < 0xFFFFFFF7 and (n_clusters is None or len(out_) < n_clusters):
+        out_.append(c)
+        c = fat(c)
+        if len(out_) > count:
+            break
+    return out_
+
+def cluster_off(c):
+    return heap_off * bps + (c - 2) * cs
+
+def read_clusters(cl, length):
+    data = bytearray()
+    for c in cl:
+        data += pread(cluster_off(c), cs)
+        if len(data) >= length:
+            break
+    return bytes(data[:length])
+
+def read_entries(first_cluster, nofat, length):
+    n = max(1, -(-length // cs)) if length else None
+    cl = list(range(first_cluster, first_cluster + n)) if nofat else chain(first_cluster)
+    return read_clusters(cl, length if length else len(cl) * cs)
+
+def listdir(data):
+    i, ents = 0, []
+    while i + 32 <= len(data):
+        t = data[i]
+        if t == 0:
+            break
+        if t == 0x85:
+            sec = data[i + 1]
+            stream = data[i + 32: i + 64]
+            flags = stream[1]
+            name_len = stream[3]
+            fc = struct.unpack_from("<I", stream, 20)[0]
+            size = struct.unpack_from("<Q", stream, 24)[0]
+            name = b""
+            for k in range(2, sec + 1):
+                e = data[i + 32 * k: i + 32 * k + 32]
+                if e[0] == 0xC1:
+                    name += e[2:32]
+            name = name.decode("utf-16-le")[:name_len]
+            attrs = struct.unpack_from("<H", data, i + 4)[0]
+            ents.append(dict(name=name, first=fc, size=size, nofat=bool(flags & 2), dir=bool(attrs & 0x10)))
+            i += 32 * (sec + 1)
+        else:
+            i += 32
+    return ents
+
+def find(entries, name):
+    return next(e for e in entries if e["name"].upper() == name.upper())
+
+rootdata = read_clusters(chain(root), len(chain(root)) * cs)
+d = find(listdir(rootdata), "DCIM")
+d = find(listdir(read_entries(d["first"], d["nofat"], d["size"])), "100MSDCF")
+ents = listdir(read_entries(d["first"], d["nofat"], d["size"]))
+print(f"100MSDCF: {len(ents)} entries", flush=True)
+
+os.makedirs(os.path.join(out, "fatchain"), exist_ok=True)
+report = []
+want = [e for e in ents if e["name"][3:8].isdigit() and first <= int(e["name"][3:8]) <= last]
+for e in sorted(want, key=lambda e: e["name"]):
+    n = -(-e["size"] // cs)
+    fc = chain(e["first"], n)
+    contiguous_fat = fc == list(range(e["first"], e["first"] + len(fc)))
+    a = read_clusters(range(e["first"], e["first"] + n), e["size"])
+    b = read_clusters(fc, e["size"])
+    for path, data in ((os.path.join(out, e["name"]), a), (os.path.join(out, "fatchain", e["name"]), b)):
+        with open(path, "wb") as f:
+            f.write(data)
+        os.chown(path, uid, -1)
+    r = dict(e, clusters=n, fat_len=len(fc), fat_contiguous=contiguous_fat,
+             head_contig=a[:4].hex(), head_fat=b[:4].hex())
+    report.append(r)
+    print(json.dumps(r), flush=True)
+with open(os.path.join(out, "report.json"), "w") as f:
+    json.dump(report, f, indent=1)
+for p in (out, os.path.join(out, "fatchain"), os.path.join(out, "report.json")):
+    os.chown(p, uid, -1)
+print("done", flush=True)

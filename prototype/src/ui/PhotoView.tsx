@@ -3,6 +3,7 @@ import { previewUrl } from '../data/painter';
 import { layerStyle, plan } from '../domain/render';
 import { TILE_EDGE, editEdge, useEdited } from '../data/editedThumbs';
 import { LIVE } from '../data/live';
+import { markShown, wasShown } from '../data/shownImages';
 import type { Look, Photo, Recipe } from '../domain/types';
 
 const GRAIN =
@@ -23,6 +24,13 @@ export const MASK_COLORS = ['#FFB27A', '#8EC5FF', '#B9A4FF', '#7FD1A8', '#F48FB1
 
 /** The grid's small copy of a preview, made by the engine on first ask (`previews/thumbs/`). */
 const thumbOf = (url: string) => url.replace('/previews/', '/previews/thumbs/');
+
+/** What a grid tile of `photo` will load first: its edited render if one is already here,
+ *  else its preview at both grid sizes (the grid picks one by tile width). */
+export function tileSources(photo: Photo, edited: string | null): string[] {
+  if (edited) return [edited];
+  return photo.preview ? [thumbOf(photo.preview), photo.preview] : [];
+}
 
 /** A preview's URL: real ones at once, painted stand-ins lazily so a grid of 112 doesn't block the first frame. */
 export function usePreview(photo: Photo, size: Size) {
@@ -64,10 +72,21 @@ function Layer({ url, adjust, mask, alt, onShape }: { url: string; adjust: Retur
       {failed ? (
         <div className="shimmer" data-testid="preview-pending" title={tries >= 4 ? 'Preview not available' : 'Preview on its way'} />
       ) : (
-        <img src={src} alt={alt} style={adjust.filter === IDENTITY ? undefined : { filter: adjust.filter }} draggable={false} onError={() => setFailed(true)} onLoad={onShape && ((e) => {
-          const img = e.currentTarget;
-          if (img.naturalWidth && img.naturalHeight) onShape(img.naturalWidth / img.naturalHeight);
-        })} />
+        <img
+          src={src}
+          alt={alt}
+          // Painted before (another Shoot, then back): show it at once, no fade from black.
+          className={wasShown(src) ? 'seen' : undefined}
+          decoding={wasShown(src) ? 'sync' : 'async'}
+          style={adjust.filter === IDENTITY ? undefined : { filter: adjust.filter }}
+          draggable={false}
+          onError={() => setFailed(true)}
+          onLoad={(e) => {
+            markShown(src);
+            const img = e.currentTarget;
+            if (onShape && img.naturalWidth && img.naturalHeight) onShape(img.naturalWidth / img.naturalHeight);
+          }}
+        />
       )}
       {adjust.overlays.map((o, i) => (
         <div key={i} className="overlay" style={{ background: o.background, mixBlendMode: o.blend as CSSProperties['mixBlendMode'], opacity: o.opacity }} />

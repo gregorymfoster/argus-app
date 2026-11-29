@@ -21,6 +21,7 @@ pub fn provider_model(provider: Option<&str>) -> (String, String) {
     let model = match name.as_str() {
         "ollama" => crate::providers::Ollama::from_env().model,
         "claude-code" => crate::providers::ClaudeCode::from_env().model,
+        "rules" => "none".into(),
         _ => std::env::var("ARGUS_CLAUDE_MODEL").unwrap_or_else(|_| "default".into()),
     };
     (name, model)

@@ -43,12 +43,12 @@ Both reproduced by tests in `engine/tests/resume.rs` and kept as mutations in `f
 
 ## What it does not cover
 
-Priorities, holds and which queued job is picked (the model lets any be claimed); progress and `interrupted` labels; reorder; pid reuse after a reboot (a dead job's pid taken by an unrelated process keeps it running until that process ends); liveness (that every queued job eventually runs). Bounds: 2 processes, 3 jobs, 2 starts, 1 crash.
+Priorities, holds and which queued job is picked (the model lets a lane claim any job of its kinds; the app's two lanes and their kind filter are modelled, `LaneKeepsItsKinds`); Denoise stepping aside for the language model (no Queue state changes: the job stays running); progress and `interrupted` labels; reorder; pid reuse after a reboot (a dead job's pid taken by an unrelated process keeps it running until that process ends); liveness (that every queued job eventually runs). Bounds: 2 processes, 3 jobs, 2 starts, 1 crash.
 
 ## Coverage record
 
 model: Queue
-sync: a395db30f6e0386949e645bd15d7e720ac532528
+sync: e812312192a6474fcc750f970c8374b6dfd2da35
 
 - covers: engine/src/library/jobs.rs
 - covers: engine/src/jobs/run.rs
