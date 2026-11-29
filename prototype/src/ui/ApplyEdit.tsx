@@ -12,7 +12,6 @@ import { useEffect, useMemo, useState } from 'react';
 import { Check, ChevronDown } from 'lucide-react';
 import { PHOTOS, PHOTO_BY_ID, SHOOT } from '../data/dummy';
 import { useApplyPreview, type Change } from '../data/applyPreview';
-import { call } from '../data/backend';
 import { demoAutoRecipe } from '../data/auto';
 import { picksOf } from '../data/modes';
 import { LIVE } from '../data/live';
@@ -41,13 +40,6 @@ export type ApplyAsk =
       /** The selection; null for the whole Shoot (Picks, or All but Rejects). */
       ids: string[] | null;
       apply: (ids: string[]) => void;
-    }
-  | {
-      kind: 'look';
-      /** Sync to Look: this Photo's own sliders folded into the Look its Shoot shares. */
-      from: string;
-      /** Applies with the unticked Photos kept as they look now (taken off the Look). */
-      apply: (keepOut: string[]) => void;
     }
   | {
       kind: 'takes';
@@ -90,7 +82,7 @@ export function ApplyEditHost() {
   const close = () => setOpen(null);
   return (
     <ApplyPopoverAt at={open?.at ?? null} onClose={close} testId="apply-edit">
-      {open && (open.ask.kind === 'paste' ? <PasteBody key={JSON.stringify(open.at)} ask={open.ask} onClose={close} /> : open.ask.kind === 'auto' ? <AutoBody key={JSON.stringify(open.at)} ask={open.ask} onClose={close} /> : open.ask.kind === 'look' ? <LookBody key={JSON.stringify(open.at)} ask={open.ask} onClose={close} /> : <TakesBody key={JSON.stringify(open.at)} ask={open.ask} onClose={close} />)}
+      {open && (open.ask.kind === 'paste' ? <PasteBody key={JSON.stringify(open.at)} ask={open.ask} onClose={close} /> : open.ask.kind === 'auto' ? <AutoBody key={JSON.stringify(open.at)} ask={open.ask} onClose={close} /> : <TakesBody key={JSON.stringify(open.at)} ask={open.ask} onClose={close} />)}
     </ApplyPopoverAt>
   );
 }
@@ -169,46 +161,6 @@ function AutoBody({ ask, onClose }: { ask: Extract<ApplyAsk, { kind: 'auto' }>; 
   );
 }
 
-function LookBody({ ask, onClose }: { ask: Extract<ApplyAsk, { kind: 'look' }>; onClose: () => void }) {
-  const { state } = useLibrary();
-  // Which Photos the Look reaches once synced, from the engine (the Picks, if it makes the Look).
-  const [under, setUnder] = useState<{ ids: string[]; name: string } | null>(null);
-  const [err, setErr] = useState<string | null>(null);
-  useEffect(() => {
-    call<{ photos_under_look: number[]; look: { name: string } }>('sync_to_look', { photo_id: Number(ask.from), dry_run: true }).then(
-      (r) => setUnder({ ids: r.photos_under_look.map(String).filter((id) => id !== ask.from), name: r.look.name }),
-      (e) => setErr(String(e).replace(/^Error: /, '')),
-    );
-  }, [ask.from]);
-  const ids = under?.ids ?? [];
-  const change = useMemo<Change>(() => ({ kind: 'sync_look', from: ask.from }), [ask.from]);
-  const pv = useApplyPreview(change, ids, !!under);
-  const src = PHOTO_BY_ID[ask.from];
-  // Everyone under the Look changes with it, hand edits too (their own sliders stay on top).
-  const tiles: ApplyTile[] = [
-    ...(src ? [{ id: ask.from, fallback: <PhotoView photo={src} size="tile" edits style={{ width: '100%', height: '100%', borderRadius: 0 }} />, lock: 'source' as const, badge: 'From', says: 'its sliders go into the Look' }] : []),
-    ...tilesFor(ids, pv, (id) => recipeOf(state, id), state.versions).map((t) => ({ ...t, startOff: t.startOff === undefined ? undefined : false, badge: t.warn ? t.badge : undefined })),
-  ];
-  return (
-    <ApplyBody
-      testId="apply-edit"
-      title={`Sync ${fileOf(ask.from)} to the Look`}
-      context={under?.name ?? SHOOT.name}
-      note={<>Its own sliders go into the Look, so every photo under it changes with it; each keeps its own sliders on top. A photo you leave out keeps how it looks now and comes off the Look.</>}
-      reading={under ? readingOf(pv, 'Drawing each photo') : { label: 'Finding the photos under the Look', done: 0, total: 1, eta: null }}
-      tiles={tiles}
-      foot={(n) => <>{n} photo{n === 1 ? '' : 's'} follow the Look. One Undo.</>}
-      footNote={err ? <span className="faint trunc" title={err}>Couldn't sync: {err}</span> : footNoteOf(pv)}
-      wait={!under}
-      onApply={(targets) => {
-        ask.apply(ids.filter((id) => !targets.includes(id)));
-        onClose();
-      }}
-      onClose={onClose}
-    />
-  );
-}
-
 function TakesBody({ ask, onClose }: { ask: Extract<ApplyAsk, { kind: 'takes' }>; onClose: () => void }) {
   const { state } = useLibrary();
   const ids = useMemo(() => ask.takes.map((t) => t.photoId), [ask]);
@@ -219,12 +171,12 @@ function TakesBody({ ask, onClose }: { ask: Extract<ApplyAsk, { kind: 'takes' }>
   return (
     <ApplyBody
       testId="apply-edit"
-      title={ask.words?.title ?? "Accept the AI's first take"}
+      title={ask.words?.title ?? "Accept the first Suggestion"}
       context={plural(ids.length)}
       note={<>{ask.words?.note ?? "Each photo with the AI's first suggestion for it."}{ask.onHand ? '' : ' Photos you edited by hand start left out.'} Click a photo to leave it out or put it in.</>}
-      reading={readingOf(pv, 'Drawing each take')}
+      reading={readingOf(pv, 'Drawing each Suggestion')}
       tiles={tiles}
-      foot={(n) => <>{n} photo{n === 1 ? '' : 's'} {ask.words?.foot ?? 'take their first suggestion; the others stay waiting'}. One Undo.</>}
+      foot={(n) => <>{n} photo{n === 1 ? '' : 's'} {ask.words?.foot ?? 'take their first Suggestion; the others stay waiting'}. One Undo.</>}
       footNote={footNoteOf(pv)}
       onApply={(targets) => {
         ask.apply(targets);

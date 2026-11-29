@@ -10,7 +10,7 @@
 export const APP = 'argus';
 
 /** The screens, in the glossary's words. Settings is a dialog over them, sent as `settings_opened`. */
-export type Screen = 'import' | 'library' | 'loupe' | 'compare' | 'cull' | 'round' | 'export' | 'work' | 'look' | 'edit' | 'people';
+export type Screen = 'import' | 'library' | 'loupe' | 'cull' | 'round' | 'export' | 'work' | 'edit' | 'people';
 
 /** The screen a location hash shows, matching router.ts (`#/cull` is the Library grid, `#/moments` Cull mode). */
 export function screenOf(hash: string): Screen {
@@ -27,10 +27,12 @@ export function screenOf(hash: string): Screen {
     case 'loupe':
     case 'edit':
       return arg ? name : 'import';
+    // Old links: Compare opens Cull's Survey now, the Look screen the grid (2026-11-29).
     case 'compare':
-      return arg ? 'compare' : 'import';
-    case 'people':
+      return arg ? 'cull' : 'import';
     case 'look':
+      return 'library';
+    case 'people':
     case 'export':
     case 'work':
     case 'import':

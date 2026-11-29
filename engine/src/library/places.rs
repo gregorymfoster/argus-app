@@ -3,6 +3,10 @@
 //! nothing. Every Backup place is just a folder: Argus writes files and the Drive or iCloud
 //! app uploads them, so there is no sign-in and no API key. See ADR 0017.
 //!
+//! A place can also be the person's Google Drive itself (ADR 0020): Argus signs in, makes
+//! `Argus-Backup/<Library folder name>/` in My Drive and uploads the same layout there, each
+//! file checked against Drive's own MD5 before it counts ([`drive`]).
+//!
 //! A Backup place's copy lives in `<folder>/Argus-Backup/<Library folder name>/` and has
 //! the Library's own layout: `library.db` (the newest copy of the database), `backups/`
 //! (dated older copies, which the Library's own restore lists), `originals/`, optionally
@@ -17,6 +21,8 @@
 //! against the hash of what was read from the Library, and only then renamed into place.
 
 use super::{backup, db_err, resolve_path, time, Library, PhotoId, ShootId, PREVIEWS_DIR};
+
+mod drive;
 
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -90,6 +96,16 @@ pub struct Place {
     /// The copy's folder name inside `<folder>/Argus-Backup/`, fixed when the place is added.
     #[serde(default)]
     pub copy_name: String,
+    /// Set for a place in the person's Google Drive, reached through Drive's API rather
+    /// than a folder on this Mac; `folder` is then only a label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub google_drive: Option<DriveAccount>,
+}
+
+/// Which Google account a Drive place uploads to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DriveAccount {
+    pub account: String,
 }
 
 fn default_keep() -> usize {
@@ -104,9 +120,16 @@ impl Place {
     pub fn copy_dir(&self) -> PathBuf {
         self.folder.join(FOLDER).join(&self.copy_name)
     }
-    /// Whether the place's folder is there now (its disk connected).
+    /// Whether the place can be reached now: its disk connected, or for Google Drive, the
+    /// account still signed in (the network is found out when a run starts).
     pub fn available(&self) -> bool {
-        self.folder.is_dir()
+        match &self.google_drive {
+            Some(d) => crate::google_drive::Config::from_env()
+                .tokens
+                .accounts()
+                .contains(&d.account),
+            None => self.folder.is_dir(),
+        }
     }
 }
 
@@ -138,6 +161,10 @@ pub struct State {
     pub bytes: u64,
     pub files: u64,
     pub history: Vec<Run>,
+    /// Free space the place last reported (Google Drive's quota), for a place Argus can't
+    /// stat as a folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free_bytes: Option<u64>,
 }
 
 /// A place with its live status, for Settings.
@@ -290,12 +317,20 @@ struct Manifest {
     updated: String,
     #[serde(default)]
     files: BTreeMap<String, Entry>,
+    /// Google Drive places: when the last dated database copy went up (UTC).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    snapshot_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Entry {
     bytes: u64,
     hash: String,
+    /// Google Drive places: the file's MD5 (what Drive reports) and its Drive id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    md5: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
 }
 
 fn io(what: &Path, e: std::io::Error) -> Error {
@@ -413,6 +448,9 @@ impl Library {
     /// Add a Backup place. The folder must exist; the copy goes in `Argus-Backup/` inside
     /// it. A folder that already holds another Library's copy of the same name gets `-2`.
     pub fn add_backup_place(&self, mut place: Place) -> Result<Place> {
+        if place.google_drive.is_some() {
+            return self.add_drive_place(place);
+        }
         if !place.folder.is_absolute() {
             return Err(Error("a Backup place needs a full folder path".into()));
         }
@@ -545,10 +583,17 @@ impl Library {
             } else {
                 "up to date"
             };
+            let drive = place.google_drive.is_some();
             out.push(PlaceStatus {
                 copy_dir: place.copy_dir(),
-                kind: Kind::of(&place.folder),
-                free_bytes: if available {
+                kind: if drive {
+                    Kind::GoogleDrive
+                } else {
+                    Kind::of(&place.folder)
+                },
+                free_bytes: if drive {
+                    state.free_bytes
+                } else if available {
                     super::storage::free_bytes(&place.folder)
                 } else {
                     None
@@ -669,6 +714,7 @@ impl Library {
             keep_snapshots: 0,
             verify_monthly: false,
             copy_name: String::new(),
+            google_drive: None,
         };
         let items = self.backup_items(&place, None)?;
         let db = std::fs::metadata(self.root.join(super::DB_FILE))
@@ -703,10 +749,11 @@ impl Library {
         let place = self.backup_place(id)?;
         let started = Instant::now();
         let mut state = self.place_state(id)?;
-        let result = if verify {
-            self.verify_copy(&place, progress)
-        } else {
-            self.copy_to(&place, shoot, budget, progress)
+        let result = match (&place.google_drive, verify) {
+            (Some(_), true) => self.verify_drive(&place, &mut state, progress),
+            (Some(_), false) => self.copy_to_drive(&place, &mut state, shoot, budget, progress),
+            (None, true) => self.verify_copy(&place, progress),
+            (None, false) => self.copy_to(&place, shoot, budget, progress),
         };
         let secs = started.elapsed().as_secs_f64();
         let now = time::now();
@@ -750,7 +797,7 @@ impl Library {
             },
         };
         // Fold this run into what we know about the copy.
-        if let Some(m) = read_manifest(&place.copy_dir()) {
+        if let Some(m) = self.manifest_of(&place) {
             state.bytes = m.files.values().map(|e| e.bytes).sum();
             state.files = m.files.len() as u64;
             let mut ids: Vec<PhotoId> = self
@@ -1009,6 +1056,17 @@ fn default_name(folder: &Path) -> String {
     }
 }
 
+impl Library {
+    /// The manifest of a place's copy: read from its folder, or for Google Drive, the local
+    /// copy of the one in Drive that each run keeps.
+    fn manifest_of(&self, place: &Place) -> Option<Manifest> {
+        match place.google_drive {
+            Some(_) => read_manifest(&drive::cache_dir(&self.root, &place.id)),
+            None => read_manifest(&place.copy_dir()),
+        }
+    }
+}
+
 fn read_manifest(dir: &Path) -> Option<Manifest> {
     let s = std::fs::read_to_string(dir.join(MANIFEST)).ok()?;
     serde_json::from_str(&s).ok()
@@ -1060,6 +1118,8 @@ fn copy_one(src: &Path, dir: &Path, rel: &str) -> Result<Entry> {
             return Ok(Entry {
                 bytes: n,
                 hash: ours,
+                md5: None,
+                id: None,
             });
         }
         return Err(Error(
@@ -1093,7 +1153,12 @@ fn copy_one(src: &Path, dir: &Path, rel: &str) -> Result<Entry> {
         return Err(Error("the copy read back differently".into()));
     }
     std::fs::rename(&tmp, &dest).map_err(|e| io(&dest, e))?;
-    Ok(Entry { bytes: n, hash })
+    Ok(Entry {
+        bytes: n,
+        hash,
+        md5: None,
+        id: None,
+    })
 }
 
 /// Folders on this Mac that would make good Backup places: the Google Drive, Dropbox and

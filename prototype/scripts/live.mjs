@@ -29,7 +29,7 @@ if (!source) {
   process.exit(2);
 }
 // --only flags,zoom runs just those steps (each one navigates for itself), for a fast loop.
-const STEPS = ['grid', 'flags', 'zoom', 'cancel', 'cull', 'auto', 'export', 'sliders', 'suggest', 'masks', 'look', 'rename', 'remove', 'switch', 'views', 'keywords', 'search', 'backup'];
+const STEPS = ['grid', 'flags', 'zoom', 'cancel', 'cull', 'auto', 'export', 'sliders', 'suggest', 'masks', 'rename', 'remove', 'switch', 'views', 'keywords', 'search', 'backup'];
 const onlyArg = process.argv.indexOf('--only');
 const only = onlyArg > 0 ? process.argv[onlyArg + 1]?.split(',').filter(Boolean) ?? [] : (process.env.LIVE_ONLY?.split(',').filter(Boolean) ?? []);
 const unknown = only.filter((s) => !STEPS.includes(s));
@@ -558,42 +558,6 @@ try {
     const rec = await api('/api/read_recipe', { method: 'POST', body: JSON.stringify({ photo_id: target }) });
     const on = (rec?.recipe?.presets ?? []).map((x) => x.id);
     check(on.includes(recId) && fixed(on) && lookNow(on), `the first suggested Preset (${recId}) ${recSlot === 'look' ? 'replaced Warm film' : 'stacked on Warm film'} and Lift shadows ${shadowsWas ? 'came off' : 'stacked on it'} (${on.join(', ')})`);
-  }
-
-  if (run('look')) {
-    // The Look screen runs on the Library's Looks: a slider drag and Remove Look are batches
-    // of the person's own, and ⌘Z / ⇧⌘Z are undo_batch.
-    if (!(await api(`/api/photos?shoot_id=${shoot.id}`)).some((x) => x.verdict === 'pick')) {
-      await api('/api/flag', { method: 'POST', body: JSON.stringify({ ids: [photos[0].id], verdict: 'pick', author: 'person' }) });
-    }
-    const pick = (await api(`/api/photos?shoot_id=${shoot.id}`)).find((x) => x.verdict === 'pick');
-    const made = await api('/api/set_look', { method: 'POST', body: JSON.stringify({ shoot_id: shoot.id, name: 'Test look', photo_ids: [pick.id] }) });
-    const lookContrast = async () => (await api('/api/list_looks', { method: 'POST', body: JSON.stringify({ shoot_id: shoot.id }) }))[0]?.adjust?.contrast ?? 0;
-    const lookOf = async () => (await api('/api/read_recipe', { method: 'POST', body: JSON.stringify({ photo_id: pick.id }) }))?.recipe?.look ?? null;
-    await p.goto('http://localhost:5198/?library=live#/look');
-    await p.getByRole('heading', { name: 'Look: Test look' }).waitFor({ timeout: 10000 });
-    check(true, 'the Look screen shows the Library\'s Look');
-    await p.getByRole('button', { name: 'Adjust' }).click();
-    await p.getByRole('slider', { name: 'Contrast', exact: true }).focus();
-    for (let i = 0; i < 5; i++) await p.keyboard.press('ArrowRight');
-    await settle(1700, async () => (await lookContrast()) === 5);
-    check((await lookContrast()) === 5, `a Look slider drag reached the Library (contrast ${await lookContrast()})`);
-    await p.locator(`[data-testid="batch-${pick.id}"]`).click();
-    await p.keyboard.press('ControlOrMeta+z');
-    await settle(800, async () => (await lookContrast()) === 0);
-    check((await lookContrast()) === 0, `⌘Z undid the Look drag in the Library (contrast ${await lookContrast()})`);
-    await p.keyboard.press('ControlOrMeta+Shift+z');
-    await settle(800, async () => (await lookContrast()) === 5);
-    check((await lookContrast()) === 5, `⇧⌘Z redid it (contrast ${await lookContrast()})`);
-    await p.getByRole('button', { name: 'Remove Look' }).click();
-    await settle(800, async () => (await lookOf()) === null);
-    check((await lookOf()) === null, `Remove Look took the Pick out from under it (${await lookOf()})`);
-    await p.locator(`[data-testid="batch-${pick.id}"]`).click();
-    await p.keyboard.press('ControlOrMeta+z');
-    await p.getByRole('heading', { name: 'Look: Test look' }).waitFor({ timeout: 5000 }).catch(() => {});
-    check((await lookOf()) === made.look.id, `⌘Z put the Look back (${await lookOf()})`);
-    check(await p.getByRole('heading', { name: 'Look: Test look' }).isVisible(), 'the Look screen shows it again');
-    await p.screenshot({ path: `${out}live-look.png` });
   }
 
   if (run('rename')) {

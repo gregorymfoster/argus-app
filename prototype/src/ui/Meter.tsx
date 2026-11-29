@@ -6,6 +6,7 @@ import { useState } from 'react';
 import { Gauge } from 'lucide-react';
 import { usePoll } from '../data/poll';
 import { LIVE } from '../data/live';
+import { shareOfMac } from '../data/meterShare';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 
 type Key = 'local_model' | 'claude' | 'argus';
@@ -47,6 +48,9 @@ export const pct = (p: number) => `${p < 10 ? p.toFixed(1) : Math.round(p)}%`;
 const watts = (w: number | null) => (w == null ? '–' : `${w < 10 ? w.toFixed(1) : Math.round(w)} W`);
 const wh = (j: number) => (j >= 3600 ? `${(j / 3600).toFixed(1)} Wh` : `${Math.round(j)} J`);
 const mins = (s: number) => (s >= 60 ? `${Math.round(s / 60)} min` : `${Math.round(s)} s`);
+
+/** The Mac's cores, to turn percent of one core into a share of the Mac (16 in the demo, an M4 Max). */
+const CORES = LIVE ? navigator.hardwareConcurrency || 8 : 16;
 
 /** Busy enough to call working: a few % of a core or of the GPU. */
 const busy = (r: Rates) => r.cpu_pct > 5 || (r.gpu_pct ?? 0) > 3;
@@ -113,9 +117,9 @@ export function MeterLine() {
       <button className={`meter-line ${on ? 'on' : ''}`} data-testid="meter" title="What the AI is using on this Mac">
         <Gauge size={12} className="meter-icon" />
         {on ? (
-          // Room for two numbers: CPU, and GPU where the Mac reports it (memory is in the panel).
-          <span className="mono meter-nums" title={`${pct(a.cpu_pct)} CPU · ${a.gpu_pct != null ? `${pct(a.gpu_pct)} GPU · ` : ''}${gb(a.mem_bytes)}`}>
-            AI {pct(a.cpu_pct)} · {a.gpu_pct != null ? `GPU ${pct(a.gpu_pct)}` : gb(a.mem_bytes)}
+          // One number a person can read (Greg, 2026-11-29); the title and the panel keep the parts.
+          <span className="meter-nums" title={`The busier of the processor and the graphics chip. Processor ${pct(a.cpu_pct / CORES)} of ${CORES} cores · ${a.gpu_pct != null ? `graphics ${pct(a.gpu_pct)} · ` : ''}${gb(a.mem_bytes)} of memory`}>
+            AI is using <span className="mono">{shareOfMac(a.cpu_pct, a.gpu_pct, CORES)}%</span> of the Mac
           </span>
         ) : (
           <span className="mono meter-nums faint">AI idle{a.mem_bytes > 0 ? ` · ${gb(a.mem_bytes)} loaded` : ''}</span>

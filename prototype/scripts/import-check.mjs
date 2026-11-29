@@ -144,7 +144,7 @@ try {
   // The real Library's long camera lines and the queue chip, at Greg's window widths.
   const first = (await fetch('http://127.0.0.1:7878/api/photos').then((r) => r.json()))[0].id;
   for (const w of WIDTHS)
-    for (const [screen, hash] of Object.entries({ grid: '#/cull', loupe: `#/loupe/${first}`, edit: `#/edit/${first}`, look: '#/look' })) {
+    for (const [screen, hash] of Object.entries({ grid: '#/cull', loupe: `#/loupe/${first}`, edit: `#/edit/${first}` })) {
       await p.setViewportSize({ width: w, height: 860 });
       await p.goto(`http://localhost:5198/?library=live${hash}`);
       await p.waitForTimeout(1500);

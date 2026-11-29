@@ -795,10 +795,12 @@ function byDay(photos: ScannedPhoto[]): { day: string; label: string; photos: Sc
     .map(([day, ps]) => ({ day, photos: ps, label: day ? new Date(`${day}T12:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : 'No date' }));
 }
 
-/** "qwen3.8:27b" as people say it: "Qwen 3.8". */
+/** A model as people say it: "qwen3-vl:2b-instruct" is "Qwen3-VL 2B". */
 function modelName(m: string): string {
-  const q = /^([a-z]+)(\d[\d.]*)/i.exec(m);
-  return q ? `${q[1].charAt(0).toUpperCase()}${q[1].slice(1)} ${q[2]}` : m;
+  const [base, tag = ''] = m.split(':');
+  const pretty = base.replace(/^[a-z]/, (c) => c.toUpperCase()).replace(/-vl\b/i, '-VL');
+  const size = /^(\d+(?:\.\d+)?)b/i.exec(tag);
+  return size ? `${pretty} ${size[1]}B` : pretty;
 }
 
 // Folders imported from lately, newest first, for the From menu (this viewer only).

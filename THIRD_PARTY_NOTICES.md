@@ -17,7 +17,7 @@ These live in `engine/models/`, are listed with their hashes in `engine/models/m
 
 The Apache-2.0 models are distributed under the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0). They were converted to ONNX with tf2onnx for Argus (the DeepLab graph is also cut at its logits); the weights are unchanged. Copyright in each belongs to its authors (Google LLC for MediaPipe and the TensorFlow models; the OpenCV Zoo contributors for YuNet).
 
-The model Argus asks to cull and edit (Ollama's `qwen3.8:27b` by default, or Claude) is not bundled. You download or connect it yourself, under its own terms.
+The model Argus asks to cull and edit (Ollama's `qwen3-vl:2b-instruct` by default, or Claude) is not bundled. You download or connect it yourself, under its own terms.
 
 ## Libraries
 

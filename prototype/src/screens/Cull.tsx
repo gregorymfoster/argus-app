@@ -1,7 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { useHotkeys } from 'react-hotkeys-hook';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { Award, Check, ChevronDown, Columns2, Copy, Download, Flag, FileWarning, Folder, FolderInput, FolderPlus, Grid2x2, Grid3x3, Layers, Scissors, SlidersHorizontal, Sparkles, Square, Star, Trash2, Wand2, X } from 'lucide-react';
+import { Award, Check, ChevronDown, Columns2, Copy, Download, Flag, FileWarning, Folder, FolderInput, FolderPlus, Grid2x2, Grid3x3, Layers, Scissors, SlidersHorizontal, Sparkles, Square, Star, Trash2, Upload, Wand2, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { acceptMany } from '../data/suggestions';
 import { undoBatch } from '../data/batches';
@@ -29,7 +29,7 @@ import { FlagButtons, VerdictChip } from '../ui/Flags';
 import { Tick } from '../ui/motion';
 import { EmptyState } from '../ui/Empty';
 import { STAR_KEYS, Stars } from '../ui/Stars';
-import { ModeSwitch, ViewSwitch } from '../ui/ViewBar';
+import { ModeSwitch } from '../ui/ViewBar';
 import { SortMenu, toggleKeepers, toggleStars, useSort } from '../ui/Sort';
 import { sortPhotos } from '../domain/sort';
 import { aiName } from '../data/live';
@@ -353,7 +353,7 @@ function TileMenuItems({ p, stars, onStars, onSet, menu: menuOf }: Pick<TileProp
         <Folder size={13} /> Show original in Finder <MenuKeys keys={['⌘', 'R']} />
       </ContextMenuItem>
       <ContextMenuItem onSelect={menu.onExport}>
-        <Download size={13} /> {menu.others > 0 && menu.selected ? `Export ${menu.others + 1} Photos…` : 'Export…'}
+        <Upload size={13} /> {menu.others > 0 && menu.selected ? `Export ${menu.others + 1} Photos…` : 'Export…'}
       </ContextMenuItem>
       <ContextMenuItem onSelect={() => void navigator.clipboard?.writeText(p.file).then(() => toast(`Copied ${p.file}`, { id: 'argus' }))}>
         <span style={{ width: 13 }} /> Copy file name
@@ -379,6 +379,9 @@ function stackRuns(row: Photo[], pos: Record<string, { first: boolean; last: boo
   });
   return runs;
 }
+
+/** The grid's selection of two or more, for ⌘E (App owns the key; the selection lives here). */
+export const gridSelection = { ids: [] as string[] };
 
 export function CullScreen({ onExport, onCull }: { onExport: (ids?: string[]) => void; onCull: () => void }) {
   const { state, dispatch } = useLibrary();
@@ -409,6 +412,10 @@ export function CullScreen({ onExport, onCull }: { onExport: (ids?: string[]) =>
   const [cur, setCur] = useState(0);
   const [sel, setSel] = useState<Set<string>>(new Set());
   // Removed Photos leave the selection too.
+  useEffect(() => {
+    gridSelection.ids = sel.size > 1 ? [...sel] : [];
+    return () => void (gridSelection.ids = []);
+  }, [sel]);
   useEffect(() => setSel((cur) => (cur.size && [...cur].some((id) => !PHOTO_BY_ID[id]) ? new Set([...cur].filter((id) => PHOTO_BY_ID[id])) : cur)), [state.imported]);
   const gridRef = useRef<HTMLDivElement>(null);
   const all = PHOTOS.slice(0, state.imported);
@@ -488,7 +495,7 @@ export function CullScreen({ onExport, onCull }: { onExport: (ids?: string[]) =>
     }
     acceptMany(firsts)
       .then(({ batch }) =>
-        toast(`Accepted the first take on ${firsts.length} Photo${firsts.length > 1 ? 's' : ''}`, {
+        toast(`Accepted the first Suggestion on ${firsts.length} Photo${firsts.length > 1 ? 's' : ''}`, {
           id: 'argus',
           action: batch == null ? undefined : { label: 'Undo', onClick: () => void undoBatch(batch).then(() => window.dispatchEvent(new Event('argus:suggestions'))) },
         }),
@@ -696,7 +703,10 @@ export function CullScreen({ onExport, onCull }: { onExport: (ids?: string[]) =>
     'c',
     () => {
       const ids = sel.size > 1 ? [...sel] : current ? stackOf(current).map((x) => x.id) : [];
-      if (ids.length > 1) go({ name: 'compare', ids });
+      // One side-by-side view (Greg, 2026-11-29): a selection opens Cull's Survey on just those
+      // frames, a Stack opens its own moment there.
+      if (sel.size > 1) go({ name: 'moments', ids });
+      else if (ids.length > 1 && current) go({ name: 'moments', id: current.id });
       else dispatch({ type: 'toast', text: 'Select two or more photos, or a Stack, to compare' });
     },
     [sel, current],
@@ -707,7 +717,6 @@ export function CullScreen({ onExport, onCull }: { onExport: (ids?: string[]) =>
   // Lightroom: Delete removes the selection (or the current Photo) from the Library, after asking.
   useHotkeys(['backspace', 'delete'], () => targets.length && askRemove({ photos: targets }), { preventDefault: true }, [targets]);
   // L sets a Look on the Shoot's Picks; say why when it can't.
-  useHotkeys('l', () => (inCollection() ? toast('Open a Shoot to set its Look', { id: 'argus' }) : counts.pick ? go({ name: 'look' }) : toast('Pick some Photos first', { id: 'argus', description: 'A Look is set on the Picks of a Shoot (Z picks).' })), [counts.pick]);
   // Lightroom's Auto on the selection, or on the whole Shoot before culling starts.
   const autoIds = sel.size > 1 ? [...sel] : all.map((p) => p.id);
   // Through the Apply popover (ui/ApplyEdit.tsx): the selection, or the Shoot with Picks / All but Rejects.
@@ -729,7 +738,7 @@ export function CullScreen({ onExport, onCull }: { onExport: (ids?: string[]) =>
       onApplyToSelection: () => copyEdit(p.id, others),
       onPaste: () => pasteCopied(sel.has(p.id) && sel.size > 1 ? [...sel] : [p.id]),
       onSync: () => pasteSettings(state, dispatch, p.id, others, lastGroups(), 'sync'),
-      onCompare: () => go({ name: 'compare', ids: others.length ? [p.id, ...others] : stackOf(p).map((x) => x.id) }),
+      onCompare: () => go(others.length ? { name: 'moments', ids: [p.id, ...others] } : { name: 'moments', id: p.id }),
       onExport: () => onExport(sel.has(p.id) && sel.size > 1 ? [...sel] : [p.id]),
       selected: sel.has(p.id),
       onRemove: () => askRemove({ photos: sel.has(p.id) ? [...sel] : [p.id] }),
@@ -796,7 +805,6 @@ export function CullScreen({ onExport, onCull }: { onExport: (ids?: string[]) =>
           <span className="vsep" />
           <h1 title={SHOOT.name}>{SHOOT.name}</h1>
           <FoundLine />
-          <ViewSwitch view="grid" id={current?.id} compareIds={sel.size > 1 ? [...sel] : current?.stackId ? STACK_BY_ID[current.stackId].photoIds : undefined} />
           {state.importing && <ImportProgress />}
           <span className="grow" />
           <Seg

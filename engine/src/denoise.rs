@@ -351,10 +351,13 @@ pub fn queue_full(
 /// Photo.
 pub const PRIORITY_PRECOMPUTE: i64 = 2;
 
-/// How much the Library's cache may hold in denoised bases (about 60 A7R V frames).
+/// How much the Library's cache may hold in denoised bases: about 16 full-size A7R V bases
+/// (~300 MB each) or 65 half-size ones (~75 MB). Was 20 GB until 2026-11-29; Greg's Library
+/// held 6 GB of bases a person could remake by opening the Photo ("Research a 2x faster,
+/// leaner Argus"), and a smaller cap also ends the idle Mac's precomputing sooner.
 /// Precomputes stop at it ([`room_to_precompute`]); past it, a base the person asks for
 /// drops the least recently used ([`evict`]), never the one just made or the open Photo's.
-pub const CACHE_CAP: u64 = 20 * 1024 * 1024 * 1024;
+pub const CACHE_CAP: u64 = 5 * 1024 * 1024 * 1024;
 
 /// `photos` were made Picks: queue each RAW's base at [`PRIORITY_PRECOMPUTE`], so moving the
 /// Denoise slider on a Pick is instant. The job decides when it runs whether the frame is
@@ -365,7 +368,13 @@ pub fn queue_precompute(
 ) -> Result<()> {
     for &id in photos {
         let Some(p) = lib.photo(id)? else { continue };
-        if base_file(&p).is_none() || ready(&p).is_some() {
+        if base_file(&p).is_none() || full_ready(&p).is_some() {
+            continue;
+        }
+        // A likely keeper made only its half-size base ahead; now it's a Pick, the full one
+        // follows on an idle Mac.
+        if ready(&p).is_some() {
+            queue_full(lib, id, PRIORITY_FULL_IDLE, true, false)?;
             continue;
         }
         crate::jobs::enqueue(

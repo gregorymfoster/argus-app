@@ -12,9 +12,9 @@ Flags work like Lightroom. Each tile has a corner chip (blue Pick, orange Reject
 
 Grid density defaults to Comfortable (about 5 across), with Dense (about 8) one click away, remembered per browser. The loupe keeps a side panel with the reason, the signals and three flag buttons, and setting a flag moves on.
 
-Choosing the best of a burst uses Compare, Lightroom's Survey view. Press C on a Stack (or on a multi-selection), see the frames side by side with Claude's pick crowned, then flag each or press K to keep the focused one and reject the rest. Cross-photo AI context (comparing similar frames, keeping a consistent style across the Shoot) is engine work and went to the engine thread.
+Choosing the best of a burst uses Cull's Survey (Compare was folded into it, Greg 2026-11-29). Press C on a Stack (or on a multi-selection), see the frames side by side, flag each with Z and X, then ↵ keeps your Picks and rejects the rest. Cross-photo AI context (comparing similar frames, keeping a consistent style across the Shoot) is engine work and went to the engine thread.
 
-Looks are Shoot-wide. Describe the Look to the Agent and it lands on every Pick, with per-photo Corrections underneath so the set matches. Before and after shows as split tiles. In Edit, "Sync to Look" (⇧S) folds one photo's sliders into the Shoot's Look, like Lightroom's Sync. Each Mask is a card with its own sliders.
+Looks are Shoot-wide. Describe the Look to the Agent and it lands on every Pick, with per-photo Corrections underneath so the set matches. The Look screen and Sync to Look were retired on 2026-11-29: Apply look (⇧⌘A) is the one way to give a Shoot one look. Each Mask is a card with its own sliders.
 
 Paths never contain spaces. Defaults join words with hyphens and a date prefix with an underscore (`~/Pictures/Argus/2026-10-12_tahoe`), and a typed space becomes a hyphen.
 

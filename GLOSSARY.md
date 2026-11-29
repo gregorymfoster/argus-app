@@ -97,7 +97,7 @@ The Mac's record of how Argus ran, for tuning and fixing it: every command, Queu
 _Avoid_: Telemetry, trace, analytics
 
 **Resource meter**:
-What the AI is taking from the Mac right now and since launch: CPU, memory, power and GPU for the Local model (Ollama), Claude and Argus itself. The first item in the Status bar, with a panel.
+What the AI is taking from the Mac right now and since launch: CPU, memory, power and GPU for the Local model (Ollama), Claude and Argus itself. The first item in the Status bar, with a panel. The Status bar says it as one number, "AI is using 38% of the Mac" (Greg, 2026-11-29): the busier of the AI's share of every processor core and its share of the graphics chip; the panel keeps the parts.
 _Avoid_: Activity monitor, stats, usage widget
 
 **Status bar**:
@@ -109,7 +109,7 @@ A whole copy of a Library's database (Verdicts, Recipes, Looks), kept in the Lib
 _Avoid_: Snapshot, archive
 
 **Backup place**:
-A folder outside the Library where Argus keeps a copy of it, such as an external disk, a network disk, or the Google Drive or iCloud Drive app's folder (ADR 0017). The copy has the Library's own layout and opens as a Library. Each place copies Edits only, Originals and edits, or Everything, and runs after each Import, daily, when connected, or by hand. It never deletes. Settings › Storage and backup lists the places.
+A folder outside the Library, or the person's Google Drive, where Argus keeps a copy of it, such as an external disk, a network disk, or the Google Drive or iCloud Drive app's folder (ADR 0017). The copy has the Library's own layout and opens as a Library. Each place copies Edits only, Originals and edits, or Everything, and runs after each Import, daily, when connected, or by hand. It never deletes. Settings › Storage and backup lists the places. A place can also be the person's Google Drive itself, signed in once and uploaded through Drive's API, each file checked against Drive's MD5 (a **Google Drive place**, ADR 0020).
 _Avoid_: Destination, target, sync
 
 **Remove**:
@@ -191,11 +191,11 @@ A group of near-identical Photos (a burst or repeated shot) that get culled toge
 _Avoid_: Group, burst, cluster
 
 **Mode**:
-One of the four places the work happens, in the order of the flow (Greg, 2026-11-01: cull, then edit everything, then export), as Lightroom Classic has Library and Develop: Library (⌘1, browse freely: grid, Loupe, Compare), Cull (⌘2), Edit (⌘3, the Picks) and Export (⌘4). Every header starts with the mode switch.
+One of the four places the work happens, in the order of the flow (Greg, 2026-11-01: cull, then edit everything, then export), as Lightroom Classic has Library and Develop: Library (⌘1, browse freely: grid, Loupe), Cull (⌘2), Edit (⌘3, the Picks) and Export (⌘4). Every header starts with the mode switch, which names the four as words (Greg, 2026-11-29). Work (⌘5) is a screen for the heavy work, opened from the Status bar, not a step in the switch.
 _Avoid_: Module, tab, step
 
 **Moment**:
-What Cull mode shows at once: one Stack (best frame first), or a short run of single frames between Stacks (up to six), so every Photo of a Shoot comes up exactly once. ↵ ends a moment and logs it to the Usage log as a choice set.
+What Cull mode shows at once: one Stack (best frame first), or a short run of single frames between Stacks (up to six), so every Photo of a Shoot comes up exactly once. ↵ ends a moment and logs it to the Usage log as a choice set. A moment is named by when its first frame was shot ("2:14 PM"), not by a number (Greg, 2026-11-29); "Moment 7" shows only when a Photo has no capture time.
 _Avoid_: Group, page, batch
 
 **Round**:
@@ -225,7 +225,7 @@ A Shoot's style, spread from a hand-edited hero to the rest of the Shoot with **
 _Avoid_: batch edit, sync
 
 **Apply popover**:
-The one way an edit reaches more than one Photo (Greg, 2026-11-02): a popover from the button or key that starts it draws every Photo as the edit will leave it, with a tick on each to leave it out (Photos edited by hand start left out), and Return applies the ticked ones as one Undo; Esc changes nothing. Apply look, Crop & straighten, Paste and Sync settings, Cull's Apply this edit, Auto on a selection or Shoot (with each noisy RAW's AI Denoise named), Cull's A (the AI's first take on each), Crop like this, Sync to Look (where a Photo left out keeps how it looks now and comes off the Look) all use it; an edit on one Photo still applies at once (`ui/ApplyPopover.tsx`, engine `apply_preview`).
+The one way an edit reaches more than one Photo (Greg, 2026-11-02): a popover from the button or key that starts it draws every Photo as the edit will leave it, with a tick on each to leave it out (Photos edited by hand start left out), and Return applies the ticked ones as one Undo; Esc changes nothing. Apply look, Crop & straighten, Paste and Sync settings, Cull's Apply this edit, Auto on a selection or Shoot (with each noisy RAW's AI Denoise named), Cull's A (the first Suggestion on each), Crop like this, Sync to Look (where a Photo left out keeps how it looks now and comes off the Look) all use it; an edit on one Photo still applies at once (`ui/ApplyPopover.tsx`, engine `apply_preview`).
 _Avoid_: batch dialog, review queue, Accept all
 
 **Crop & straighten**:
@@ -245,7 +245,7 @@ One of the person's own finished hand edits of a similar scene (nearest by embed
 
 **Suggestion**:
 A complete edit (sliders, Masks, crop and straighten) the AI proposes for one Photo, usually two or three to tab through, each with its own character (Natural, Punchy, Bright, then Moody, Black and white and Airy) under that name. It changes nothing until the person accepts it, at its Amount, which saves it as a new Version.
-_Avoid_: Proposal, auto edit, preset
+_Avoid_: Proposal, auto edit, preset, take or AI take (in UI copy; Greg, 2026-11-29)
 
 **Take**:
 One Suggestion as the Edit strip shows it (Take 1, 2, 3), named by its character (Natural, Punchy, Bright, Moody; `suggest.rs` CHARACTERS). The take the person accepts is the kept take, which the Usage log and the Style profile learn from.
@@ -325,7 +325,7 @@ What the local Mask models found in a Photo (people, skin, hair, sky, faces with
 _Avoid_: Detection, segmentation result
 
 **Denoise**:
-Lightroom's AI Denoise: a learned model (SCUNet) runs once over a RAW's full-size image in the background and the result is kept as the Photo's denoised base in the Library's cache. The Recipe's Denoise Amount (0-100, 0 is off) blends that base over the plain image, so the slider moves instantly once the base exists. The base comes in two sizes (2026-11-27): the **half-size base** is made first, in a quarter of the time and disk, by Prepare and when a Photo is first opened, and carries all of the Denoise for any view up to half the RAW's size; the **full-size base** follows behind the open Photo's work, or on an idle Mac for a precompute, replaces it, and is what a 1:1 view and an export use (an export makes it when missing). Until it exists a 1:1 view shows the half-size base scaled up, a little softer. RAW only. Separate from the manual Noise reduction sliders. **Auto Denoise** is the AI setting that Amount itself: Auto, Suggestions and Shoot match give each noisy RAW the Amount its measured sensor noise calls for (none on a clean frame), and never override one the person set. An AI-set Amount's base is made when the person opens the Photo or exports it; a noisy Pick's base is also made ahead while the Mac is idle, up to a 20 GB cache, so the slider is instant. A base made ahead waits while the Mac is busy with other work (the Queue says "Denoise waits for a calmer Mac") and is never made on the CPU; the open Photo's Denoise always runs, and its full-size base doesn't wait for an idle Mac.
+Lightroom's AI Denoise: a learned model (SCUNet) runs once over a RAW's full-size image in the background and the result is kept as the Photo's denoised base in the Library's cache. The Recipe's Denoise Amount (0-100, 0 is off) blends that base over the plain image, so the slider moves instantly once the base exists. The base comes in two sizes (2026-11-27): the **half-size base** is made first, in a quarter of the time and disk, by Prepare and when a Photo is first opened, and carries all of the Denoise for any view up to half the RAW's size; the **full-size base** follows behind the open Photo's work, or on an idle Mac for a precompute, replaces it, and is what a 1:1 view and an export use (an export makes it when missing). Until it exists a 1:1 view shows the half-size base scaled up, a little softer. RAW only. Separate from the manual Noise reduction sliders. **Auto Denoise** is the AI setting that Amount itself: Auto, Suggestions and Shoot match give each noisy RAW the Amount its measured sensor noise calls for (none on a clean frame), and never override one the person set. An AI-set Amount's base is made when the person opens the Photo or exports it; a noisy Pick's base is also made ahead while the Mac is idle, up to a 5 GB cache, so the slider is instant (a likely keeper that isn't a Pick gets only the half-size base ahead). A base made ahead waits while the Mac is busy with other work (the Queue says "Denoise waits for a calmer Mac") and is never made on the CPU; the open Photo's Denoise always runs, and its full-size base doesn't wait for an idle Mac.
 _Avoid_: Noise reduction (that's the manual sliders), enhance, clean up
 
 **Lens Blur**:

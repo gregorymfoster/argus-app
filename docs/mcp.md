@@ -53,7 +53,7 @@ claude mcp add argus -- /path/to/argus/target/release/argus mcp --library /Users
 | `backup_places` | The Library's Backup places (copies on another disk or in the Google Drive or iCloud Drive folder): connected, free space, Photos in each copy and waiting, history; plus how many Photos have two copies elsewhere |
 | `find_backup_places` | Folders on this Mac that would make good Backup places: cloud app folders, iCloud Drive and connected disks |
 | `estimate_backup` | How big a first backup to a folder would be, whether it fits, and roughly how long it takes to write |
-| `add_backup_place` / `update_backup_place` / `remove_backup_place` | Set up, change or stop a Backup place (its copy is never deleted) |
+| `add_backup_place` / `update_backup_place` / `remove_backup_place` | Set up, change or stop a Backup place (its copy is never deleted); `google_drive_account` makes it a Google Drive place (ADR 0020) |
 | `run_backup` | Queue a backup now (`id`, or every connected place; `shoot_id` for one Shoot; `verify` to re-read the copy) |
 | `library_settings` | Read or change the Library's settings: `preview_long_edge` and `preview_quality` for the previews Import makes |
 | `rebuild_previews` | Re-make every Photo's preview at the current `library_settings` (about a second per RAW) |
@@ -115,7 +115,7 @@ claude mcp add argus -- /path/to/argus/target/release/argus mcp --library /Users
 | `list_suggestions` / `get_suggestion` | Open Suggestions for a Photo or Shoot (title, why, whole Recipe), or one with its preview JPEG |
 | `accept_suggestion` / `dismiss_suggestion` | The person's call: accepting saves a new Version; `suggestion_ids` accepts one take on each of several Photos in one batch |
 | `enqueue_job` / `list_jobs` / `cancel_job` / `reorder_jobs` | The Queue directly: kinds `suggest`, `suggest_shoot`, `match_hero`, `cull_shoot` (alias `rate_shoot`), `check_shoot`, `tag_photos`, `analyze`, `rank_presets`, `learn_edits`, `denoise`, `render_previews` (`jobs::KINDS`); asking twice returns the queued job; `reorder_jobs` sets the waiting order (the open Photo's work stays first) |
-| `suggestions_progress` | A Photo's takes on their way: the queued or running `suggest` job, its stage (Queued, Model thinking, Review round k of n, Saving takes), how many takes, what runs before it and `eta_s` until they land; the Edit strip's New takes bar. A cancelled job stops at its next step and saves nothing |
+| `suggestions_progress` | A Photo's takes on their way: the queued or running `suggest` job, its stage (Queued, Model thinking, Review round k of n, Saving Suggestions), how many takes, what runs before it and `eta_s` until they land; the Edit strip's New Suggestions bar. A cancelled job stops at its next step and saves nothing |
 | `queue_status` / `set_queue` / `retry_failed` | What's running, queued, done today and failed, a rough ETA, and the Queue's Compute level, pause and idle boost. The UI also calls it `progress`. `retry_failed` re-queues failed jobs |
 | `usage_log` | The usage log kept in this Library (ADR 0014): counts, one Photo's events with `photo_id`, `recording` on or off, `clear` |
 | `export_usage_bench` | Write the usage log as bench cases for `python3 bench/score.py --bench <folder>` |

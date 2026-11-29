@@ -1,12 +1,13 @@
-// Export mode (⌘4, its own mode: Greg 2026-11-01; mocked as MO-Export): the Export dialog's
-// presets and settings around every Photo that will go out, so you see what leaves before it
-// does. Picks of the open Shoot by default; ⌫ leaves one out. A line flags Picks that aren't
+// Export mode (⌘4, its own mode: Greg 2026-11-01; the one Export since 2026-11-29, when the
+// ⌘E dialog went): presets and settings around every Photo that will go out, so you see what
+// leaves before it does. Picks of the open Shoot by default, or the selection ⌘E was pressed
+// on (`only`); ⌫ leaves one out. A line flags Picks that aren't
 // finished (a Shoot match waiting, or no edit) with a one-click fix.
 
 import { useState } from 'react';
 import { useHotkeys } from 'react-hotkeys-hook';
-import { AlertCircle, Download, Flag, Undo2 } from 'lucide-react';
-import { SHOOT } from '../data/dummy';
+import { AlertCircle, Check, Upload, Flag, Undo2 } from 'lucide-react';
+import { PHOTOS, SHOOT } from '../data/dummy';
 import { useLibrary } from '../store/library';
 import { isEdited, picksOf } from '../data/modes';
 import { go } from '../router';
@@ -20,9 +21,11 @@ import { StatusFoot } from '../ui/StatusBar';
 import { FinishShoot } from '../ui/Finish';
 import { LIVE } from '../data/live';
 
-export function ExportScreen() {
+export function ExportScreen({ only }: { only?: string[] }) {
   const { state } = useLibrary();
-  const picks = picksOf(state);
+  const chosen = only?.length ? PHOTOS.filter((p) => only.includes(p.id)) : null;
+  const picks = chosen?.length ? chosen : picksOf(state);
+  const what = chosen?.length ? 'selected' : 'Picks';
   const [out, setOut] = useState<Set<string>>(new Set());
   const [focus, setFocus] = useState<string | null>(null);
   const photos = picks.filter((p) => !out.has(p.id));
@@ -55,7 +58,7 @@ export function ExportScreen() {
             return (
               <figure key={p.id} className={`export-tile ${left ? 'left-out' : ''} ${focus === p.id ? 'focus' : ''}`} onClick={() => setFocus(p.id)} onDoubleClick={() => go({ name: 'edit', id: p.id })} data-testid={`export-${p.id}`}>
                 <PhotoView photo={p} size="tile" edits recipe={state.recipes[p.id]} look={state.look} />
-                <span className="corner">{left ? <Undo2 size={10} /> : <Flag size={10} strokeWidth={2.2} />}</span>
+                <span className="corner">{left ? <Undo2 size={10} /> : chosen ? <Check size={10} strokeWidth={2.2} /> : <Flag size={10} strokeWidth={2.2} />}</span>
                 {note && <span className={`export-note ${left ? '' : 'warn'}`}>{note}</span>}
                 <figcaption className="mono trunc">{p.file}</figcaption>
               </figure>
@@ -82,7 +85,7 @@ export function ExportScreen() {
           head: ({ n, facts, start, running }) => (
             <header className="panel-head view-head">
               <HeadLead>
-                <span className="view-file">{n === picks.length ? `${n} Picks` : `${n} of ${picks.length} Picks`}</span>
+                <span className="view-file">{n === picks.length ? `${n} ${what}` : `${n} of ${picks.length} ${what}`}</span>
                 <span className="mono faint view-meta trunc">{SHOOT.name}</span>
               </HeadLead>
               <ModeSwitch mode="export" />
@@ -90,7 +93,7 @@ export function ExportScreen() {
               <span className="faint view-meta wide-only">{facts}</span>
               <FinishShoot shootId={LIVE ? Number(SHOOT.id) || null : 1} shootName={SHOOT.name} />
               <Button size="sm" variant="default" onClick={start} disabled={!n || running} data-testid="export-start">
-                <Download size={12} /> Export {n} <Kbd>⌘↵</Kbd>
+                <Upload size={12} /> Export {n} <Kbd>⌘↵</Kbd>
               </Button>
             </header>
           ),

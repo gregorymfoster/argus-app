@@ -1,4 +1,4 @@
-// Settings › General › Training data: Argus records each Photo's start, the AI's takes and what
+// Settings › General › Training data: Argus records each Photo's start, the Suggestions and what
 // the person kept and exported, in the Library only (engine usage_log, docs/usage-log.md).
 // Export writes it as bench cases for bench/score.py.
 
@@ -42,7 +42,7 @@ export function UsageRows() {
   return (
     <>
       <h3>Training data</h3>
-      <Row title="Record my edits to improve Argus" note="Where each Photo started, the AI's takes, which one you kept and what you exported. Stays in this Library; nothing is uploaded.">
+      <Row title="Record my edits to improve Argus" note="Where each Photo started, the Suggestions, which one you kept and what you exported. Stays in this Library; nothing is uploaded.">
         <Switch checked={s?.recording ?? true} onCheckedChange={(c) => void run({ recording: c })} aria-label="Record my edits to improve Argus" data-testid="settings-record-usage" />
       </Row>
       <Row title="Send usage and crash reports" note="Which screens and buttons you use, errors, and a screen recording with typed text hidden, sent to PostHog so Greg can fix and improve Argus. Never the photos themselves or anything you type.">
@@ -56,7 +56,7 @@ export function UsageRows() {
           data-testid="settings-share-usage"
         />
       </Row>
-      <Row title="Recorded" note={s ? `${s.photos} Photos, ${s.takes} AI takes, ${s.exports} exports${since ? ` since ${since}` : ''}.` : 'Reading…'}>
+      <Row title="Recorded" note={s ? `${s.photos} Photos, ${s.takes} Suggestions, ${s.exports} exports${since ? ` since ${since}` : ''}.` : 'Reading…'}>
         <button className="import-pick" onClick={() => void exportBench()} disabled={!s?.events} data-testid="settings-usage-export">
           Export…
         </button>

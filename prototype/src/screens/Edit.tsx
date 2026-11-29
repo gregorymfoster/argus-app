@@ -6,17 +6,16 @@ import type { Crop, LocalAdjust, NumKey, Recipe, Spot, Version } from '../domain
 import { fmt, recipeOf, useLibrary } from '../store/library';
 import { go, routeNow } from '../router';
 import { SidePanel } from '../ui/SidePanel';
-import { LIVE, asPerson, focusPhoto, wrote } from '../data/live';
+import { LIVE, focusPhoto, wrote } from '../data/live';
 import { loadRecipe, pickSpotSource, useDetailRender, useEngineMasks, useLiveRender } from '../data/liveEdit';
 import { listVersions } from '../data/batches';
 import { PhotoView } from '../ui/PhotoView';
-import { TakesPanel } from '../ui/Suggestions';
+import { TakesPanel, noteTakeAccepted } from '../ui/Suggestions';
 import { Filmstrip } from '../ui/Filmstrip';
 import { PicksRail } from '../ui/PicksRail';
 import { HeadLead, ModeSwitch } from '../ui/ViewBar';
 import { picksOf } from '../data/modes';
 import { ApplyLook, ApplyLookOffer, useOfferCount } from '../ui/ApplyLook';
-import { openApply } from '../ui/ApplyEdit';
 import { Framing } from '../ui/Framing';
 import { acceptSuggestion, cancelTakes, dismissSuggestion, requestSuggestions, useQueue, useSuggestionImage, useSuggestions, useTakesProgress } from '../data/suggestions';
 import { Kbd, Tip, ESC_OUTSIDE_DIALOGS } from '../ui/kit';
@@ -195,7 +194,7 @@ export function EditScreen({ id }: { id: string }) {
     setPick((i) => ((((i + 1 + d) % n) + n) % n) - 1);
   };
 
-  const back = () => go({ name: state.look ? 'look' : 'cull' });
+  const back = () => go({ name: 'cull' });
   useHotkeys('backslash', (e) => setBefore(e.type === 'keydown'), { keydown: true, keyup: true });
   useHotkeys('o', () => setMasks((m) => !m));
   // Lightroom desktop's keys: E the Edit panel, M Masking, ⇧A Auto, V black and white.
@@ -278,37 +277,19 @@ export function EditScreen({ id }: { id: string }) {
   const [framingOpen, setFramingOpen] = useState(false);
   useEffect(() => setFramingOpen(false), [p.id]);
   useHotkeys('mod+alt+r', (e) => (e.preventDefault(), setFramingOpen(true)), [p.id]);
-  useHotkeys('g', back, [state.look]);
+  useHotkeys('g', back);
   useHotkeys('escape', () => (rulerOut() ? setRuler(false) : brush ? setBrush(false) : refine !== 'off' ? setRefine('off') : depthView ? setDepthView(false) : tab === 'heal' && selSpot ? setSelSpot(null) : back()), ESC_OUTSIDE_DIALOGS, [brush, state.look, tab, selSpot, refine, depthView]);
   // Lightroom's Sync: fold this photo's sliders into the Shoot's Look.
-  const hasGlobal = Object.values(recipe.global).some((v) => v);
   const reload = async () => {
     const r = await loadRecipe(p.id);
     if (r) dispatch({ type: 'recipe/load', id: p.id, recipe: r });
     window.dispatchEvent(new CustomEvent('argus:versions', { detail: p.id }));
-  };
-  const sync = () => {
-    if (!LIVE) return dispatch({ type: 'look/sync', id: p.id });
-    // Through the Apply popover: every Photo under the Look drawn as the sync leaves it.
-    openApply({
-      kind: 'look',
-      from: p.id,
-      apply: (keepOut) => {
-        const done = asPerson('sync_to_look', { photo_id: Number(p.id), keep_out: keepOut.map(Number) }, 'Sync to the Look', (r) => [Number(p.id), ...((r.photos_under_look as number[]) ?? []), ...keepOut.map(Number)]);
-        dispatch({ type: 'engine/saved', label: 'Sync to the Look', batch: done });
-        done
-          .then(() => dispatch({ type: 'toast', text: `Synced to the Look${keepOut.length ? `; ${keepOut.length} left as they were` : ''}. ⌘Z undoes it.` }))
-          .then(reload)
-          .catch((e) => dispatch({ type: 'toast', text: `Sync failed: ${String(e).replace(/^Error: /, '')}` }));
-      },
-    });
   };
   const restore = (v: Version) => {
     if (!LIVE) return dispatch({ type: 'version/restore', id: p.id, n: v.n });
     // Saved by the store as one engine batch, so ⌘Z undoes it.
     dispatch({ type: 'recipe/set', id: p.id, recipe: v.recipe, label: `Restored v${v.n}`, by: 'you' });
   };
-  useHotkeys('shift+s', () => hasGlobal && sync(), [hasGlobal, p.id]);
   useSettingsKeys(p.id, []);
   useCreatePresetKey(p.id, recipe);
   const auto = () => {
@@ -323,6 +304,7 @@ export function EditScreen({ id }: { id: string }) {
 
   const accept = () => {
     if (!take) return;
+    noteTakeAccepted();
     const label = `Suggestion: ${take.title}`;
     if (!LIVE) {
       dispatch({ type: 'recipe/set', id: p.id, recipe: take.recipe, label, by: 'ai' });
@@ -495,7 +477,7 @@ export function EditScreen({ id }: { id: string }) {
       onAmount={setAmount}
       onDismiss={dismiss}
       onMore={() => void more()}
-      onCancel={() => coming && void cancelTakes(p.id, coming).then(() => dispatch({ type: 'toast', text: 'Cancelled the new takes' }))}
+      onCancel={() => coming && void cancelTakes(p.id, coming).then(() => dispatch({ type: 'toast', text: 'Cancelled the new Suggestions' }))}
       job={coming}
       held={!coming ? null : coming.focus && !queue?.paused ? null : queue?.paused ? 'Paused' : queue?.battery_paused ? 'Waiting for the charger' : null}
       waiting={takes.loading ? 'Loading…' : 'None for this photo yet. Press R to ask for some'}
@@ -527,7 +509,7 @@ export function EditScreen({ id }: { id: string }) {
       <PhotoView photo={p} recipe={live} look={state.look} rendered={render.url} style={{ borderRadius: 0 }} />
     </Navigator>
     <div className="dev-scroll" role="tabpanel" aria-label={tab}>
-      {tab === 'edit' && <EditPanel key={p.id} photo={p} recipe={recipe} look={state.look} versions={versions.length} shown={shown} onShown={setShown} onHover={setHover} onAuto={auto} onSync={sync} onPick={(label, then) => setPicking({ label, then })} takes={takesPanel} lensBlur={{ visualize: depthView, onVisualize: setDepthView, refine, onRefine: setRefine, size: refineSize, onSize: setRefineSize, depth }} />}
+      {tab === 'edit' && <EditPanel key={p.id} photo={p} recipe={recipe} look={state.look} versions={versions.length} shown={shown} onShown={setShown} onHover={setHover} onAuto={auto} onPick={(label, then) => setPicking({ label, then })} takes={takesPanel} lensBlur={{ visualize: depthView, onVisualize: setDepthView, refine, onRefine: setRefine, size: refineSize, onSize: setRefineSize, depth }} />}
       {tab === 'crop' && <CropPanel photoId={p.id} recipe={recipe} frame={frame} />}
       {tab === 'heal' && <HealPanel photoId={p.id} recipe={recipe} sel={selSpot} onSel={setSelSpot} brush={healBrush} onBrush={setHealBrush} onRepick={(id) => void repick(id)} />}
       {tab === 'masking' && <MaskingPanel photo={p} recipe={recipe} overlay={masks} onOverlay={setMasks} sel={selMask} onSel={(id) => (setSelMask(id), setSelPart(null))} brush={brush} onBrush={setBrush} part={selPart} onPart={setSelPart} onPick={(label, then) => setPicking({ label, then })} />}
@@ -563,7 +545,8 @@ export function EditScreen({ id }: { id: string }) {
           </HeadLead>
           <ModeSwitch mode="edit" current={p.id} />
           <span className="vsep" />
-          <span className="mono" style={{ fontSize: 12 }}>{p.file}</span>
+          {/* The name gives way first in a narrow window: the four-word switch and the Shoot-wide actions never clip. */}
+          <span className="mono trunc" style={{ fontSize: 12, flex: '0 1 auto', minWidth: 0 }} title={p.file}>{p.file}</span>
           <span className="faint mono head-meta" title={p.exif}>{p.exif}</span>
           <span className="grow" />
           <Tip label={`Hold \\ for ${take ? 'your edit' : 'before'}`} keys={'\\'}>
@@ -582,12 +565,6 @@ export function EditScreen({ id }: { id: string }) {
               <CropIcon size={12} /> <span className="btn-label">Crop &amp; straighten</span>
             </Button>
           </Framing>
-          <Button variant="ghost" size="sm" className={masks ? 'bg-chip text-text' : undefined} onClick={() => setMasks(!masks)} aria-pressed={masks} title="Masks">
-            <Layers size={12} /> <span className="btn-label">Masks</span>
-          </Button>
-          <Button variant="ghost" size="sm" onClick={() => setTab('history')} title="History">
-            <History size={12} /> <span className="btn-label">{versions.length ? `v${versions.length}` : 'History'}</span>
-          </Button>
         </header>
         <div className="stage" data-testid="edit-stage" {...zp.stageProps}>
           <div className="stage-fit"><PhotoView photo={p} size="full" recipe={view && !before ? view.recipe : live} look={state.look} original={before && !view} rendered={view ? (before ? render.url : viewUrl) : (detail.url ?? render.url)} engineMasks={view ? undefined : engineMasks} showMasks={(masks || brush || tab === 'masking') && !before && !view} maskFocus={tab === 'masking' && selMask && !masks ? selMask : null} className={brush || painting ? 'brushing' : ''} {...(brush ? brushHandlers : refineHandlers)}>

@@ -15,7 +15,9 @@ mkdirSync(out, { recursive: true });
 const server = await createServer({ configFile: new URL('../vite.config.ts', import.meta.url).pathname, server: { port: 5197, strictPort: true }, logLevel: 'error' });
 await server.listen();
 const browser = await chromium.launch(process.env.PW_CHROMIUM ? { executablePath: process.env.PW_CHROMIUM } : {});
-const SCREENS = { import: '#/import', grid: '?demo=culled&update=ready#/cull', loupe: '?demo=culled#/loupe/p5', compare: '?demo=culled#/compare/p4,p5', cull: '?demo=culled#/moments', export: '?demo=culled#/export', work: '?demo=culled#/work', edit: '?demo=culled#/edit/p15', look: '?demo=culled#/look' };
+// Import opens over the same culled Shoot as the rest: the switch now shows Cull's and Edit's counts at
+// every width, so "stays put" compares screens holding the same Shoot (an empty Library has no counts).
+const SCREENS = { import: '?demo=culled#/import', grid: '?demo=culled&update=ready#/cull', loupe: '?demo=culled#/loupe/p5', selection: '?demo=culled#/moments/sel/p4,p5', cull: '?demo=culled#/moments', export: '?demo=culled#/export', work: '?demo=culled#/work', edit: '?demo=culled#/edit/p15' };
 const failures = [];
 // Where each mode switch button sits, per width: { [w]: { [screen]: 'x+w …' } }.
 const modeSpots = {};
@@ -47,7 +49,7 @@ try {
     'stress-cull-big-stack': ['?demo=culled&stress=1#/moments', ['Tab']],
     'stress-cull-big-stack-page-2': ['?demo=culled&stress=1#/moments', ['Tab', ']']],
     'stress-cull-big-stack-next-too': ['?demo=culled&stress=1#/moments', ['Tab', 'Shift+ArrowDown']],
-    'stress-compare': ['?demo=culled&stress=1#/compare/p1,p2'],
+    'stress-selection': ['?demo=culled&stress=1#/moments/sel/p1,p2'],
     'stress-apply-look': ['?demo=culled&stress=1#/edit/p15', ['Shift+ControlOrMeta+A'], 1500],
     'stress-export': ['?demo=culled&stress=1#/export'],
   };

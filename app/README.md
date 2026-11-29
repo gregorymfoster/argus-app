@@ -13,7 +13,7 @@ npx tauri dev            # dev window with hot reload (starts the prototype's Vi
 npm run build            # app/target/release/bundle/macos/Argus.app and app/target/release/bundle/dmg/Argus_*.dmg
 ```
 
-The build is unsigned; the first launch needs System Settings > Privacy & Security > Open Anyway. Release builds with auto-update come from `.github/workflows/release.yml` (see `docs/release.md`).
+The build is unsigned; the first launch needs System Settings > Privacy & Security > Open Anyway. Release builds with auto-update are built and published on Greg's Mac with `just ship X.Y.Z` (see `../docs/release.md`).
 
 ## Self-test (Linux, cloud container)
 

@@ -83,7 +83,7 @@ export function Sidebar({ route, onPalette, onExport, onAuto, onCull }: { route:
       <div className="shoot-list">
         {shoots.map((s) =>
           s.id === SHOOT.id ? (
-            <ShootItem key={s.id} shoot={s} current active={route.name === 'cull'} progress={importPct} onOpen={() => go({ name: 'cull' })} onExport={onExport} onRenamed={renamed} onAuto={onAuto} onCull={onCull} onLook={() => go({ name: 'look' })} />
+            <ShootItem key={s.id} shoot={s} current active={route.name === 'cull'} progress={importPct} onOpen={() => go({ name: 'cull' })} onExport={onExport} onRenamed={renamed} onAuto={onAuto} onCull={onCull} />
           ) : (
             <ShootItem
               key={s.id}

@@ -26,16 +26,15 @@ import {
   heldCount,
   runAll,
   runOnBattery,
-  stopPrepare,
   usePrepare,
   type Prepare,
   type Stage,
 } from "../data/prepare";
-import { COMPUTE_LABEL, dur, useQueueOrDemo } from "../ui/Queue";
+import { dur, useQueueOrDemo } from "../ui/Queue";
 import { ai, gb, pct, Spark, useMeter } from "../ui/Meter";
 import { HeadLead, Hints, ModeSwitch } from "../ui/ViewBar";
-import { Kbd, Seg, ESC_OUTSIDE_DIALOGS } from "../ui/kit";
-import { eta, etaLeft } from "../ui/Progress";
+import { Kbd, ESC_OUTSIDE_DIALOGS } from "../ui/kit";
+import { etaLeft } from "../ui/Progress";
 import { Button } from "@/components/ui/button";
 import { StatusFoot } from "../ui/StatusBar";
 import { RunningRow, useRunning } from "../ui/Running";
@@ -137,22 +136,25 @@ function useQueuedJobs(): Job[] {
   return jobs;
 }
 
-/** The Shoot's stages: a bar, the count and the time left (or taken). */
+/**
+ * The Shoot's stages as one table (Greg, 2026-11-29: Work said the same five rows twice, as
+ * Stages and as Where the time goes): a bar, how many are done, the time spent and the time left.
+ */
 function StageRow({ s }: { s: Stage }) {
   const unit =
     s.progress ?? (s.total ? { done: s.done, total: s.total } : null);
   const frac =
     s.state === "done" ? 1 : unit && unit.total ? unit.done / unit.total : 0;
-  const right =
+  const left =
     s.state === "later"
       ? "at Finish"
       : s.state === "done"
-        ? s.seconds
-          ? dur(s.seconds)
-          : "done"
+        ? "done"
         : s.state === "none"
           ? "–"
-          : (eta(s.eta_s) ?? "");
+          : s.eta_s != null
+            ? `about ${dur(s.eta_s)}`
+            : "";
   return (
     <div className={`wm-stage ${s.state}`} data-testid="work-stage">
       <span className="wm-stage-name trunc">{s.label}</span>
@@ -162,35 +164,10 @@ function StageRow({ s }: { s: Stage }) {
       <span className="mono faint wm-num">
         {unit && s.state !== "later" ? `${unit.done}/${unit.total}` : ""}
       </span>
-      <span className="mono faint wm-num">{right}</span>
-    </div>
-  );
-}
-
-/** Where the time goes: each stage's spent part solid, what's left faint, on one scale. */
-function TimeBars({ p }: { p: Prepare }) {
-  const rows = p.stages.filter((s) => !s.later && s.state !== "none");
-  const max = Math.max(60, ...rows.map((s) => s.seconds + (s.eta_s ?? 0)));
-  return (
-    <div className="wm-time" data-testid="work-time">
-      {rows.map((s) => (
-        <div key={s.label} className="wm-time-row">
-          <span className="trunc faint">{s.label}</span>
-          <span className="wm-time-track">
-            <span
-              className="spent"
-              style={{ width: `${(s.seconds / max) * 100}%` }}
-            />
-            <span
-              className="left"
-              style={{ width: `${((s.eta_s ?? 0) / max) * 100}%` }}
-            />
-          </span>
-          <span className="mono faint wm-num">
-            {dur(s.seconds + (s.eta_s ?? 0))}
-          </span>
-        </div>
-      ))}
+      <span className="mono faint wm-num" data-testid="work-stage-spent">
+        {s.seconds && s.state !== "later" ? dur(s.seconds) : ""}
+      </span>
+      <span className="mono faint wm-num" data-testid="work-stage-left">{left}</span>
     </div>
   );
 }
@@ -318,18 +295,8 @@ export function WorkScreen() {
         </HeadLead>
         <ModeSwitch mode="work" />
         <span className="grow" />
-        {q && (
-          <Seg
-            label="Compute"
-            quiet
-            value={q.compute}
-            onChange={(v) => void set({ compute: v })}
-            items={(["gentle", "balanced", "full"] as const).map((c) => ({
-              value: c,
-              label: COMPUTE_LABEL[c],
-            }))}
-          />
-        )}
+        {/* One control holds the work (Pause) and one hurries it (Run it all): the Compute level is in
+            Settings and the Status bar's panel, and Stop preparing in ⌘K (Greg, 2026-11-29). */}
         {q && (
           <Button
             size="sm"
@@ -498,31 +465,20 @@ export function WorkScreen() {
 
         <div className="wm-grid">
           {p && (
-            <section className="wm-card" data-testid="work-stages">
+            <section className="wm-card wm-stages" data-testid="work-stages">
               <div className="wm-card-head">
                 <span className="wm-h">Stages</span>
-                <span className="grow" />
-                <button
-                  className="import-link"
-                  onClick={() => void stopPrepare()}
-                  data-testid="work-stop-prepare"
-                >
-                  Stop preparing
-                </button>
+              </div>
+              <div className="wm-stage wm-stage-head" aria-hidden>
+                <span />
+                <span />
+                <span className="wm-num">done</span>
+                <span className="wm-num">spent</span>
+                <span className="wm-num">left</span>
               </div>
               {p.stages.map((st) => (
                 <StageRow key={st.label} s={st} />
               ))}
-            </section>
-          )}
-          {p && (
-            <section className="wm-card">
-              <div className="wm-card-head">
-                <span className="wm-h">Where the time goes</span>
-                <span className="grow" />
-                <span className="mono faint">spent · left</span>
-              </div>
-              <TimeBars p={p} />
             </section>
           )}
           <section className="wm-card">

@@ -52,8 +52,8 @@ pub use migrate::LATEST as SCHEMA_VERSION;
 pub use passes::{round_of, Round, MAX_PASS};
 pub use people::{FaceName, FaceRef, Person, PersonId};
 pub use places::{
-    find_places, Copies, Estimate as BackupEstimate, Found as FoundPlace, Kind as PlaceKind, Place,
-    PlaceStatus, Report as BackupReport, When as BackupWhen,
+    find_places, Copies, DriveAccount, Estimate as BackupEstimate, Found as FoundPlace,
+    Kind as PlaceKind, Place, PlaceStatus, Report as BackupReport, When as BackupWhen,
 };
 pub use previews::{DamagedPhoto, PreviewReport};
 pub use ratings::{BestPhoto, CullState};

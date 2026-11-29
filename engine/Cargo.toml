@@ -25,6 +25,8 @@ serde_json = "1"
 # the 12-hour cull limit. Move when ureq 3 gains an idle-read timeout or streaming moves off it.
 ureq = { version = "2", features = ["json"] }
 sha2 = "0.11"
+# Drive v3 reports md5Checksum, so a Google Drive backup checks each upload against it (ADR 0020).
+md5 = { package = "md-5", version = "0.11" }
 base64 = "0.23"
 libc = "0.2"
 jpeg-encoder = { version = "0.7.1", features = ["simd"] }
@@ -36,6 +38,8 @@ ab_glyph = "0.2"
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSError", "NSString", "NSURL", "NSValue", "NSObject"] }
+# Google Drive sign-in keeps its refresh token in the login Keychain (ADR 0020).
+security-framework = "3"
 objc2-core-ml = { version = "0.3", default-features = false, features = ["std", "MLModel", "MLModelConfiguration", "MLModel_MLModelCompilation", "MLMultiArray", "MLFeatureValue", "MLFeatureProvider", "MLDictionaryFeatureProvider", "MLArrayBatchProvider", "MLBatchProvider"] }
 
 [dev-dependencies]

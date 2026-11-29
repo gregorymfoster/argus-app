@@ -227,7 +227,7 @@ export async function requestSuggestions(photoId: string): Promise<void> {
 export interface TakesJob {
   id: number;
   status: 'queued' | 'running';
-  /** "Queued", "Looking at the photo", "Model thinking", "Review round 1 of 1", "Saving takes". */
+  /** "Queued", "Looking at the photo", "Model thinking", "Review round 1 of 1", "Saving Suggestions". */
   stage: string;
   takes: number;
   matched: boolean;
@@ -250,7 +250,7 @@ const progressChanged = (photoId: string) => window.dispatchEvent(new CustomEven
 
 // Dummy mode: R queues behind a preview job for a moment, then walks the stages.
 const dummyJobs: Record<string, number> = {};
-const DUMMY_STAGES: [number, string][] = [[1.6, 'Queued'], [2.6, 'Looking at the photo'], [9.6, 'Model thinking'], [11, 'Rendering takes'], [12, 'Saving takes']];
+const DUMMY_STAGES: [number, string][] = [[1.6, 'Queued'], [2.6, 'Looking at the photo'], [9.6, 'Model thinking'], [11, 'Rendering Suggestions'], [12, 'Saving Suggestions']];
 function dummyProgress(photoId: string): TakesJob | null {
   const t0 = dummyJobs[photoId];
   if (t0 == null) return null;

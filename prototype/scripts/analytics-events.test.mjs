@@ -54,7 +54,7 @@ test('known words pass through', () => {
 });
 
 test('screens follow the router', () => {
-  const cases = { '': 'import', '#/import': 'import', '#/cull': 'library', '#/library': 'library', '#/moments': 'cull', '#/moments/12': 'cull', '#/round/2': 'round', '#/round/2/7': 'round', '#/loupe/7': 'loupe', '#/edit/7': 'edit', '#/compare/1,2': 'compare', '#/people': 'people', '#/people/3': 'people', '#/look': 'look', '#/export': 'export', '#/work': 'work', '#/nonsense': 'import' };
+  const cases = { '': 'import', '#/import': 'import', '#/cull': 'library', '#/library': 'library', '#/moments': 'cull', '#/moments/12': 'cull', '#/round/2': 'round', '#/round/2/7': 'round', '#/loupe/7': 'loupe', '#/edit/7': 'edit', '#/compare/1,2': 'cull', '#/moments/sel/1,2': 'cull', '#/people': 'people', '#/people/3': 'people', '#/look': 'library', '#/export': 'export', '#/work': 'work', '#/nonsense': 'import' };
   for (const [hash, screen] of Object.entries(cases)) assert.equal(screenOf(hash), screen, hash);
 });
 

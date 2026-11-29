@@ -513,6 +513,72 @@ fn a_base_made_ahead_is_left_while_core_ml_is_out() {
     assert!(denoise::ready(&photo).is_some(), "made for the open Photo");
 }
 
+/// A likely keeper gets only its half-size base made ahead; the full one (~78 s, ~300 MB on
+/// an A7R V) waits for 1:1 or export, unless the keeper becomes a Pick (2026-11-29).
+#[test]
+fn a_keeper_gets_only_the_half_base_ahead_until_it_is_a_pick() {
+    let raw = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/raw-a7rv/DSC08006.ARW");
+    if !raw.is_file() {
+        eprintln!("keeper precompute: needs fixtures/raw-a7rv/DSC08006.ARW, skipping");
+        return;
+    }
+    let _env = crate::env_lock();
+    std::env::set_var("ARGUS_DENOISE_FAKE", "1");
+    let tmp = tempfile::tempdir().unwrap();
+    let card = tmp.path().join("card");
+    std::fs::create_dir_all(&card).unwrap();
+    std::fs::copy(&raw, card.join("DSC08006.ARW")).unwrap();
+    let tools = Tools::new(tmp.path().join("Argus.library"));
+    json1(
+        &tools,
+        "import_folder",
+        json!({ "folder": card.to_str().unwrap(), "shoot_name": "2026-11-29_Keeper" }),
+    );
+    let id = 1;
+    jobs::drain(&tools, Compute::Full).unwrap();
+    let photo = Library::open(tools.library())
+        .unwrap()
+        .photo(id)
+        .unwrap()
+        .unwrap();
+    // Whatever import's own work made, start from no base.
+    for f in [
+        denoise::file_of(&photo, denoise::Size::Full),
+        denoise::half_file(&photo),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let _ = std::fs::remove_file(f);
+    }
+    json1(
+        &tools,
+        "enqueue_job",
+        json!({ "kind": "denoise", "args": { "photo_id": id, "precompute": true, "keeper": true, "half": true } }),
+    );
+    jobs::drain(&tools, Compute::Full).unwrap();
+    assert!(
+        denoise::ready(&photo).is_some(),
+        "the half-size base was made"
+    );
+    assert!(
+        denoise::full_ready(&photo).is_none(),
+        "no full-size base for a keeper that isn't a Pick"
+    );
+
+    json1(
+        &tools,
+        "set_verdict",
+        json!({ "photo_ids": [id], "verdict": "pick", "as": "person" }),
+    );
+    jobs::drain(&tools, Compute::Full).unwrap();
+    assert!(
+        denoise::full_ready(&photo).is_some(),
+        "made a Pick, it gets its full-size base ahead"
+    );
+    std::env::remove_var("ARGUS_DENOISE_FAKE");
+}
+
 /// 2x2 box average, the grid of the half-size demosaic.
 fn halve(rgb: &[f32], w: usize, h: usize) -> Vec<f32> {
     let (ow, oh) = (w / 2, h / 2);

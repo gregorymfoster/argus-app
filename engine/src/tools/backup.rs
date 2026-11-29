@@ -33,9 +33,10 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "add_backup_place",
-            description: "Add a Backup place: Argus keeps a copy of the Library in <folder>/Argus-Backup/. Pass run: true to start the first backup on the Queue.",
-            input_schema: json!({ "type": "object", "required": ["folder"], "properties": {
-                "folder": { "type": "string", "description": "Absolute path to an existing folder" },
+            description: "Add a Backup place: Argus keeps a copy of the Library in <folder>/Argus-Backup/, or with google_drive_account in that account's Google Drive, uploaded and checked by Argus (sign in first in Settings › Backup). Pass run: true to start the first backup on the Queue.",
+            input_schema: json!({ "type": "object", "properties": {
+                "folder": { "type": "string", "description": "Absolute path to an existing folder; leave out for Google Drive" },
+                "google_drive_account": { "type": "string", "description": "A signed-in Google account's email (google_drive_status lists them)" },
                 "name": { "type": "string" },
                 "copies": copies.clone(),
                 "include_elsewhere": { "type": "boolean", "description": "Also copy originals the Library reads where they are" },
@@ -81,7 +82,9 @@ pub(super) fn specs() -> Vec<ToolSpec> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AddPlace {
+    #[serde(default)]
     folder: String,
+    google_drive_account: Option<String>,
     name: Option<String>,
     copies: Option<Copies>,
     include_elsewhere: Option<bool>,
@@ -221,6 +224,9 @@ impl Tools {
                     keep_snapshots: a.keep_snapshots.unwrap_or(30),
                     verify_monthly: a.verify_monthly.unwrap_or(true),
                     copy_name: String::new(),
+                    google_drive: a
+                        .google_drive_account
+                        .map(|account| crate::library::DriveAccount { account }),
                 })?;
                 let jobs = if a.run == Some(true) {
                     queue_backups(

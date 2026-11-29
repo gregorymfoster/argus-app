@@ -26,8 +26,8 @@ DMG_URL="${ARGUS_DMG_URL:-https://github.com/$RELEASE_REPO/releases/download/v$A
 OLLAMA_URL="${ARGUS_OLLAMA_URL:-https://ollama.com/download/Ollama.dmg}"
 APPS="${ARGUS_APPS_DIR:-/Applications}"
 MIN_MACOS=13
-MODEL_RAM_GB=32     # the default model wants about this much memory (README "What you need")
-MODEL_DISK_GB=20    # the default model is about 17 GB at Q4, plus room to unpack
+MODEL_RAM_GB=16     # the default model wants about this much memory (README "What you need")
+MODEL_DISK_GB=5     # the default model is about 2 GB, plus room to unpack
 
 YES=0 DRY=0 PULL_MODEL=1 WANT_OLLAMA=1 OPEN=1 MODEL="" MODEL_EXPLICIT=0
 DONE=()
@@ -150,7 +150,7 @@ plan() {
       say "- The model $MODEL is already downloaded"
       PULL_MODEL=0
     else
-      say "- Download the AI model $MODEL (about 17 GB for the default; it stays on this Mac)"
+      say "- Download the AI model $MODEL (about 2 GB for the default; it stays on this Mac)"
       if [ "$MODEL_EXPLICIT" = 0 ] && [ "$FREE_GB" -lt "$MODEL_DISK_GB" ]; then
         die "only $FREE_GB GB free and the model needs about $MODEL_DISK_GB GB; free some space, or run again with --no-model"
       fi

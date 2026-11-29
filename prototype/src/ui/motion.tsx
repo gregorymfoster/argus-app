@@ -42,7 +42,7 @@ export function Tick({ value, className }: { value: number | string; className?:
 }
 
 /** The bars whose quiet key hints light up when their key is pressed. */
-const HINT_BARS = '.cull-foot, .loupe-bar, .look-bar, .view-foot, .panel-foot';
+const HINT_BARS = '.cull-foot, .loupe-bar, .view-foot, .panel-foot';
 
 function hintMatches(text: string, e: KeyboardEvent) {
   const key = e.key.length === 1 ? e.key.toUpperCase() : e.key;

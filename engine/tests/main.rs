@@ -45,6 +45,7 @@ pub fn must_finish<T: Send + 'static>(
 }
 
 mod analyzers;
+mod backup_drive;
 mod backup_places;
 mod commands;
 mod compute;

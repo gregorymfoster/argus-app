@@ -48,7 +48,7 @@ const steps = [
   // The AI takes first in the panel, a take previewed with its Amount and diff, and a fix on.
   ['-takes-panel', async (p) => {
     await p.getByTestId('fix-faces').click();
-    if (await p.getByTestId('take').count() > 1) await p.keyboard.press('Tab');
+    if (await p.getByTestId('take').count()) await p.keyboard.press('Tab');
   }],
   ['-crop', async (p) => {
     await p.getByRole('tab', { name: 'Crop' }).click();
@@ -162,7 +162,7 @@ const steps = [
     await p.keyboard.press('r');
     await p.getByTestId('takes-progress').waitFor({ state: 'detached', timeout: 15000 });
     if (await p.getByTestId('take-pending').count()) throw new Error('takes-landed: pending tiles left');
-    if ((await p.getByTestId('take').count()) < 4) throw new Error('takes-landed: takes missing');
+    if ((await p.getByTestId('take').count()) < 3) throw new Error('takes-landed: takes missing');
   }],
   // A take's Amount (0-150%, like a Lightroom preset's): shown while previewing, arrows move it.
   ['-take-amount', async (p) => {

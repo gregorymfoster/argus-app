@@ -136,7 +136,7 @@ export function LoupeScreen({ id }: { id: string }) {
   };
   const set = (x: Verdict) => thenMove((id) => dispatch({ type: 'verdict/set', id, verdict: x, by: 'you' }));
   const rate = (n: number) => thenMove((id) => dispatch({ type: 'stars/set', id, stars: n, by: 'you' }));
-  const compare = () => stackIds.length && go({ name: 'compare', ids: stackIds });
+  const compare = () => stackIds.length && go({ name: 'moments', id: p.id });
 
   // Delete removes this Photo from the Library (after asking) and shows the next one.
   useHotkeys(

@@ -1,6 +1,7 @@
-// Edit mode's left rail (mocked as MO-Edit): the Shoot's Picks in the order to work through
-// them: Picks with no edit yet, then the edited ones. Clicking a row opens it; Edit's ⌘← ⌘→
-// follow the Picks.
+// Edit mode's left rail: the Shoot's Picks as thumbnails, two across (Greg, 2026-11-29; it was a
+// list of camera file names), in the order to work through them: Picks with no edit yet, then
+// the edited ones. The group heading says which are not edited (no dot on each, **Proposed** 2026-11-29: 34 dots on a fresh Shoot said nothing); the file name is the tip. Clicking opens it;
+// Edit's ⌘← ⌘→ follow the Picks.
 
 import { Check } from 'lucide-react';
 import { go } from '../router';
@@ -25,15 +26,12 @@ export function PicksRail({ open }: { open: string }) {
   const picks = picksOf(state);
   const bare = picks.filter((p) => !isEdited(state, p));
   const done = picks.filter((p) => isEdited(state, p));
-  const row = (p: Photo, dot: string, note: string) => (
-    <button key={p.id} className={`moment-row pick-row ${p.id === open ? 'on' : ''}`} onClick={() => go({ name: 'edit', id: p.id })} ref={p.id === open ? keepInView : undefined} data-testid={`pick-row-${p.id}`}>
-      <PhotoView photo={p} size="tile" edits recipe={state.recipes[p.id]} look={state.look} style={{ width: 34, height: 23, borderRadius: 4, flex: 'none' }} />
-      <span className="mono trunc grow">{p.file}</span>
-      <span className={`pick-dot ${dot}`} />
-      <span className="faint pick-note">{note}</span>
+  const row = (p: Photo, note: string) => (
+    <button key={p.id} className={`pick-row ${p.id === open ? 'on' : ''}`} onClick={() => go({ name: 'edit', id: p.id })} ref={p.id === open ? keepInView : undefined} title={`${p.file} · ${note}`} aria-label={`${p.file}, ${note}`} aria-current={p.id === open} data-testid={`pick-row-${p.id}`}>
+      <PhotoView photo={p} size="tile" edits recipe={state.recipes[p.id]} look={state.look} />
     </button>
   );
-  const group = (title: string, list: Photo[], dot: string, note: string, action?: React.ReactNode) =>
+  const group = (title: string, list: Photo[], note: string, action?: React.ReactNode) =>
     list.length > 0 && (
       <>
         <div className="rail-group">
@@ -42,7 +40,7 @@ export function PicksRail({ open }: { open: string }) {
           </span>
           {action}
         </div>
-        {list.map((p) => row(p, dot, note))}
+        {list.map((p) => row(p, note))}
       </>
     );
   return (
@@ -55,8 +53,8 @@ export function PicksRail({ open }: { open: string }) {
         <span style={{ width: `${picks.length ? (done.length / picks.length) * 100 : 0}%` }} />
       </span>
       <div className="rail-list">
-        {group('Not edited', bare, 'todo', 'to do')}
-        {group('Edited', done, 'done', 'done')}
+        {group('Not edited', bare, 'not edited')}
+        {group('Edited', done, 'edited')}
         {!picks.length && <div className="faint rail-empty">No Picks yet. Keep some in Cull (⌘2).</div>}
       </div>
       {done.length === picks.length && picks.length > 0 && (

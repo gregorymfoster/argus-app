@@ -12,7 +12,8 @@ pub use claude::{check_api_key, parse_response, store_api_key, Claude};
 pub use claude_code::ClaudeCode;
 pub use ollama::{
     choose_ollama_model, count_photo_keys, has_model, model_need, model_pinned, need_from,
-    pick_model, InstalledModel, ModelNeed, Ollama, Stall, DEFAULT_OLLAMA_MODEL,
+    pick_model, InstalledModel, ModelNeed, Ollama, Stall, CHAT_CTX, DEFAULT_OLLAMA_MODEL,
+    SHEET_CTX,
 };
 
 use crate::compute::Compute;

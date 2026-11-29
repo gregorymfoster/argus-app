@@ -19,6 +19,7 @@ check:
     scripts/cached clippy {{rust_inputs}} -- scripts/progress clippy -- cargo clippy --workspace --all-targets --profile fast -- -D warnings
     scripts/cached test {{rust_inputs}} --in scripts/test-parallel -- scripts/progress test -- scripts/test-parallel --workspace --profile fast
     scripts/cached install-sh --in scripts/release/install.sh --in scripts/release/install.test.sh --in scripts/release/stamp-install.sh -- scripts/release/install.test.sh
+    scripts/cached release-source --in scripts/release/source-check.sh --in scripts/release/source-check.test.sh -- scripts/release/source-check.test.sh
     # TLA+ models (docs/formal.md): every rule holds and each catches its mutation; reruns only when formal/ changes, then flags covered code past its sync commit.
     scripts/cached formal --in formal --in scripts/formal -- sh -c 'scripts/formal && scripts/formal --mutations'
     @scripts/formal --stale
@@ -29,6 +30,11 @@ check:
     @sh -c 'bad=$(grep -rl "@tauri-apps" prototype/src | grep -vE "prototype/src/data/(backend|shell)[.]ts$"); [ -z "$bad" ] || { echo "seam-lint: only data/backend.ts (engine) and data/shell.ts (app shell) may import @tauri-apps: $bad"; exit 1; }'
     # What Usage reports may send (ADR 0018): reads never become events and free text never leaves.
     scripts/cached analytics-events --in prototype/src/analytics --in prototype/scripts/analytics-events.test.mjs -- node --test prototype/scripts/analytics-events.test.mjs
+    # Settings' "When heavy AI runs": each answer reads back as itself from any settings.
+    # Moments are named by capture time: the clock parser and its fallback.
+    scripts/cached moment-time --in prototype/src/data/momentTime.ts --in prototype/scripts/moment-time.test.mjs -- node --test prototype/scripts/moment-time.test.mjs
+    scripts/cached meter-share --in prototype/src/data/meterShare.ts --in prototype/scripts/meter-share.test.mjs -- node --test prototype/scripts/meter-share.test.mjs
+    scripts/cached when-ai --in prototype/src/settings/whenAi.ts --in prototype/scripts/when-ai.test.mjs -- node --test prototype/scripts/when-ai.test.mjs
     scripts/cached design-lint --in prototype/src --in prototype/scripts/design-lint.mjs --in prototype/scripts/design-lint-baseline.json -- node prototype/scripts/design-lint.mjs
     @scripts/progress slower
     @scripts/pstack-update --warn

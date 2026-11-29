@@ -26,14 +26,14 @@ function Tile({ photo, recipe, look, s, label, title, why, selected, onPick, onP
 /** A take on its way: the photo, dimmed, developing under a shimmer, with its stage. */
 function Pending({ photo, recipe, look, n, stage, delay }: { photo: Photo; recipe: Recipe; look: Look | null; n: number; stage: string; delay: number }) {
   return (
-    <div className="take pending" data-testid="take-pending" style={{ animationDelay: `${delay}ms` }} aria-label={`Take ${n}: ${stage}`}>
+    <div className="take pending" data-testid="take-pending" style={{ animationDelay: `${delay}ms` }} aria-label={`Suggestion ${n}: ${stage}`}>
       <div className="take-dev">
         <PhotoView photo={photo} size="thumb" recipe={recipe} look={look} />
         <div className="shimmer" style={{ animationDelay: `${delay * 2}ms` }} />
       </div>
       <span className="take-title">
         <span className="mono faint">+</span>
-        <span className="take-name faint">New take {n}</span>
+        <span className="take-name faint">New {n}</span>
       </span>
       <span className="take-why">{stage}</span>
     </div>
@@ -60,7 +60,7 @@ function useLive(job: TakesJob | null): { progress: number | null; eta: number |
 
 /** What the takes on their way are doing, in a few words. */
 function jobLine(job: TakesJob, held: string | null): string {
-  const what = `Making ${job.takes} ${job.matched ? 'matched takes' : 'takes'}`;
+  const what = `Making ${job.takes} ${job.matched ? 'matched Suggestions' : 'Suggestions'}`;
   if (held) return `${what} · ${held}`;
   if (job.status === 'running') return `${what} · ${job.stage}`;
   if (!job.ahead) return `${what} · up next`;
@@ -82,7 +82,7 @@ function TakesProgress({ job, held, onCancel }: { job: TakesJob; held: string | 
       <div className={`progress-track ${progress == null ? 'indeterminate' : ''} ${held ? 'held' : ''}`}>
         <div style={progress == null ? undefined : { width: `${Math.round(progress * 100)}%` }} />
       </div>
-      <button className="takes-cancel" onClick={onCancel} title="Cancel these takes" aria-label="Cancel these takes" data-testid="cancel-takes">
+      <button className="takes-cancel" onClick={onCancel} title="Cancel these Suggestions" aria-label="Cancel these Suggestions" data-testid="cancel-takes">
         <X size={12} />
       </button>
     </div>
@@ -94,6 +94,25 @@ function TakesProgress({ job, held, onCancel }: { job: TakesJob; held: string | 
  * its height): your edit, then the AI's Suggestions, like Lightroom's preset previews. Picking
  * one previews it on the photo at its Amount; nothing is saved until it's accepted.
  */
+// The "Hover or Tab" line teaches the takes once: it goes after the first take the person accepts
+// (Greg, 2026-11-29: one row of takes, Light higher up).
+const LEARNED = 'argus.takes.learned';
+const learned = () => {
+  try {
+    return localStorage.getItem(LEARNED) === '1';
+  } catch {
+    return false;
+  }
+};
+/** Call when a take is accepted. */
+export const noteTakeAccepted = () => {
+  try {
+    localStorage.setItem(LEARNED, '1');
+  } catch {
+    // Private windows have no storage: the line just stays.
+  }
+};
+
 export function TakesPanel({ photo, recipe, look, list, pick, onPick, onPeek, onAccept, amount, onAmount, onDismiss, onMore, onCancel, job, held, waiting, diff }: {
   photo: Photo;
   recipe: Recipe;
@@ -122,24 +141,24 @@ export function TakesPanel({ photo, recipe, look, list, pick, onPick, onPeek, on
 }) {
   const current = list[pick] ?? null;
   return (
-    <section className="dev-block takes-panel" aria-label="AI takes" data-testid="takes">
+    <section className="dev-block takes-panel" aria-label="Suggestions" data-testid="takes">
       <div className="dev-sub">
         <Sparkles size={12} className="acc" />
-        <span style={{ marginLeft: 6, fontWeight: 500 }}>AI takes</span>
+        <span style={{ marginLeft: 6, fontWeight: 500 }}>Suggestions</span>
         <span className="grow" />
         {!job && (
           <Button size="sm" variant="ghost" onClick={onMore} data-testid="new-takes">
-            New takes <Kbd quiet>R</Kbd>
+            New Suggestions <Kbd quiet>R</Kbd>
           </Button>
         )}
       </div>
       {job && <TakesProgress job={job} held={held} onCancel={onCancel} />}
-      <span className="dev-note" data-testid="takes-line" hidden={!!job} title={job ? jobLine(job, held) : undefined}>
-        {job ? jobLine(job, held) : current ? current.why : list.length ? <>Hover or <Kbd quiet>Tab</Kbd> to preview a take. Nothing changes until you accept one.</> : waiting ?? 'None yet'}
+      <span className="dev-note" data-testid="takes-line" hidden={!!job || (!current && list.length > 0 && learned())} title={job ? jobLine(job, held) : undefined}>
+        {job ? jobLine(job, held) : current ? current.why : list.length ? <>Hover or <Kbd quiet>Tab</Kbd> to preview a Suggestion. Nothing changes until you accept one.</> : waiting ?? 'None yet'}
       </span>
       {(list.length > 0 || job) && (
         <div className="takes-grid">
-          <Tile photo={photo} recipe={recipe} look={look} s={null} label="0" title="Your edit" why="What you have now" selected={pick < 0} onPick={() => onPick(-1)} onPeek={(on) => onPeek?.(on ? -1 : undefined)} />
+          {/* No "Your edit" tile (Greg, 2026-11-29): \ shows your edit, Esc or Dismiss leaves a take. */}
           {list.map((s, i) => (
             <Tile key={s.id} photo={photo} recipe={s.recipe} look={look} s={s} label={String(i + 1)} title={s.title} why={s.why} selected={pick === i} onPick={() => onPick(i)} onPeek={(on) => onPeek?.(on ? i : undefined)} />
           ))}
@@ -147,8 +166,8 @@ export function TakesPanel({ photo, recipe, look, list, pick, onPick, onPeek, on
         </div>
       )}
       {list.length > 0 && (
-        <div className={current ? '' : 'dim'} data-testid="take-amount" title="How strong the take is: 0 is your edit, 100 the take. Double-click for 100.">
-          <Slider label="Amount" name="Take amount" min={0} max={150} step={5} def={100} value={amount} display={`${amount}%`} onChange={(v) => current && onAmount(Math.round(v))} />
+        <div className={current ? '' : 'dim'} data-testid="take-amount" title="How strong the Suggestion is: 0 is your edit, 100 the Suggestion. Double-click for 100.">
+          <Slider label="Amount" name="Suggestion amount" min={0} max={150} step={5} def={100} value={amount} display={`${amount}%`} onChange={(v) => current && onAmount(Math.round(v))} />
         </div>
       )}
       {current && (

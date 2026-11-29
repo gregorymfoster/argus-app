@@ -55,7 +55,7 @@ pub fn chat_with_format(
     let env = std::env::var("ARGUS_PROVIDER").ok();
     match name.or(env.as_deref()).unwrap_or("ollama") {
         "ollama" => {
-            let mut o = Ollama::from_env();
+            let mut o = Ollama::for_chat();
             if let Some(c) = compute {
                 o.compute = c;
             }
@@ -492,5 +492,16 @@ mod tests {
                 .is_none(),
             "the cap is per request, not part of the model load"
         );
+        if std::env::var_os("ARGUS_OLLAMA_CTX").is_none() {
+            assert_eq!(
+                Ollama::for_chat().options()["num_ctx"],
+                crate::providers::CHAT_CTX,
+                "one-Photo asks reserve a small context, not the Contact sheet's 64k"
+            );
+            assert_eq!(
+                Ollama::from_env().options()["num_ctx"],
+                crate::providers::SHEET_CTX
+            );
+        }
     }
 }

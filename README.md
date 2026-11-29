@@ -32,7 +32,7 @@ The photos in these shots are public-domain pictures from Wikimedia Commons ([cr
 
 ## What you need
 
-A Mac with Apple Silicon. The default local model wants about 32 GB of memory to run comfortably; with less, use a smaller model or your Claude plan (both covered below). Argus is Mac only for now.
+A Mac with Apple Silicon and 16 GB of memory or more for the default local model, a small one of about 2 GB; with less, use your Claude plan (covered below). Argus is Mac only for now.
 
 ## Install
 
@@ -67,10 +67,10 @@ Argus needs a model to cull and edit. Pick one of these two.
 **Ollama (the default, free and private).** Install [Ollama](https://ollama.com/download), open it once so it runs in the menu bar, then pull the default model in Terminal:
 
 ```sh
-ollama pull qwen3.8:27b
+ollama pull qwen3-vl:2b-instruct
 ```
 
-That's a large download. On a Mac with less memory, pull a smaller vision model instead and choose it in Argus under Settings (⌘,) > AI. Argus runs the model gently by default so it doesn't take over your Mac, and saves big jobs like culling a whole card for when the Mac is idle and plugged in, or overnight. "Run now" on a job skips the wait.
+It's about 2 GB and writes your Keywords and Shoot names; culls and edit Suggestions need no model at all. Any other vision model works too: pull it and choose it in Argus under Settings (⌘,) > AI. Argus runs the model gently by default so it doesn't take over your Mac, and saves big jobs like culling a whole card for when the Mac is idle and plugged in, or overnight. "Run now" on a job skips the wait.
 
 **Your Claude plan (faster, but photos go to Anthropic).** If you pay for Claude Pro or Max, install [Claude Code](https://docs.claude.com/en/docs/claude-code/setup), sign in once with `claude` in Terminal, then pick "Your Claude plan" in Settings > AI. Argus talks to Claude only through the official `claude` command, so it uses your plan and needs no key. Small previews of your photos are sent to Claude when you do this.
 

@@ -11,10 +11,11 @@ import { toast } from 'sonner';
 import { bytes } from '../data/libraries';
 import type { QueueStatus } from '../data/suggestions';
 import { COMPUTE_LABEL, COMPUTE_NOTE, dur } from '../ui/Queue';
+import { setWhen, WHEN, whenOf } from './whenAi';
 import { Kbd } from '../ui/kit';
 import { Switch } from '@/components/ui/switch';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/menu';
-import { ArrowUpCircle, Check, ChevronDown, Download, HardDrive, Keyboard, Library, RefreshCw, Settings2, Sparkles, Upload } from 'lucide-react';
+import { ArrowUpCircle, Check, ChevronDown, ChevronRight, Download, HardDrive, Keyboard, Library, RefreshCw, Settings2, Sparkles, Upload } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ago, checkForUpdates, restartToUpdate, useUpdate } from '../data/updates';
 import { Seg } from '../ui/kit';
@@ -48,7 +49,7 @@ interface Models {
 type QueueSettings = QueueStatus & { idle_boost_min: number; overnight: boolean; overnight_hours: [number, number]; focus_first: boolean; takes: number; run_on_battery?: boolean };
 
 const DEMO_QUEUE: QueueSettings = { running: null, queued: 0, failed: 0, done_today: 0, eta_s: null, compute: 'gentle', paused: false, idle_boost_min: 10, overnight: true, overnight_hours: [1, 7], focus_first: true, takes: 3, run_on_battery: false };
-const DEMO_MODELS: Models = { model: 'qwen3.8:27b', pinned: false, models: [{ name: 'qwen3.8:27b', bytes: 17.3e9, loaded: true }] };
+const DEMO_MODELS: Models = { model: 'qwen3-vl:2b-instruct', pinned: false, models: [{ name: 'qwen3-vl:2b-instruct', bytes: 1.9e9, loaded: true }] };
 
 /** Settings › AI and Compute: which model (only ones really installed), how hard it works, when it may go to Full. */
 function AiSection() {
@@ -102,6 +103,8 @@ function AiSection() {
   const current = models?.models.find((m) => m.name === models.model);
   const claude = PROVIDERS.find((p) => p.id === 'claude-code');
   const [h0, h1] = q?.overnight_hours ?? [1, 7];
+  const when = q ? whenOf(q) : null;
+  const [advanced, setAdvanced] = useState(false);
   return (
     <div className="set-page" data-testid="settings-ai-page">
       <h3>Model</h3>
@@ -171,14 +174,37 @@ function AiSection() {
         )}
       </div>
 
-      <h3>Compute</h3>
+      {/* One question in place of five switches whose notes referred to each other (Greg, 2026-11-29,
+          picking "Both as mocked"). The engine's settings are unchanged: each answer sets them, and
+          Advanced shows them. */}
+      <h3>When heavy AI runs</h3>
       {q && (
         <>
+          <div className="set-card" role="radiogroup" aria-label="When heavy AI runs" data-testid="settings-when">
+            {WHEN.map((w) => (
+              <label key={w.id} className={`set-choice ${when === w.id ? 'on' : ''}`}>
+                <input type="radio" name="when-ai" checked={when === w.id} onChange={() => set(setWhen(w.id, q))} data-testid={`settings-when-${w.id}`} />
+                <div className="set-text">
+                  <div className="set-title">{w.title(q)}</div>
+                  <div className="set-note">{w.note(q, `${h0}:00 to ${h1}:00`)}</div>
+                </div>
+              </label>
+            ))}
+          </div>
+          <p className="set-note" style={{ marginTop: 8 }}>
+            The photo you’re on {q.focus_first ? 'always goes first' : 'waits its turn (Advanced)'}, and Run it all (⇧⌘R) runs everything now.
+            {perPhoto != null && ` Suggestions have taken about ${dur(perPhoto)} a photo lately.`}
+          </p>
+          <button className="set-more" onClick={() => setAdvanced(!advanced)} aria-expanded={advanced} data-testid="settings-advanced">
+            {advanced ? <ChevronDown size={12} /> : <ChevronRight size={12} />} Advanced
+            <span className="faint">Compute level, idle minutes, overnight hours, battery</span>
+          </button>
+          {advanced && (
+            <>
           <div>
             <Seg label="Compute" className="seg-wide set-seg" value={q.compute} onChange={(v) => set({ compute: v })} items={(['gentle', 'balanced', 'full'] as const).map((c) => ({ value: c, label: COMPUTE_LABEL[c] }))} />
             <p className="set-note" style={{ marginTop: 8 }}>
               {COMPUTE_NOTE[q.compute]}
-              {perPhoto != null && ` Suggestions have taken about ${dur(perPhoto)} a photo lately.`}
             </p>
           </div>
           <Row title="Go to Full when the Mac is idle" note="Drops back as soon as you touch the keyboard or mouse">
@@ -204,15 +230,14 @@ function AiSection() {
             </span>
             <Switch checked={q.overnight} onCheckedChange={(c) => set({ overnight: c })} aria-label="Go to Full overnight" data-testid="settings-overnight" />
           </Row>
-          <Row title="Run AI only when you step away" note="Suggestions for a few photos run when the Mac is idle and plugged in; culls and big batches wait for overnight. Run now in Background work overrides it. The photo you’re on still runs">
-            <Switch checked={q.idle_only !== false} onCheckedChange={(c) => set({ idle_only: c })} aria-label="Run AI only when you step away" data-testid="settings-idle-only" />
-          </Row>
           <Row title="Run background AI on battery" note="Off: culls and Suggestions wait for the charger, and Full idle and overnight need it too. The photo you’re on still runs">
             <Switch checked={!!q.run_on_battery} onCheckedChange={(c) => set({ run_on_battery: c })} aria-label="Run background AI on battery" data-testid="settings-battery" />
           </Row>
           <Row title="The photo you’re on goes first" note="Suggestions for the open photo and the next few jump the queue and run at Full">
             <Switch checked={q.focus_first} onCheckedChange={(c) => set({ focus_first: c })} aria-label="The photo you're on goes first" data-testid="settings-focus" />
           </Row>
+            </>
+          )}
         </>
       )}
 
@@ -252,12 +277,14 @@ function AiSection() {
 // through footers. Keep in step with the screens' useHotkeys and their footer Hints.
 const KEYS: [string, [string, string][]][] = [
   ['Everywhere', [
-    ['G  E  C  N  D', 'Grid, Loupe, Compare, Stacks, Edit'],
+    ['⌘1  ⌘2  ⌘3  ⌘4  ⌘5', 'Library, Cull, Edit, Export, Work'],
+    ['G  E  D', 'Grid, Loupe, Edit'],
     ['⌘K', 'Search or jump'],
     ['⌘Z  ⇧⌘Z', 'Undo, Redo'],
     ['⇧⌘I', 'Import'],
-    ['⌘E', 'Export'],
+    ['⌘E', 'Export mode, on the selection or the Picks'],
     ['⌥⇧⌘E', 'Export with previous settings'],
+    ['⇧⌘R', 'Run it all: every waiting job now, at Full'],
     ['⌘+  ⌘−  ⌘0', 'Zoom the app'],
     ['⌘,', 'Settings'],
     ['⌘/  ?', 'This list'],
@@ -269,6 +296,7 @@ const KEYS: [string, [string, string][]][] = [
     ['Space', 'Loupe: tap for Fit or 100%, hold to pan'],
     ['0–5', 'Stars (and move on)'],
     ['← →', 'Previous, next Photo'],
+    ['N', 'Cull this Photo’s moment'],
     ['S', 'Expand or collapse a Stack'],
     ['=  −', 'Bigger, smaller thumbnails'],
     ['J', 'Cycle what the tiles show'],
@@ -276,31 +304,44 @@ const KEYS: [string, [string, string][]][] = [
     ['⇧K', 'Keepers first: the frames ahead re-order as you flag'],
     ['⇧A', 'Auto (the selection, or every Photo)'],
     ['A', 'Accept the first Suggestion'],
-    ['L', 'Set a Look for the Picks'],
     ['⌘A', 'Select all'],
+    ['⌘R', 'Show the original in Finder'],
     ['⌫', 'Remove from Library'],
-    ['Z  F  \\', 'Loupe: 100%, faces, before'],
+    ['F  \\', 'Loupe: faces, before'],
     ['K  ⇧↵', 'Loupe: add a Keyword, keep every AI suggestion'],
     ['\\  A', 'Loupe: show the Shoot match waiting, accept it'],
   ]],
-  ['Compare and Stacks', [
-    ['← →', 'Next candidate, or frame'],
-    ['↑', 'Swap the candidate in (Compare)'],
-    ['↑ ↓', 'Previous, next Stack (Stacks)'],
-    ['K', 'Keep only the Select'],
-    ['↵', 'Keep and go to the next Stack'],
+  ['Cull', [
+    ['C', 'From the grid: go through the Stack or the selection side by side'],
+    ['Z  X  U', 'Keep, Reject, Unflag the frame'],
+    ['↵', 'Keep your Picks, reject the rest, next moment'],
+    ['← → ↑ ↓', 'Move between frames'],
+    ['Tab  ⇧Tab', 'Next, previous moment'],
+    ['T', 'To do only, or every moment'],
+    ['⇧↓  ⇧↑', 'Show the next moment too, or drop it'],
+    ['[  ]', 'Previous, next page of a big Stack'],
+    ['⇧M', 'Merge the Stacks shown'],
+    ['Space', 'Open the frame in the Loupe'],
+    ['R', 'Start the next Round, once every Photo is flagged'],
   ]],
   ['Edit', [
     ['E  C  H  M  ⇧P', 'Edit, Crop, Heal, Masking, Presets'],
     ['\\', 'Hold for before'],
     ['⇧A  V', 'Auto, Black and white'],
     ['Tab  ↵  ⌫', 'Preview, accept, dismiss a Suggestion'],
-    ['R', 'New takes'],
-    ['⌘← ⌘→', 'Previous, next Photo'],
+    ['R', 'New Suggestions'],
+    ['← →', 'Previous, next Photo (⌘← ⌘→ from a slider)'],
+    ['⇧⌘A', 'Apply this look to the rest of the Shoot'],
+    ['⌥⌘R', 'Crop and straighten the Shoot'],
+    ['⇧⌘N', 'Save a Preset'],
     ['Space', 'Tap for Fit or 100%, hold to pan'],
     ['O  B', 'Show Masks, brush'],
     ['[  ]  /', 'Brush size, new heal source'],
     ['F  ⇧Z', 'Lens Blur: focus on a point, visualize depth'],
+  ]],
+  ['Export', [
+    ['⌘↵', 'Export'],
+    ['⌫', 'Leave a Photo out'],
   ]],
   ['Copy and paste settings', [
     ['⇧⌘C  ⇧⌘V', 'Copy, paste settings'],
@@ -312,7 +353,7 @@ const KEYS: [string, [string, string][]][] = [
 function KeysSection() {
   return (
     <div className="set-page" data-testid="keys-section">
-      <div style={{ display: 'grid', gridTemplateColumns: '132px 1fr', rowGap: 7, fontSize: 13 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: '164px 1fr', rowGap: 7, fontSize: 13 }}>
       {KEYS.map(([group, rows]) => (
         <div key={group} style={{ display: 'contents' }}>
           <h3 style={{ gridColumn: '1 / -1', marginTop: group === KEYS[0][0] ? 0 : 10 }}>{group}</h3>

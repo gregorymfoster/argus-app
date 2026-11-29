@@ -112,7 +112,7 @@ pub fn suggest_shoot_name(
             "names come from the local model; {provider} isn't used for this"
         ));
     }
-    match ask_ollama(&Ollama::from_env(), sample) {
+    match ask_ollama(&Ollama::for_chat(), sample) {
         Ok(name) => NameSuggestion {
             name: shoot_slug(&name, captured_at),
             by: "ai",
@@ -142,8 +142,8 @@ fn ask_ollama(o: &Ollama, sample: &[&Path]) -> Result<String> {
         "stream": false,
         "format": { "type": "object", "required": ["name"],
                     "properties": { "name": { "type": "string" } } },
-        // The cull's own options, so a loaded model answers at once: any difference
-        // (a smaller num_ctx) made Ollama reload all 17 GB of it, and the name timed out.
+        // Keywords' own options (Ollama::for_chat), so a loaded model answers at once: any
+        // difference (another num_ctx) makes Ollama reload the model before answering.
         "keep_alive": "30m",
         // A name is a few words; a small model under structured output can loop, and an
         // uncapped reply then runs to the context's end (tagging::MAX_REPLY_TOKENS).

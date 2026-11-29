@@ -656,8 +656,8 @@ pub fn stage(done: i64, total: i64) -> String {
         _ if total <= 0 => "Starting".into(),
         0 => "Looking at the photo".into(),
         1 => "Model thinking".into(),
-        2 => "Rendering takes".into(),
-        d if d >= total - 1 => "Saving takes".into(),
+        2 => "Rendering Suggestions".into(),
+        d if d >= total - 1 => "Saving Suggestions".into(),
         d => format!("Review round {} of {}", d - 2, total - 4),
     }
 }

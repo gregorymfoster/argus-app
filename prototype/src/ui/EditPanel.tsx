@@ -5,7 +5,7 @@
 // Every change is a Recipe change through the store, so Undo and the engine see it.
 
 import { useState, type ReactNode } from 'react';
-import { Check, ChevronDown, Cloud, Contrast, Pipette, RefreshCw, Smile, Sparkles, Sun, Wand2 } from 'lucide-react';
+import { Check, ChevronDown, Cloud, Contrast, Pipette, Smile, Sparkles, Sun, Wand2 } from 'lucide-react';
 import type { Adjust, HslBand, HslShift, Look, Photo, Recipe } from '../domain/types';
 import { HSL_BANDS } from '../domain/types';
 import { FIXES, applyPreset, appliedIn, hasFix, removePreset, type Preset } from '../domain/presets';
@@ -76,7 +76,6 @@ interface Props {
   onShown: (s: { light: boolean; color: boolean }) => void;
   onHover: (r: Recipe | null) => void;
   onAuto: () => void;
-  onSync: () => void;
   /** Ask for a click on the photo (white balance eyedropper, Point Color). */
   onPick: (label: string, then: (p: Picked) => void) => void;
   /** The AI takes, first in the panel (Suggestions.tsx TakesPanel). */
@@ -85,7 +84,7 @@ interface Props {
   lensBlur: LensBlurUi;
 }
 
-export function EditPanel({ photo: p, recipe, look, versions, shown, onShown, onHover, onAuto, onSync, onPick, takes, lensBlur }: Props) {
+export function EditPanel({ photo: p, recipe, look, versions, shown, onShown, onHover, onAuto, onPick, takes, lensBlur }: Props) {
   const { dispatch } = useLibrary();
   const [band, setBand] = useState<HslBand>(() => HSL_BANDS.find((b) => recipe.global.hsl?.[b]) ?? 'orange');
   const set = (r: Recipe, label: string, key?: string) => dispatch({ type: 'recipe/set', id: p.id, recipe: r, label, by: 'you', key });
@@ -268,13 +267,6 @@ export function EditPanel({ photo: p, recipe, look, versions, shown, onShown, on
       <Detail g={recipe.global} set={setGlobal} photo={p} />
       <Optics g={recipe.global} set={setGlobal} />
       <CalibrationSection g={recipe.global} set={setGlobal} />
-      <div className="dev-foot">
-        <Tip label={look ? `Fold these into ${look.name}, for every Pick` : 'Make these the Look for every Pick'} keys="⇧S">
-          <Button size="sm" variant="outline" disabled={!edited} onClick={onSync}>
-            <RefreshCw size={12} /> Sync to Look
-          </Button>
-        </Tip>
-      </div>
     </div>
   );
 }

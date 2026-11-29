@@ -220,6 +220,12 @@ const EMPTY_WORDS: &[&str] = &[
     "n/a",
     "unknown",
     "other",
+    // qwen3-vl 2B on Greg's Shoots (2026-11-29): moods and the act of taking the photo.
+    "photography",
+    "warmth",
+    "mild",
+    "season",
+    "natural",
 ];
 const MONTHS: &[&str] = &[
     "january",
@@ -270,6 +276,40 @@ fn says_nothing(k: &Keyword) -> bool {
         || MONTHS.contains(&leaf.as_str())
 }
 
+/// A word with its plural or adjective ending taken off, so `trees` and `foggy` meet `tree`
+/// and `fog`: small models offer both (qwen3-vl 2B, 2026-11-29).
+fn stem(word: &str) -> String {
+    let w = word.to_lowercase();
+    let w = w.strip_suffix("ies").map(|b| format!("{b}y")).unwrap_or(w);
+    let w = match w.strip_suffix('s') {
+        Some(b) if b.len() > 2 && !b.ends_with('s') => b.to_string(),
+        _ => w,
+    };
+    match w.strip_suffix('y') {
+        Some(b) if b.len() > 2 => {
+            let c = b.as_bytes();
+            // "foggy" -> "fogg" -> "fog"; "sunny" -> "sun".
+            if c[c.len() - 1] == c[c.len() - 2] {
+                b[..b.len() - 1].to_string()
+            } else {
+                b.to_string()
+            }
+        }
+        _ => w,
+    }
+}
+
+/// Whether two Keywords sit under the same parent and differ only by [`stem`].
+fn same_idea(a: &Keyword, b: &Keyword) -> bool {
+    a.facet == b.facet
+        && a.levels.len() == b.levels.len()
+        && a.levels[..a.levels.len() - 1]
+            .iter()
+            .zip(&b.levels[..b.levels.len() - 1])
+            .all(|(x, y)| x.eq_ignore_ascii_case(y))
+        && stem(a.leaf()) == stem(b.leaf())
+}
+
 /// The caption and Keywords from a reply, or None when it isn't the JSON asked for.
 /// People Keywords are dropped here as well as in the Library.
 fn parse(reply: &str) -> Option<(String, Vec<Keyword>)> {
@@ -286,9 +326,7 @@ fn parse(reply: &str) -> Option<(String, Vec<Keyword>)> {
             && !k.levels[0].starts_with(|c: char| c.is_uppercase());
         if k.facet != crate::naming::Facet::People
             && !unnamed_place
-            && !keywords
-                .iter()
-                .any(|x| x.path().eq_ignore_ascii_case(&k.path()))
+            && !keywords.iter().any(|x| same_idea(x, &k))
         {
             keywords.push(k);
         }
@@ -342,5 +380,25 @@ mod tests {
         );
         let (caption, _) = parse(r#"{"description":"A dog.","keywords":[]}"#).unwrap();
         assert_eq!(caption, "A dog.");
+    }
+
+    #[test]
+    fn near_repeats_and_filler_are_dropped() {
+        // What qwen3-vl 2B wrote on Greg's foggy hike and dinner (bench, 2026-11-29).
+        let (_, ks) = parse(
+            r#"{"caption":"A hike.","keywords":["Subjects|fog","Subjects|foggy","Subjects|tree","Subjects|trees","Subjects|Gifts","Subjects|gift","Subjects|Warmth","Subjects|mild","Activities|Photography","Subjects|hiking","Activities|hiking"]}"#,
+        )
+        .unwrap();
+        let paths: Vec<String> = ks.iter().map(Keyword::path).collect();
+        assert_eq!(
+            paths,
+            [
+                "Subjects|fog",
+                "Subjects|tree",
+                "Subjects|Gifts",
+                "Subjects|hiking",
+                "Activities|hiking"
+            ]
+        );
     }
 }

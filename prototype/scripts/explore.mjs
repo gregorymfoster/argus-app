@@ -95,7 +95,7 @@ try {
   await at('queue', null, async () => (await p.locator('[data-testid="queue"]').count()) && p.locator('[data-testid="queue"]').first().click());
   await p.keyboard.press('Escape');
   await at('loupe', `#/loupe/${ids[0]}`);
-  await at('compare', `#/compare/${ids.slice(0, 2).join(',')}`);
+  await at('selection', `#/moments/sel/${ids.slice(0, 2).join(',')}`);
   await at('edit', `#/edit/${ids[0]}`);
   // Open every collapsed section of the Edit panel, then nudge a slider with the keyboard.
   await at('edit-sections', null, async () => {
@@ -106,7 +106,6 @@ try {
       await p.keyboard.press('ArrowRight');
     }
   });
-  await at('look', '#/look');
   await at('import', '#/import');
   for (const s of ['general', 'library', 'import', 'export', 'ai', 'updates', 'keys']) {
     await at(`settings-${s}`, '#/cull', async () => {

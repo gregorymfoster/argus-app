@@ -44,6 +44,9 @@
 //! | `google_photos_connect` | {open = true}                   | {auth_url}: opens Google's consent page; poll `google_photos_status` |
 //! | `google_photos_console` | {}                              | {opened}: Google Cloud's Credentials page in the browser, to make the client |
 //! | `google_photos_disconnect` | {}                           | as `google_photos_status` |
+//! | `google_drive_status` | {}                               | {configured, accounts, waiting, waited_s, auth_url, error, account}: Settings › Backup ([`crate::google_drive`]) |
+//! | `google_drive_connect` | {open = true}                    | {auth_url}: opens Google's consent page; poll `google_drive_status` |
+//! | `google_drive_disconnect` | {account}                     | as `google_drive_status`; that account's Backup place stays and asks for a sign-in |
 //! | `cancel_task` | {kind: "auto"\|"cull"\|"import"}       | {cancelled}: Auto stops between Photos (keeping those done, as one undoable batch); the AI cull stops at the next piece of the model's reply and changes nothing |
 //!
 //! `thumbnail` and `suggest_name` serve the Import dialog, for files not imported yet;
@@ -392,6 +395,7 @@ fn split_import(mut a: Value) -> Result<Vec<Value>> {
 /// Polled every few seconds: in the Debug log only when slow or failing.
 const POLLS: &[&str] = &[
     "google_photos_status",
+    "google_drive_status",
     "queue_status",
     "progress",
     "import_result",
@@ -497,6 +501,17 @@ fn run(tools: &Tools, command: &str, a: Value) -> Result<Value> {
         "google_photos_disconnect" => {
             crate::google_photos::disconnect(&crate::google_photos::Config::from_env())
         }
+        "google_drive_status" => Ok(crate::google_drive::status(
+            &crate::google_drive::Config::from_env(),
+        )),
+        "google_drive_connect" => crate::google_drive::connect(
+            &crate::google_drive::Config::from_env(),
+            a["open"].as_bool().unwrap_or(true),
+        ),
+        "google_drive_disconnect" => crate::google_drive::disconnect(
+            &crate::google_drive::Config::from_env(),
+            a["account"].as_str().unwrap_or(""),
+        ),
         "resource_usage" => Ok(crate::meter::snapshot(
             a["watch"].as_bool().unwrap_or(true),
             a["points"].as_u64().map(|n| n as usize),

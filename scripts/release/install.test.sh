@@ -39,13 +39,13 @@ setup() {
   # Ollama starts out not installed, so its fake lives outside PATH until something installs it.
   fake ollama 'case "$1" in
     list) [ -f "$STATE/ollama-up" ] || exit 1; echo "NAME ID SIZE"; if [ -f "$STATE/model" ]; then cat "$STATE/model"; fi;;
-    pull) echo "$2 x 17GB" > "$STATE/model";; --version) echo "ollama version 0.40.6";; esac'
+    pull) echo "$2 x 2GB" > "$STATE/model";; --version) echo "ollama version 0.40.6";; esac'
   export FAKE_OLLAMA="$T/ollama"
   mv "$T/bin/ollama" "$FAKE_OLLAMA"
   export PATH="$T/bin:$PATH"
   echo "0.1.4" > "$T/Argus_0.1.4_aarch64.dmg"
   echo "0.40.6" > "$T/Ollama.dmg"
-  export ARGUS_VERSION=0.1.4 ARGUS_DMG_NAME=Argus_0.1.4_aarch64.dmg ARGUS_OLLAMA_MODEL=qwen3.8:27b
+  export ARGUS_VERSION=0.1.4 ARGUS_DMG_NAME=Argus_0.1.4_aarch64.dmg ARGUS_OLLAMA_MODEL=qwen3-vl:2b-instruct
   export ARGUS_DMG_URL="file://$T/Argus_0.1.4_aarch64.dmg" ARGUS_OLLAMA_URL="file://$T/Ollama.dmg"
   ARGUS_DMG_SHA256=$(sha256sum "$T/Argus_0.1.4_aarch64.dmg" | cut -d' ' -f1); export ARGUS_DMG_SHA256
 }
@@ -61,7 +61,7 @@ has() { grep -q -- "$1" "$T/out"; }
 setup
 check "dry run changes nothing" run --dry-run
 check "dry run says it's a dry run" has "nothing was changed"
-check "dry run plans the model" has "Download the AI model qwen3.8:27b"
+check "dry run plans the model" has "Download the AI model qwen3-vl:2b-instruct"
 check "dry run left Applications empty" test -z "$(ls "$T/Applications")"
 check "dry run works piped into bash, as curl | bash does" \
   sh -c "setsid bash -s -- --dry-run --no-open < '$script' > '$T/out' 2>&1"
@@ -74,7 +74,7 @@ check "  and installed nothing" test -z "$(ls "$T/Applications")"
 check "full install" run --yes --no-open
 check "  installed Argus" test -f "$T/Applications/Argus.app/Contents/Info.plist"
 check "  installed Ollama" test -x "$T/Applications/Ollama.app/Contents/Resources/ollama"
-check "  pulled the model" grep -q "qwen3.8:27b" "$STATE/model"
+check "  pulled the model" grep -q "qwen3-vl:2b-instruct" "$STATE/model"
 check "  cleared quarantine on Argus.app only" grep -q "xattr -dr com.apple.quarantine $T/Applications/Argus.app" "$LOG"
 check "  never used sudo" sh -c "! grep -q sudo '$LOG'"
 check "  reports what it did" has "Installed Argus 0.1.4"
@@ -95,21 +95,21 @@ check "  installed nothing" test -z "$(ls "$T/Applications")"
 setup; use_ollama_on_path
 check "existing Ollama is reused" run --yes --no-open
 check "  doesn't install Ollama again" test ! -e "$T/Applications/Ollama.app"
-check "  pulled the missing model" grep -q "ollama pull qwen3.8:27b" "$LOG"
+check "  pulled the missing model" grep -q "ollama pull qwen3-vl:2b-instruct" "$LOG"
 : > "$LOG"
 check "with the model there too" run --yes --no-open
 check "  doesn't pull it again" sh -c "! grep -q 'ollama pull' '$LOG'"
 check "  says it's already downloaded" has "already downloaded"
 
-setup; export FAKE_MEM_GB=16
-check "16 GB Mac skips the default model" run --yes --no-open
-check "  explains why" has "this Mac has 16 GB"
+setup; export FAKE_MEM_GB=8
+check "8 GB Mac skips the default model" run --yes --no-open
+check "  explains why" has "this Mac has 8 GB"
 check "  but --model pulls a smaller one" sh -c "setsid bash '$script' --yes --no-open --model gemma3:4b > '$T/out' 2>&1 < /dev/null && grep -q gemma3:4b '$STATE/model'"
 check "  and says to choose it in Settings" has "Choose gemma3:4b in Argus"
 
-setup; export FAKE_FREE_GB=10
+setup; export FAKE_FREE_GB=3
 check "too little disk for the model stops" sh -c "! setsid bash '$script' --yes --no-open > '$T/out' 2>&1 < /dev/null"
-check "  says how much is needed" has "needs about 20 GB"
+check "  says how much is needed" has "needs about 5 GB"
 
 setup; export FAKE_ARCH=x86_64
 check "Intel Mac is refused" sh -c "! setsid bash '$script' --yes > '$T/out' 2>&1 < /dev/null"
@@ -127,7 +127,7 @@ check "stamping a release copy" sh -c "'$here/stamp-install.sh' 0.1.4 '$T/Argus_
 check "  fills every value" sh -c "! grep -Eq '@@[A-Z_]+@@' '$T/stamped.sh' && grep -q 'DEFAULT_MODEL=\"qwen' '$T/stamped.sh'"
 check "  points at the release's .dmg" grep -q "releases/download/v\$ARGUS_VERSION/\$DMG_NAME" "$T/stamped.sh"
 check "  installs with no overrides but the download URL" sh -c "unset ARGUS_VERSION ARGUS_DMG_NAME ARGUS_DMG_SHA256 ARGUS_OLLAMA_MODEL; setsid bash '$T/stamped.sh' --yes --no-open > '$T/out' 2>&1 < /dev/null"
-check "  and pulled the engine's default model" grep -q "qwen3.8:27b" "$STATE/model"
+check "  and pulled the engine's default model" grep -q "qwen3-vl:2b-instruct" "$STATE/model"
 
 if [ "$fails" != 0 ]; then echo "$fails failed"; exit 1; fi
 echo "all install.sh tests passed"

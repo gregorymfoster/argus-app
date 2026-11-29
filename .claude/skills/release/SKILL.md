@@ -1,6 +1,6 @@
 ---
 name: release
-description: Ship a new Argus version to the auto-updating .dmg download, or fix the release scripts. Use when asked to release, publish a build, cut a version, or debug scripts/release/ or .github/workflows/release.yml.
+description: Ship a new Argus version to the auto-updating .dmg download, or fix the release scripts. Use when asked to release, publish a build, cut a version, or debug scripts/release/.
 ---
 
 # Release

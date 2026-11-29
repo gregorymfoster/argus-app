@@ -1,6 +1,6 @@
 # Export
 
-How Export works and why its defaults are what they are. Code: `engine/src/export.rs` (the `export_photos` and `add_to_apple_photos` tools), `engine/src/icc.rs`, `engine/src/watermark.rs`, UI in `prototype/src/ui/Export.tsx`.
+How Export works and why its defaults are what they are. Code: `engine/src/export.rs` (the `export_photos` and `add_to_apple_photos` tools), `engine/src/icc.rs`, `engine/src/watermark.rs`, UI in `prototype/src/screens/ExportMode.tsx` over `prototype/src/ui/Export.tsx` (Export mode, ⌘E; the Export dialog was retired 2026-11-29).
 
 ## Recommended preset (Greg's A7R V, 2026-11-02)
 
@@ -28,7 +28,7 @@ White text with a soft dark shadow in a corner, sized as a percentage of the sho
 
 ## Send to photo apps (Apple Photos, Google Photos)
 
-Greg, 2026-11-02: "i also wish it could upload to my iphotos and google photos trivially." Both are a tick in the Export dialog's Send to section and a switch in Settings › Export (the same setting), and after an export the files go into an album named after the Shoot. Neither blocks the export: the tool `send_to_photos {to, paths, album?, shoot_id?}` queues a `send_photos` job, so the upload shows in the Status bar and Work mode with a bar, runs at the open Photo's priority (it is what the person just asked for, and network-bound), and works through at most two minutes of files per job before queueing the rest, so a big upload never holds the AI work up.
+Greg, 2026-11-02: "i also wish it could upload to my iphotos and google photos trivially." Both are a tick in Export mode's Send to section and a switch in Settings › Export (the same setting), and after an export the files go into an album named after the Shoot. Neither blocks the export: the tool `send_to_photos {to, paths, album?, shoot_id?}` queues a `send_photos` job, so the upload shows in the Status bar and Work mode with a bar, runs at the open Photo's priority (it is what the person just asked for, and network-bound), and works through at most two minutes of files per job before queueing the rest, so a big upload never holds the AI work up.
 
 Apple Photos runs AppleScript through `osascript` (`add_to_apple_photos`, 20 files per call so the bar moves). The first run makes macOS ask to let Argus control Photos; a refusal comes back as a clear error pointing at System Settings › Privacy & Security › Automation.
 

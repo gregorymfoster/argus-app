@@ -41,7 +41,8 @@ else
 step "Checking the source is main as pushed"
 git fetch -q origin main
 [ -z "$(git status --porcelain --untracked-files=no)" ] || die "uncommitted changes; commit or stash them first"
-[ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || die "HEAD isn't origin/main; check out main and pull first"
+# Pushed, and nothing newer for Argus on main: other Hydra projects may have pushed since.
+why=$(scripts/release/source-check.sh) || die "$why"
 SHA=$(git rev-parse HEAD)
 # The public notes are written by hand, so a release without them stops here, before the build.
 [ -f "docs/release-notes/$VERSION.md" ] || die "write docs/release-notes/$VERSION.md first: what's new, for people who use the app (see docs/release.md)"
@@ -77,6 +78,17 @@ node -e '
 export TAURI_SIGNING_PRIVATE_KEY="$KEY"
 TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$(cat "$KEY.password")"
 export TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+# Argus's one public Google OAuth client for Drive backup (ADR 0020), built into the engine
+# with option_env!. Google's downloaded client JSON stays on this Mac and never in the repo or
+# the public mirror. Without it the build still ships; Settings then says Drive sign-in is off.
+OAUTH="$HOME/.config/argus/google-oauth.json"
+if [ -f "$OAUTH" ]; then
+  ARGUS_GOOGLE_DRIVE_CLIENT_ID="$(node -e 'const j=require(process.argv[1]); console.log((j.installed||j).client_id)' "$OAUTH")"
+  ARGUS_GOOGLE_DRIVE_CLIENT_SECRET="$(node -e 'const j=require(process.argv[1]); console.log((j.installed||j).client_secret)' "$OAUTH")"
+  export ARGUS_GOOGLE_DRIVE_CLIENT_ID ARGUS_GOOGLE_DRIVE_CLIENT_SECRET
+else
+  echo "release: no $OAUTH, so this build has no Google Drive sign-in" >&2
+fi
 # npm ci wipes and reinstalls node_modules; skip it when the lockfile hasn't changed since.
 scripts/cached app-npm --in app/package.json --in app/package-lock.json --out app/node_modules \
   -- sh -c 'cd app && npm ci --no-audit --no-fund'

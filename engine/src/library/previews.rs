@@ -83,7 +83,11 @@ impl Library {
         // thread, never on a rayon worker, so the pool below can't steal work that wants this lock.
         let _one_at_a_time = lock.lock().unwrap();
         let settings = self.settings()?;
-        let pool = compute.cpu_pool()?;
+        // Previews take at least Balanced's share: a Shoot's worth is seconds of CPU, and at
+        // Gentle (a quarter of the cores, efficiency cores only) 100 Photos took ~45 s against
+        // ~2 s at Full, keeping camera JPEGs in the grid that long (bench/speed-baseline.json
+        // previews_ms_per_photo, 2026-11-29). Balanced still leaves half the cores to Greg.
+        let pool = compute.max(Compute::Balanced).cpu_pool()?;
         // Two Photos in flight keep the pool busy between one's decode and the next;
         // more would only hold more 61 MP mosaics in memory.
         let in_flight = pool.current_num_threads().clamp(1, 2);

@@ -528,6 +528,19 @@ pub(super) fn execute(tools: &Tools, job: &Job, compute: Compute) -> Result<Valu
                     json!({ "photo_id": a.photo_id, "skipped": "clean frame or no longer a Pick" }),
                 );
             }
+            // A likely keeper that isn't a Pick gets only its half-size base made ahead: that
+            // covers every view up to half size, and the full one (~78 s, ~300 MB) is made when
+            // the person opens it at 1:1 or exports it (2026-11-29). Picks keep both.
+            if a.precompute
+                && a.keeper
+                && size == Size::Full
+                && job.priority < crate::denoise::PRIORITY_FULL_OPEN
+                && photo.verdict != crate::library::Verdict::Pick
+            {
+                return Ok(
+                    json!({ "photo_id": a.photo_id, "skipped": "full size waits for 1:1 or export" }),
+                );
+            }
             if a.precompute
                 && job.priority < crate::denoise::PRIORITY_FULL_OPEN
                 && !crate::denoise::room_to_precompute(tools.library(), size)

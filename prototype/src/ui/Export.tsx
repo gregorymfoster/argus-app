@@ -8,21 +8,16 @@
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { toast } from 'sonner';
 import { useHotkeys } from 'react-hotkeys-hook';
-import { Download, FolderOpen, Layers, Plus, X } from 'lucide-react';
-import { PHOTOS } from '../data/dummy';
+import { FolderOpen, Layers, Plus, X } from 'lucide-react';
 import { LIVE } from '../data/live';
 import { call, pickFolder } from '../data/backend';
-import { useLibrary } from '../store/library';
 import { BUILT_IN, ColorSpace, Corner, estimate, example, exportArgs, isCustom, KEY, learn, load, matches, pixelsOf, Preset, PRESET_KEYS, PRESETS_KEY, read, Settings, shootFolder, Size, write } from '../data/export';
 
-import { picksOf } from '../data/modes';
 import type { Photo } from '../domain/types';
-import { Kbd } from './kit';
 import { EMPTY_ART } from './emptyArt';
 import { startWork } from '../data/work';
 import { useGooglePhotos } from '../data/googlePhotos';
 import { openSettings } from '../settings/Settings';
-import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Slider } from '@/components/ui/slider';
@@ -198,11 +193,6 @@ export function exportWithPrevious(photos: Photo[]) {
   void startExport(photos, load());
 }
 
-/** `ids`: the Photos to export (a selection); the Shoot's Picks when omitted. */
-export function ExportDialog(props: { open: boolean; onOpenChange: (o: boolean) => void; ids?: string[] }) {
-  return <Export {...props} />;
-}
-
 /** What Export mode (⌘4) puts around the same presets and settings. */
 export interface ExportMode {
   /** Between the presets and the settings: the Photos that will go out. */
@@ -213,14 +203,9 @@ export interface ExportMode {
   photos: Photo[];
 }
 
-/** Export mode's body: the dialog's presets and settings laid out on a screen. */
+/** Export mode's body: presets, the Photos, and settings laid out on a screen. */
 export function ExportModeBody({ mode }: { mode: ExportMode }) {
-  return <Export open onOpenChange={() => {}} mode={mode} />;
-}
-
-function Export({ open, onOpenChange, ids, mode }: { open: boolean; onOpenChange: (o: boolean) => void; ids?: string[]; mode?: ExportMode }) {
-  const { state } = useLibrary();
-  const photos = mode ? mode.photos : ids ? PHOTOS.filter((p) => ids.includes(p.id)) : picksOf(state);
+  const photos = mode.photos;
   const [s, setS] = useState<Settings>(load);
   const [mine, setMine] = useState<Preset[]>(() => read<Preset[]>(PRESETS_KEY, []));
   const [naming, setNaming] = useState<string | null>(null);
@@ -228,7 +213,6 @@ function Export({ open, onOpenChange, ids, mode }: { open: boolean; onOpenChange
   const running = !!useRun() && !run?.finished;
   const google = useGooglePhotos();
   useEffect(() => {
-    if (!open) return;
     setS(load());
     setNaming(null);
     if (!LIVE) return setFree(106.7e9);
@@ -236,7 +220,7 @@ function Export({ open, onOpenChange, ids, mode }: { open: boolean; onOpenChange
     call<{ free_bytes?: number | null; library?: string }>('library_storage')
       .then((d) => setFree(d.free_bytes != null && !String(d.library ?? '').startsWith('/Volumes/') ? d.free_bytes : null))
       .catch(() => setFree(null));
-  }, [open]);
+  }, []);
 
   const set = (patch: Partial<Settings>) =>
     setS((cur) => {
@@ -271,7 +255,6 @@ function Export({ open, onOpenChange, ids, mode }: { open: boolean; onOpenChange
   const where = `${s.folder}${s.shootFolder ? `/${shootFolder()}` : ''}`;
   const go = () => {
     if (!n || running) return;
-    onOpenChange(false);
     void startExport(photos, s);
   };
 
@@ -622,53 +605,16 @@ function Export({ open, onOpenChange, ids, mode }: { open: boolean; onOpenChange
             )}
           </fieldset>
   );
-  useHotkeys('mod+enter', () => go(), { enabled: !!mode, preventDefault: true, enableOnFormTags: true }, [n, running, s, photos]);
+  useHotkeys('mod+enter', () => go(), { preventDefault: true, enableOnFormTags: true }, [n, running, s, photos]);
   const facts = `${n} ${n === 1 ? 'photo' : 'photos'}${total != null ? ` · about ${bytes(total)}` : ''} · about ${duration(est.secs)}${free != null ? ` · ${bytes(free)} free` : ''}`;
-  if (mode)
-    return (
-      <div className="export-v2 export-mode" data-testid="export-mode">
-        {mode.head({ n, facts, start: go, running })}
-        <div className="ex-body">
-          {presetsNav}
-          {mode.middle}
-          {settingsForm}
-        </div>
-      </div>
-    );
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="export-v2" data-testid="export-dialog" onOpenAutoFocus={(e) => {
-        // Focus lands on Export (↵ runs it), not the first preset, which drew a focus ring on open.
-        e.preventDefault();
-        (e.currentTarget as HTMLElement).querySelector<HTMLElement>('[data-testid="export-start"]')?.focus();
-      }} onKeyDown={(e) => e.key === 'Enter' && (e.metaKey || !(e.target instanceof HTMLInputElement)) && (e.preventDefault(), go())}>
-        <div className="ex-head">
-          <DialogTitle asChild>
-            <h2>Export</h2>
-          </DialogTitle>
-          <span className="mono faint" style={{ fontSize: 11 }}>
-            {n} {ids ? 'selected' : n === 1 ? 'Pick' : 'Picks'} · {shootFolder()}
-          </span>
-        </div>
-        <div className="ex-body">
-          {presetsNav}
-          {settingsForm}
-        </div>
-        <div className="ex-foot">
-          <span className="facts mono">
-            {n} {n === 1 ? 'photo' : 'photos'}
-            {total != null && each != null && ` · about ${bytes(total)}${n > 1 ? ` (${bytes(each)} each)` : ''}`} · about {duration(est.secs)}
-            {free != null && <span style={tight ? { color: 'var(--reject)' } : undefined}>{` · ${bytes(free)} free`}</span>}
-          </span>
-          <span className="grow" />
-          <Button size="sm" onClick={() => onOpenChange(false)}>
-            Cancel <Kbd>esc</Kbd>
-          </Button>
-          <Button size="sm" variant="default" onClick={go} disabled={!n || running} data-testid="export-start">
-            <Download size={12} /> Export {n} <Kbd>↵</Kbd>
-          </Button>
-        </div>
-      </DialogContent>
-    </Dialog>
+    <div className="export-v2 export-mode" data-testid="export-mode">
+      {mode.head({ n, facts, start: go, running })}
+      <div className="ex-body">
+        {presetsNav}
+        {mode.middle}
+        {settingsForm}
+      </div>
+    </div>
   );
 }

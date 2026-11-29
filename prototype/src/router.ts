@@ -5,15 +5,14 @@ export type Route =
   | { name: 'import' }
   | { name: 'cull' }
   | { name: 'loupe'; id: string }
-  | { name: 'compare'; ids: string[] }
   // Cull mode (⌘2): the Shoot moment by moment. `id` opens on that Stack or Photo.
   // `pass` 2 and on is a Round over the Picks (#/round/2, #/round/2/<id>).
-  | { name: 'moments'; id?: string; pass?: number }
-  // Export mode (⌘4).
-  | { name: 'export' }
+  // `ids` is a selection to go through side by side instead (C in the grid: #/moments/sel/<ids>).
+  | { name: 'moments'; id?: string; pass?: number; ids?: string[] }
+  // Export mode (⌘4): the Shoot's Picks, or `ids`, a selection (#/export/sel/<ids>).
+  | { name: 'export'; ids?: string[] }
   // Work mode (⌘5): Prepare, Run it all and the Queue in full.
   | { name: 'work' }
-  | { name: 'look' }
   | { name: 'edit'; id: string }
   | { name: 'people'; id?: string };
 
@@ -21,18 +20,22 @@ function parse(hash: string): Route {
   const [, name, arg, more] = hash.replace(/^#/, '').split('/');
   if (name === 'round' && Number(arg) > 1) return more ? { name: 'moments', pass: Number(arg), id: more } : { name: 'moments', pass: Number(arg) };
   if ((name === 'loupe' || name === 'edit') && arg) return { name, id: arg };
-  if (name === 'compare' && arg) return { name, ids: arg.split(',') };
+  // Compare was folded into Cull's Survey (Greg, 2026-11-29); an old #/compare link opens it there.
+  if ((name === 'compare' && arg) || (name === 'moments' && arg === 'sel' && more)) return { name: 'moments', ids: (name === 'compare' ? arg : more).split(',') };
   // `cull` is the Library's grid (⌘1), named before the modes; `library` is its alias, and
   // `bursts` the old name of Cull mode.
   if (name === 'moments' || name === 'bursts') return arg ? { name: 'moments', id: arg } : { name: 'moments' };
   if (name === 'people') return arg ? { name, id: arg } : { name };
-  if (name === 'library') return { name: 'cull' };
-  if (name === 'cull' || name === 'look' || name === 'import' || name === 'export' || name === 'work') return { name };
+  // The Look screen was retired (Greg, 2026-11-29: Apply look is the one way); an old link opens the grid.
+  if (name === 'library' || name === 'look') return { name: 'cull' };
+  if (name === 'export' && arg === 'sel' && more) return { name, ids: more.split(',') };
+  if (name === 'cull' || name === 'import' || name === 'export' || name === 'work') return { name };
   return { name: 'import' };
 }
 
 function href(r: Route) {
-  if (r.name === 'compare') return `#/compare/${r.ids.join(',')}`;
+  if (r.name === 'export' && r.ids?.length) return `#/export/sel/${r.ids.join(',')}`;
+  if (r.name === 'moments' && r.ids?.length) return `#/moments/sel/${r.ids.join(',')}`;
   if (r.name === 'moments' && r.pass && r.pass > 1) return `#/round/${r.pass}${r.id ? `/${r.id}` : ''}`;
   return 'id' in r && r.id ? `#/${r.name}/${r.id}` : `#/${r.name}`;
 }

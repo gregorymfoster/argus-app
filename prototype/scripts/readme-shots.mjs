@@ -113,7 +113,7 @@ try {
   if (want('edit')) {
     await go(stills, `#/edit/${editId}`);
     await stills.getByTestId('take').first().waitFor({ timeout: 60000 });
-    await stills.getByTestId('take').nth(1).click();
+    await stills.getByTestId('take').first().click();
     await wait(stills, 2500);
     await shot('edit');
     // Presets on the plain Photo, with a Preset hovered to preview it on the image.

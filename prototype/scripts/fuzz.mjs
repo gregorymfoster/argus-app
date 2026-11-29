@@ -1,5 +1,5 @@
 // Keyboard fuzz on a real Library: seeded random flag, star, move and undo/redo keys in the
-// grid, Loupe and Compare, as fast as a person mashing keys. Fails on page errors, console
+// grid, Loupe and Cull's Survey, as fast as a person mashing keys. Fails on page errors, console
 // errors and engine calls that error, and checks that the Library agrees with the screen:
 // after the run, undoing everything must leave every Photo as it started, and redoing it all
 // must land on the same Verdicts and stars the run ended with.

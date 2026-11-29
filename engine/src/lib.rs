@@ -34,6 +34,8 @@ pub mod exemplars;
 pub mod export;
 pub mod framing;
 pub mod geometry;
+pub mod google_drive;
+mod google_oauth;
 pub mod google_photos;
 pub mod heal;
 pub mod icc;

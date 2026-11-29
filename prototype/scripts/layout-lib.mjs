@@ -11,7 +11,7 @@ export async function barProblems(p) {
   return p.evaluate(() => {
     const out = [];
     const name = (el) => (el.dataset.testid ? `[${el.dataset.testid}]` : `${el.tagName.toLowerCase()}${el.className && typeof el.className === 'string' ? '.' + el.className.split(' ').filter(Boolean).slice(0, 2).join('.') : ''}`);
-    for (const bar of document.querySelectorAll('.panel-head, .panel-foot, .import-strip, .loupe-bar, .view-foot, .look-bar, .status-bar, .sidebar .nav-import')) {
+    for (const bar of document.querySelectorAll('.panel-head, .panel-foot, .import-strip, .loupe-bar, .view-foot, .status-bar, .sidebar .nav-import')) {
       const box = bar.getBoundingClientRect();
       if (box.width === 0) continue;
       const where = `${name(bar)} "${bar.textContent.trim().slice(0, 30)}"`;
@@ -45,14 +45,14 @@ export async function barProblems(p) {
 // every screenshot by shots.mjs and layout.mjs, so a broken layout fails a check instead of
 // reaching Greg. Each rule names the element so the failure says where to look.
 //
-// 1. Photo tiles never overlap each other (grid, Cull rows, Compare, Apply look, Import, Export).
+// 1. Photo tiles never overlap each other (grid, Cull rows, Apply look, Import, Export).
 // 2. Text is never cut off: a label that overflows its box needs an ellipsis, and inside a
 //    popover, dialog or menu it may not be cut at all unless it has a title
 //    (hover shows the rest). File names in tiles may ellipsize.
 // 3. Nothing spills out of a popover or dialog, and no popover or dialog runs off the window.
 //
 // An element can opt out with data-layout-ok="why" (say why: a drag ghost, an intended overlap).
-export const TILES = '.tile, .apply-tile, .burst-cell, .compare-cell, .export-tile, .import-tile, .people-tile, .moment-band, .filmstrip > *';
+export const TILES = '.tile, .apply-tile, .burst-cell, .export-tile, .import-tile, .people-tile, .moment-band, .filmstrip > *';
 // Where a label may not be cut short even with an ellipsis: popovers, dialogs and menus are
 // sized for their content, so a cut label there is a layout bug ("Reading eac..."). The bars'
 // info lines ellipsize on purpose in narrow windows; barProblems checks the bars.

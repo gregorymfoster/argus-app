@@ -24,7 +24,8 @@ import { EmptyState } from '../ui/Empty';
 import { Button } from '@/components/ui/button';
 import { Kbd, Seg, Tip, VERDICT_LABEL, ESC_OUTSIDE_DIALOGS } from '../ui/kit';
 import { Hints, ModeSwitch } from '../ui/ViewBar';
-import { aiName } from '../data/live';
+import { LIVE, aiName } from '../data/live';
+import { clockOf, demoCaptured } from '../data/momentTime';
 import { flaggedHere, isSettled, setLastPass } from '../data/modes';
 import { keepInView } from '../ui/PicksRail';
 import { StatusFoot } from '../ui/StatusBar';
@@ -58,14 +59,20 @@ const readTodo = () => {
   }
 };
 
-const label = (_m: Moment, n: number) => `Moment ${n}`;
+/** A moment's name: when its first frame was shot ("2:14 PM"; Greg, 2026-11-29), or its number when the camera recorded no time. */
+const label = (m: Moment, n: number) => {
+  if (m.id.startsWith('sel:')) return 'Selection';
+  const first = m.photoIds.map((id) => PHOTO_BY_ID[id]).filter(Boolean).sort((a, b) => a.index - b.index)[0];
+  return (first && clockOf(LIVE ? first.meta?.captured : demoCaptured(first.index))) ?? `Moment ${n}`;
+};
 /** What a moment holds, in words: "Stack of 6", "1 frame", "3 single frames". */
 const holds = (m: Moment) => (m.kind === 'stack' ? `Stack of ${m.photoIds.length}` : m.photoIds.length === 1 ? '1 frame' : `${m.photoIds.length} single frames`);
 
 /** What a Round calls your two marks. */
 const ROUND_LABEL = { pick: 'Kept', reject: 'Cut' } as const;
 
-export function CullModeScreen({ start, pass = 1 }: { start?: string; pass?: number }) {
+/** `only`: a selection from the grid (C) to go through as one moment, in place of the Shoot's own. */
+export function CullModeScreen({ start, pass = 1, only }: { start?: string; pass?: number; only?: string[] }) {
   const { state, dispatch } = useLibrary();
   const [rev, setRev] = useState(0); // bumps after a merge re-stacks the Shoot
   useEffect(() => void setLastPass(pass), [pass]);
@@ -73,11 +80,18 @@ export function CullModeScreen({ start, pass = 1 }: { start?: string; pass?: num
   // the frames still in the running together, and a lone survivor joins the singles around it.
   const imported = PHOTOS.slice(0, state.imported);
   const poolKey = pass === 1 ? '' : imported.filter((p) => inPass(roundIn(state, p.id), pass)).map((p) => p.id).join();
+  const onlyKey = only?.join() ?? '';
   const list = useMemo(
-    () => moments(pass === 1 ? imported : imported.filter((p) => inPass(roundIn(state, p.id), pass))),
+    (): Moment[] => {
+      // A selection is one moment of single frames: ↵ keeps what you picked and rejects the rest.
+      const chosen = (only ?? []).filter((id) => PHOTO_BY_ID[id]);
+      if (chosen.length > 1) return [{ id: `sel:${chosen.join()}`, kind: 'singles', photoIds: chosen }];
+      return moments(pass === 1 ? imported : imported.filter((p) => inPass(roundIn(state, p.id), pass)));
+    },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [state.imported, state.stacksRev, rev, poolKey],
+    [state.imported, state.stacksRev, rev, poolKey, onlyKey],
   );
+  const selection = list[0]?.id.startsWith('sel:') ?? false;
   // Your mark on a frame in this pass: pass 1 is your flag (an AI Verdict alone isn't yours),
   // a Round its keep or cut.
   const markOf = (id: string): 'pick' | 'reject' | null => {
@@ -176,6 +190,8 @@ export function CullModeScreen({ start, pass = 1 }: { start?: string; pass?: num
     // The focused frame stands in for "keep this one" only while nothing else in the moment is kept.
     const stand = !finals && !elsewhere.length && cur && (pass > 1 ? markOf(cur.id) : state.overrides[cur.id]) !== 'reject' ? cur.id : undefined;
     const keptHere = keptOnEnter(screen, picked, stand);
+    // A selection is frames you chose to compare: ↵ with nothing kept would reject them all.
+    if (selection && !keptHere.size) return void dispatch({ type: 'toast', text: 'Keep at least one with Z, then ↵ rejects the rest' });
     const actions: Action[] = [];
     const rejected: string[] = [];
     for (const m of screen)
@@ -200,7 +216,8 @@ export function CullModeScreen({ start, pass = 1 }: { start?: string; pass?: num
     const kept = pickedSoFar;
     for (const id of allIds) if (!kept.has(id) && !rejected.includes(id)) rejected.push(id);
     const stacks = shown.filter((m) => m.kind === 'stack');
-    logMoment({
+    // A hand-made selection isn't a moment of the Shoot, so it stays out of the bench's choice sets.
+    if (!selection) logMoment({
       moment_id: `${shown[0].id}@${Date.now().toString(36)}`,
       kind: stacks.length > 1 ? 'stacks' : shown[0].kind === 'stack' ? 'stack' : 'singles',
       shown: frames.map((p) => p.id),
@@ -330,7 +347,7 @@ export function CullModeScreen({ start, pass = 1 }: { start?: string; pass?: num
   // R starts the next Round once this one is done (all Stacks as rows is not built, so R is free).
   useHotkeys('r', () => canNextRef.current && nextRef.current(), []);
   const leave = () => {
-    if (unflagged) dispatch({ type: 'toast', text: `${unflagged} ${unflagged === 1 ? 'Photo is' : 'Photos are'} still ${pass > 1 ? `to keep or cut in Round ${pass}` : 'unflagged'}. ⌘2 brings you back to them.` });
+    if (unflagged && !selection) dispatch({ type: 'toast', text: `${unflagged} ${unflagged === 1 ? 'Photo is' : 'Photos are'} still ${pass > 1 ? `to keep or cut in Round ${pass}` : 'unflagged'}. ⌘2 brings you back to them.` });
     go({ name: 'cull' });
   };
   useHotkeys(['escape', 'g'], leave, ESC_OUTSIDE_DIALOGS, [unflagged]);
@@ -343,11 +360,15 @@ export function CullModeScreen({ start, pass = 1 }: { start?: string; pass?: num
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [at, total, unflagged]);
   const first = shown[0];
+  // A selection has no done screen of its own: once it is settled, back to the grid it came from.
+  useEffect(() => {
+    if (selection && finished) go({ name: 'cull' });
+  }, [selection, finished]);
   // Rows: one column per frame up to six; a bigger moment wraps onto more lines of its band.
   const rowCols = Math.min(6, Math.max(3, ...shown.map((m) => m.photoIds.length)));
   const pageNote = span === 1 && book.length > 1 ? (finals ? ' · your Picks from it' : ` · page ${page + 1} of ${book.length}`) : '';
   const round = pass > 1 ? `Round ${pass} · ` : '';
-  const title = finished || !total ? (pass > 1 ? `Round ${pass}` : 'Cull') : `${round}${span > 1 ? `Moments ${at + 1} to ${at + span} together` : `${label(first, at + 1)} of ${total} · ${holds(first)}${pageNote}`}`;
+  const title = finished || !total ? (pass > 1 ? `Round ${pass}` : 'Cull') : `${round}${span > 1 ? `Moments ${at + 1} to ${at + span} together` : `${selection ? `Selection · ${first.photoIds.length} frames` : `${label(first, at + 1)} · ${at + 1} of ${total} · ${holds(first)}`}${pageNote}`}`;
   // The next Round goes over this one's keepers (Round 1's are your Picks).
   const keepers = imported.filter((p) => roundIn(state, p.id).round >= pass).length;
   const nextRound = () => go({ name: 'moments', pass: pass + 1 });
@@ -401,7 +422,7 @@ export function CullModeScreen({ start, pass = 1 }: { start?: string; pass?: num
     <div className="cull-mode" data-testid="bursts">
       <nav className="moment-rail" aria-label="Moments" data-testid="moment-rail">
         <div className="rail-head">
-          <span>{pass > 1 ? `Round ${pass}` : 'Moments'}</span>
+          <span>{selection ? 'Selection' : pass > 1 ? `Round ${pass}` : 'Moments'}</span>
           <span className="mono faint" data-testid="bursts-progress-count">
             {doneCount} of {total} done
           </span>
@@ -431,7 +452,7 @@ export function CullModeScreen({ start, pass = 1 }: { start?: string; pass?: num
             // To do hides finished moments, except the ones on screen (they just got finished).
             if (todo && !left && !on) return null;
             return (
-              <button key={m.id} className={`moment-row ${on ? 'on' : ''}`} onClick={() => (setSpan(1), setAt(i))} ref={on && i === at ? keepInView : undefined}>
+              <button key={m.id} className={`moment-row ${on ? 'on' : ''}`} data-moment={i + 1} onClick={() => (setSpan(1), setAt(i))} ref={on && i === at ? keepInView : undefined}>
                 <PhotoView photo={cover} size="tile" edits style={{ width: 44, height: 30, borderRadius: 4, flex: 'none' }} />
                 <span className="moment-text">
                   <span className="trunc">{label(m, i + 1)}</span>

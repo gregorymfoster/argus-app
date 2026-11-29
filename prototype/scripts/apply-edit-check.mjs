@@ -124,24 +124,6 @@ try {
   check((await tiles.count()) === 5, `with nothing selected, Auto offers the whole Shoot (${await tiles.count()})`);
   await p.keyboard.press('Escape');
   await pop.waitFor({ state: 'detached', timeout: 5000 });
-  // Sync to Look (⇧S in Edit): every Photo the Look reaches drawn first; one left out stays off it.
-  await p.goto(`http://localhost:5203/?library=live#/edit/${id('B1_source.jpg')}`);
-  await p.getByTestId('apply-look-open').waitFor({ timeout: 30000 });
-  await p.waitForTimeout(500);
-  await p.keyboard.press('Shift+s');
-  await pop.waitFor({ timeout: 10000 });
-  check(/to the Look/.test(await pop.locator('.apply-look-title').innerText()), '⇧S opens the popover for Sync to Look');
-  check((await drawn(4)) >= 4, 'every Photo the Look reaches is drawn');
-  check(!(await read('B2.jpg')).look, 'nothing joins the Look while previewing');
-  await p.screenshot({ path: `${out}apply-edit-look.png` });
-  await tiles.filter({ hasText: 'B3.jpg' }).first().click();
-  await p.keyboard.press('Enter');
-  await pop.waitFor({ state: 'detached', timeout: 10000 });
-  let joined = false;
-  for (let i = 0; i < 50 && !joined; i++) (joined = !!(await read('B2.jpg')).look) || (await p.waitForTimeout(200));
-  check(joined, 'Return puts the ticked Photos under the Look');
-  check(!(await read('B3.jpg')).look, 'the one left out stays off it');
-
   await p.goto(`http://localhost:5203/?library=live#/edit/${id('B5_alone.jpg')}`);
   await p.getByTestId('apply-look-open').or(p.getByTestId('framing-open')).first().waitFor({ timeout: 30000 });
   await p.keyboard.press('Shift+a');

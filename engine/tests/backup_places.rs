@@ -30,6 +30,7 @@ fn place(folder: &Path, copies: Copies) -> Place {
         keep_snapshots: 3,
         verify_monthly: true,
         copy_name: String::new(),
+        google_drive: None,
     }
 }
 

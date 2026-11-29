@@ -24,7 +24,7 @@ What a place is set to do lives under the `backup_places` setting. What runs hav
 
 rclone remotes (Backblaze, S3, Dropbox and others straight to the cloud). They are powerful, but they need rclone installed and signed in from Terminal, and every cloud Greg uses already has a desktop folder. This can come back later as another kind of place.
 
-The Google Drive API with our own OAuth app. It needs keys and a consent screen, which the project avoids.
+The Google Drive API with our own OAuth app. It needs keys and a consent screen, which the project avoided until ADR 0020 (2026-11-29) added Drive places with one public Argus client.
 
 A mirror that deletes what the Library removed. That's simpler to reason about, but one wrong remove or a bad sync would then destroy the backup too. Pruning stays a manual step for later.
 

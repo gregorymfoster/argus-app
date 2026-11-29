@@ -3,7 +3,7 @@ import { Toaster as Sonner, type ToasterProps } from 'sonner';
 
 // The bars docked at the bottom of each screen: the Status bar (which holds each screen's footer), the Loupe's flag row and the Look's bar. Toasts sit just above whichever is
 // highest, so an Undo toast never covers the key hints.
-const BOTTOM_BARS = '.status-bar, .loupe-bar, .look-bar';
+const BOTTOM_BARS = '.status-bar, .loupe-bar';
 const GAP = 12;
 
 function useBottomOffset() {

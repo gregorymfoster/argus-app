@@ -7,7 +7,7 @@ import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import type { Shoot } from '../domain/types';
 import { LIVE, aiName, renameShoot, revealInFinder, suggestShootName } from '../data/live';
-import { Download, Folder, FolderOpen, Pencil, Rows3, Sparkles, Wand2, Trash2 } from 'lucide-react';
+import { Upload, Folder, FolderOpen, Pencil, Sparkles, Wand2, Trash2 } from 'lucide-react';
 import { askRemove } from './Remove';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from '@/components/ui/menu';
 import { Kbd, MenuKeys } from './kit';
@@ -33,7 +33,6 @@ export function ShootItem({
   onRenamed,
   onAuto,
   onCull,
-  onLook,
 }: {
   shoot: Shoot;
   active?: boolean;
@@ -45,7 +44,6 @@ export function ShootItem({
   onRenamed: (name: string) => void;
   onAuto?: () => void;
   onCull?: () => void;
-  onLook?: () => void;
 }) {
   // null: showing the name; a string: editing, with that as the starting text.
   const [draft, setDraft] = useState<string | null>(null);
@@ -177,15 +175,10 @@ export function ShootItem({
                 <Sparkles size={13} /> Run AI cull again
               </ContextMenuItem>
             )}
-            {onLook && (
-              <ContextMenuItem onSelect={onLook}>
-                <Rows3 size={13} /> Set a Look <MenuKeys keys={['L']} />
-              </ContextMenuItem>
-            )}
           </>
         )}
         <ContextMenuItem onSelect={onExport}>
-          <Download size={13} /> Export Picks… <MenuKeys keys={['⌘', '⇧', 'E']} />
+          <Upload size={13} /> Export Picks… <MenuKeys keys={['⌘', '⇧', 'E']} />
         </ContextMenuItem>
         <ContextMenuSeparator />
         <ContextMenuItem onSelect={() => askRemove({ shoot: { id: shoot.id, name: shoot.name, count: shoot.count } })} data-testid="shoot-remove">

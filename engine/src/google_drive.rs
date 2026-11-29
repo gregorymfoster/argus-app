@@ -1,0 +1,787 @@
+//! Google Drive, for Backup places that live in the person's Drive (ADR 0020).
+//!
+//! The person signs in once in the browser (OAuth for installed apps: loopback redirect and
+//! PKCE, [`crate::google_oauth`]). Argus asks only for `drive.file`: it can see and change
+//! the files it made and nothing else in the person's Drive, which also keeps it clear of
+//! Google's security review. One OAuth client ships with Argus, its ID and its "secret"
+//! built in at release (`ARGUS_GOOGLE_DRIVE_CLIENT_ID` and `_SECRET`). Google treats a
+//! desktop client's secret as public, so it grants nothing without the person's consent
+//! (Greg, 2026-11-29: "Yes, one public Argus ID"). It is never in the repo.
+//!
+//! The refresh token is kept in the macOS Keychain (one item per account); other systems and
+//! tests use a 0600 file. The list of signed-in accounts (emails only) sits beside the
+//! Library-independent settings, so a Library backup never carries a token.
+//!
+//! [`Drive`] is the narrow seam the Backup code uses: find or make a folder, list one,
+//! upload a new file or a new revision with a resumable upload, read a file's metadata
+//! (size and Drive's own MD5, which is how a copy is checked without downloading it), and
+//! move a file Argus made to the bin. Tests point every URL at a fake server with
+//! `ARGUS_GOOGLE_AUTH`, `ARGUS_GOOGLE_TOKEN`, `ARGUS_GOOGLE_DRIVE_API`,
+//! `ARGUS_GOOGLE_DRIVE_UPLOAD` and `ARGUS_GOOGLE_DRIVE_TOKENS`.
+
+use crate::google_oauth::{await_redirect, enc, open_in_browser, pkce_challenge, random};
+use crate::{Error, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+pub const SCOPE: &str = "https://www.googleapis.com/auth/drive.file";
+const PRODUCT: &str = "Google Drive";
+/// Bytes per upload request: a multiple of 256 KiB, as Drive asks. A dropped connection
+/// costs at most this much again.
+const CHUNK: usize = 16 * 1024 * 1024;
+/// Tries per chunk before a file's upload gives up (the next run starts it again).
+const TRIES: u32 = 5;
+const FOLDER_MIME: &str = "application/vnd.google-apps.folder";
+const KEYCHAIN_SERVICE: &str = "Argus Google Drive";
+
+/// Where Argus talks to Google, with which client, and where tokens are kept.
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub auth_url: String,
+    pub token_url: String,
+    pub api: String,
+    pub upload: String,
+    pub client_id: String,
+    pub client_secret: String,
+    pub tokens: Tokens,
+}
+
+/// Where refresh tokens live.
+#[derive(Debug, Clone)]
+pub enum Tokens {
+    /// The macOS Keychain; `index` lists the signed-in accounts (emails, no secrets).
+    Keychain { index: PathBuf },
+    /// A 0600 JSON file of account -> refresh token (other systems, tests).
+    File(PathBuf),
+}
+
+fn app_support() -> PathBuf {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    if cfg!(target_os = "macos") {
+        home.join("Library/Application Support/Argus")
+    } else {
+        home.join(".local/share/argus")
+    }
+}
+
+impl Config {
+    pub fn from_env() -> Self {
+        let env = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.to_string());
+        let built = |k: &str, b: Option<&'static str>| {
+            std::env::var(k)
+                .ok()
+                .or(b.map(String::from))
+                .unwrap_or_default()
+        };
+        let tokens = match std::env::var_os("ARGUS_GOOGLE_DRIVE_TOKENS") {
+            Some(f) => Tokens::File(PathBuf::from(f)),
+            None if cfg!(target_os = "macos") => Tokens::Keychain {
+                index: app_support().join("google-drive-accounts.json"),
+            },
+            None => Tokens::File(app_support().join("google-drive.json")),
+        };
+        Config {
+            auth_url: env(
+                "ARGUS_GOOGLE_AUTH",
+                "https://accounts.google.com/o/oauth2/v2/auth",
+            ),
+            token_url: env("ARGUS_GOOGLE_TOKEN", "https://oauth2.googleapis.com/token"),
+            api: env(
+                "ARGUS_GOOGLE_DRIVE_API",
+                "https://www.googleapis.com/drive/v3",
+            ),
+            upload: env(
+                "ARGUS_GOOGLE_DRIVE_UPLOAD",
+                "https://www.googleapis.com/upload/drive/v3",
+            ),
+            client_id: built(
+                "ARGUS_GOOGLE_DRIVE_CLIENT_ID",
+                option_env!("ARGUS_GOOGLE_DRIVE_CLIENT_ID"),
+            ),
+            client_secret: built(
+                "ARGUS_GOOGLE_DRIVE_CLIENT_SECRET",
+                option_env!("ARGUS_GOOGLE_DRIVE_CLIENT_SECRET"),
+            ),
+            tokens,
+        }
+    }
+
+    /// Whether this build of Argus can sign in to Google Drive at all.
+    pub fn configured(&self) -> bool {
+        !self.client_id.is_empty()
+    }
+}
+
+// ---- Tokens ------------------------------------------------------------------------
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct TokenFile {
+    #[serde(default)]
+    accounts: BTreeMap<String, String>,
+}
+
+fn read_json<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> T {
+    std::fs::read(path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+/// Write `v` to `path` through a temporary name, readable only by this user.
+fn write_private(path: &Path, v: &impl Serialize) -> Result<()> {
+    let err = |e: std::io::Error| Error(format!("{PRODUCT}: can't save the sign-in: {e}"));
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(err)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    {
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+        let mut f = o.open(&tmp).map_err(err)?;
+        f.write_all(&serde_json::to_vec_pretty(v).unwrap_or_default())
+            .map_err(err)?;
+    }
+    std::fs::rename(&tmp, path).map_err(err)
+}
+
+impl Tokens {
+    /// Signed-in accounts (emails).
+    pub fn accounts(&self) -> Vec<String> {
+        match self {
+            Tokens::File(f) => read_json::<TokenFile>(f).accounts.into_keys().collect(),
+            Tokens::Keychain { index } => read_json::<Vec<String>>(index),
+        }
+    }
+
+    fn get(&self, account: &str) -> Option<String> {
+        match self {
+            Tokens::File(f) => read_json::<TokenFile>(f).accounts.remove(account),
+            Tokens::Keychain { .. } => keychain::get(KEYCHAIN_SERVICE, account),
+        }
+    }
+
+    fn put(&self, account: &str, refresh: &str) -> Result<()> {
+        match self {
+            Tokens::File(f) => {
+                let mut t: TokenFile = read_json(f);
+                t.accounts.insert(account.to_string(), refresh.to_string());
+                write_private(f, &t)
+            }
+            Tokens::Keychain { index } => {
+                keychain::set(KEYCHAIN_SERVICE, account, refresh)?;
+                let mut list: Vec<String> = read_json(index);
+                if !list.iter().any(|a| a == account) {
+                    list.push(account.to_string());
+                }
+                write_private(index, &list)
+            }
+        }
+    }
+
+    fn forget(&self, account: &str) -> Result<()> {
+        match self {
+            Tokens::File(f) => {
+                let mut t: TokenFile = read_json(f);
+                t.accounts.remove(account);
+                write_private(f, &t)
+            }
+            Tokens::Keychain { index } => {
+                keychain::delete(KEYCHAIN_SERVICE, account);
+                let mut list: Vec<String> = read_json(index);
+                list.retain(|a| a != account);
+                write_private(index, &list)
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod keychain {
+    use crate::{Error, Result};
+    use security_framework::passwords;
+
+    pub fn get(service: &str, account: &str) -> Option<String> {
+        passwords::get_generic_password(service, account)
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok())
+    }
+    pub fn set(service: &str, account: &str, secret: &str) -> Result<()> {
+        passwords::set_generic_password(service, account, secret.as_bytes()).map_err(|e| {
+            Error(format!(
+                "Google Drive: can't save the sign-in in the Keychain: {e}"
+            ))
+        })
+    }
+    pub fn delete(service: &str, account: &str) {
+        let _ = passwords::delete_generic_password(service, account);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+mod keychain {
+    use crate::{Error, Result};
+    pub fn get(_: &str, _: &str) -> Option<String> {
+        None
+    }
+    pub fn set(_: &str, _: &str, _: &str) -> Result<()> {
+        Err(Error("Google Drive: no Keychain on this system".into()))
+    }
+    pub fn delete(_: &str, _: &str) {}
+}
+
+// ---- Sign-in -----------------------------------------------------------------------
+
+#[derive(Default)]
+struct SignIn {
+    waiting: bool,
+    started: Option<Instant>,
+    auth_url: Option<String>,
+    error: Option<String>,
+    account: Option<String>,
+}
+static SIGN_IN: Mutex<SignIn> = Mutex::new(SignIn {
+    waiting: false,
+    started: None,
+    auth_url: None,
+    error: None,
+    account: None,
+});
+
+/// What Settings shows: {configured, accounts, waiting, waited_s, auth_url, error, account}
+/// (`account`: who the last sign-in was).
+pub fn status(c: &Config) -> Value {
+    let s = SIGN_IN.lock().unwrap_or_else(|e| e.into_inner());
+    json!({
+        "configured": c.configured(),
+        "accounts": c.tokens.accounts(),
+        "waiting": s.waiting,
+        "waited_s": s.started.filter(|_| s.waiting).map(|t| t.elapsed().as_secs()),
+        "auth_url": s.auth_url.clone().filter(|_| s.waiting),
+        "error": s.error.clone(),
+        "account": s.account.clone(),
+    })
+}
+
+/// Start signing in: listen on a loopback port, open Google's consent page and return at
+/// once with {auth_url}. A thread waits for the browser, swaps the code for a refresh
+/// token, asks Drive whose account it is and keeps the token under that email. [`status`]
+/// says how it went.
+pub fn connect(c: &Config, open: bool) -> Result<Value> {
+    if !c.configured() {
+        return Err(Error(
+            "This copy of Argus was built without Google sign-in; use a Google Drive app folder instead"
+                .into(),
+        ));
+    }
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .map_err(|e| Error(format!("{PRODUCT}: can't listen for the sign-in: {e}")))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| Error(format!("{PRODUCT}: {e}")))?
+        .port();
+    let redirect = format!("http://127.0.0.1:{port}");
+    let verifier = random(48);
+    let state = random(16);
+    let url = format!(
+        "{}?client_id={}&redirect_uri={}&response_type=code&scope={}&code_challenge={}&code_challenge_method=S256&state={}&access_type=offline&prompt=consent",
+        c.auth_url,
+        enc(&c.client_id),
+        enc(&redirect),
+        enc(SCOPE),
+        pkce_challenge(&verifier),
+        state
+    );
+    *SIGN_IN.lock().unwrap_or_else(|e| e.into_inner()) = SignIn {
+        waiting: true,
+        started: Some(Instant::now()),
+        auth_url: Some(url.clone()),
+        error: None,
+        account: None,
+    };
+    let c2 = c.clone();
+    std::thread::spawn(move || {
+        let r = await_redirect(&listener, &state, PRODUCT).and_then(|code| {
+            let (refresh, access) = exchange(&c2, &code, &verifier, &redirect)?;
+            let about: Value = agent()
+                .get(&format!("{}/about?fields=user(emailAddress)", c2.api))
+                .set("Authorization", &format!("Bearer {access}"))
+                .call()
+                .map_err(|e| http_err("sign-in", e))?
+                .into_json()
+                .map_err(|e| Error(format!("{PRODUCT} sign-in: {e}")))?;
+            let email = about["user"]["emailAddress"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| Error(format!("{PRODUCT} didn't say whose account this is")))?
+                .to_string();
+            c2.tokens.put(&email, &refresh)?;
+            Ok(email)
+        });
+        let mut s = SIGN_IN.lock().unwrap_or_else(|e| e.into_inner());
+        s.waiting = false;
+        s.auth_url = None;
+        match r {
+            Ok(email) => s.account = Some(email),
+            Err(e) => s.error = Some(e.0),
+        }
+    });
+    if open {
+        open_in_browser(&url);
+    }
+    Ok(json!({ "auth_url": url }))
+}
+
+/// Forget `account`'s sign-in. Its Backup places stay (and say they need a sign-in).
+pub fn disconnect(c: &Config, account: &str) -> Result<Value> {
+    c.tokens.forget(account)?;
+    Ok(status(c))
+}
+
+/// A Drive agent: no redirects followed, because a resumable upload answers 308 to say
+/// how much it has.
+fn agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .redirects(0)
+        .timeout_connect(Duration::from_secs(20))
+        .timeout_read(Duration::from_secs(120))
+        .timeout_write(Duration::from_secs(300))
+        .build()
+}
+
+fn http_err(what: &str, e: ureq::Error) -> Error {
+    crate::google_oauth::http_err(PRODUCT, what, e)
+}
+
+fn exchange(c: &Config, code: &str, verifier: &str, redirect: &str) -> Result<(String, String)> {
+    let r: Value = agent()
+        .post(&c.token_url)
+        .send_form(&[
+            ("client_id", &c.client_id),
+            ("client_secret", &c.client_secret),
+            ("code", code),
+            ("code_verifier", verifier),
+            ("grant_type", "authorization_code"),
+            ("redirect_uri", redirect),
+        ])
+        .map_err(|e| http_err("sign-in", e))?
+        .into_json()
+        .map_err(|e| Error(format!("{PRODUCT} sign-in: {e}")))?;
+    let refresh = r["refresh_token"].as_str().ok_or_else(|| {
+        Error(format!(
+            "{PRODUCT} didn't return a refresh token; sign in again"
+        ))
+    })?;
+    let access = r["access_token"]
+        .as_str()
+        .ok_or_else(|| Error(format!("{PRODUCT} didn't return an access token")))?;
+    Ok((refresh.to_string(), access.to_string()))
+}
+
+// ---- Drive -------------------------------------------------------------------------
+
+/// A file or folder in Drive, as Argus needs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteFile {
+    pub id: String,
+    pub name: String,
+    pub size: u64,
+    /// Drive's MD5 of the content, hex (None for folders).
+    pub md5: Option<String>,
+    pub trashed: bool,
+}
+
+const FIELDS: &str = "id,name,size,md5Checksum,trashed,mimeType";
+
+fn remote(v: &Value) -> RemoteFile {
+    RemoteFile {
+        id: v["id"].as_str().unwrap_or_default().to_string(),
+        name: v["name"].as_str().unwrap_or_default().to_string(),
+        size: v["size"]
+            .as_str()
+            .and_then(|s| s.parse().ok())
+            .or_else(|| v["size"].as_u64())
+            .unwrap_or(0),
+        md5: v["md5Checksum"].as_str().map(str::to_lowercase),
+        trashed: v["trashed"].as_bool().unwrap_or(false),
+    }
+}
+
+/// How full the person's Drive is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Quota {
+    /// None: no limit.
+    pub limit: Option<u64>,
+    pub usage: u64,
+}
+
+impl Quota {
+    pub fn free(&self) -> Option<u64> {
+        self.limit.map(|l| l.saturating_sub(self.usage))
+    }
+}
+
+/// One signed-in account's Drive.
+pub struct Drive {
+    c: Config,
+    account: String,
+    refresh: String,
+    access: Mutex<Option<(String, Instant)>>,
+}
+
+/// A Drive query string literal.
+fn q_lit(s: &str) -> String {
+    format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
+}
+
+impl Drive {
+    /// `account`'s Drive, if it is signed in.
+    pub fn open(c: &Config, account: &str) -> Result<Drive> {
+        let refresh = c.tokens.get(account).ok_or_else(|| {
+            Error(format!(
+                "{PRODUCT} needs you to sign in again as {account} (Settings › Storage and backup)"
+            ))
+        })?;
+        Ok(Drive {
+            c: c.clone(),
+            account: account.to_string(),
+            refresh,
+            access: Mutex::new(None),
+        })
+    }
+
+    pub fn account(&self) -> &str {
+        &self.account
+    }
+
+    /// A fresh access token, reused for 45 minutes (Google's last an hour).
+    fn token(&self) -> Result<String> {
+        let mut a = self.access.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((t, at)) = a.as_ref() {
+            if at.elapsed() < Duration::from_secs(45 * 60) {
+                return Ok(t.clone());
+            }
+        }
+        let r: Value = agent()
+            .post(&self.c.token_url)
+            .send_form(&[
+                ("client_id", &self.c.client_id),
+                ("client_secret", &self.c.client_secret),
+                ("refresh_token", &self.refresh),
+                ("grant_type", "refresh_token"),
+            ])
+            .map_err(|e| {
+                let e = http_err("sign-in", e);
+                if e.0.contains("invalid_grant") || e.0.contains("revoked") {
+                    Error(format!(
+                        "{PRODUCT} sign-in for {} expired: sign in again in Settings › Storage and backup",
+                        self.account
+                    ))
+                } else {
+                    e
+                }
+            })?
+            .into_json()
+            .map_err(|e| Error(format!("{PRODUCT} sign-in: {e}")))?;
+        let t = r["access_token"]
+            .as_str()
+            .ok_or_else(|| Error(format!("{PRODUCT} didn't return an access token")))?
+            .to_string();
+        *a = Some((t.clone(), Instant::now()));
+        Ok(t)
+    }
+
+    fn call(&self, method: &str, url: &str) -> Result<ureq::Request> {
+        Ok(agent()
+            .request(method, url)
+            .set("Authorization", &format!("Bearer {}", self.token()?)))
+    }
+
+    fn json(
+        &self,
+        what: &str,
+        r: std::result::Result<ureq::Response, ureq::Error>,
+    ) -> Result<Value> {
+        r.map_err(|e| http_err(what, e))?
+            .into_json()
+            .map_err(|e| Error(format!("{PRODUCT} {what}: {e}")))
+    }
+
+    pub fn quota(&self) -> Result<Quota> {
+        let url = format!("{}/about?fields=storageQuota", self.c.api);
+        let v = self.json("storage", self.call("GET", &url)?.call())?;
+        let n = |k: &str| {
+            v["storageQuota"][k]
+                .as_str()
+                .and_then(|s| s.parse().ok())
+                .or_else(|| v["storageQuota"][k].as_u64())
+        };
+        Ok(Quota {
+            limit: n("limit"),
+            usage: n("usage").unwrap_or(0),
+        })
+    }
+
+    /// Everything Argus made in `parent` ("root" for the top of My Drive), not in the bin.
+    pub fn list(&self, parent: &str) -> Result<Vec<RemoteFile>> {
+        let q = format!("{} in parents and trashed = false", q_lit(parent));
+        let mut out = Vec::new();
+        let mut page: Option<String> = None;
+        loop {
+            let mut url = format!(
+                "{}/files?q={}&fields=nextPageToken,files({FIELDS})&pageSize=1000&spaces=drive",
+                self.c.api,
+                enc(&q)
+            );
+            if let Some(p) = &page {
+                url.push_str(&format!("&pageToken={}", enc(p)));
+            }
+            let v = self.json("list", self.call("GET", &url)?.call())?;
+            out.extend(v["files"].as_array().into_iter().flatten().map(remote));
+            match v["nextPageToken"].as_str() {
+                Some(p) => page = Some(p.to_string()),
+                None => return Ok(out),
+            }
+        }
+    }
+
+    /// The file or folder Argus made called `name` in `parent`, if there is one.
+    pub fn child(&self, parent: &str, name: &str) -> Result<Option<RemoteFile>> {
+        let q = format!(
+            "{} in parents and name = {} and trashed = false",
+            q_lit(parent),
+            q_lit(name)
+        );
+        let url = format!(
+            "{}/files?q={}&fields=files({FIELDS})&pageSize=10&spaces=drive",
+            self.c.api,
+            enc(&q)
+        );
+        let v = self.json("find", self.call("GET", &url)?.call())?;
+        Ok(v["files"].as_array().and_then(|a| a.first()).map(remote))
+    }
+
+    /// The folder called `name` in `parent`, made if it isn't there.
+    pub fn folder(&self, parent: &str, name: &str) -> Result<String> {
+        if let Some(f) = self.child(parent, name)? {
+            return Ok(f.id);
+        }
+        let url = format!("{}/files?fields=id", self.c.api);
+        let v = self.json(
+            "new folder",
+            self.call("POST", &url)?.send_json(json!({
+                "name": name, "mimeType": FOLDER_MIME, "parents": [parent]
+            })),
+        )?;
+        v["id"]
+            .as_str()
+            .map(String::from)
+            .ok_or_else(|| Error(format!("{PRODUCT} made no folder for {name}")))
+    }
+
+    /// A file's metadata; None when it is gone.
+    pub fn file(&self, id: &str) -> Result<Option<RemoteFile>> {
+        let url = format!("{}/files/{}?fields={FIELDS}", self.c.api, enc(id));
+        match self.call("GET", &url)?.call() {
+            Ok(r) => Ok(Some(remote(
+                &r.into_json()
+                    .map_err(|e| Error(format!("{PRODUCT} file: {e}")))?,
+            ))),
+            Err(ureq::Error::Status(404, _)) => Ok(None),
+            Err(e) => Err(http_err("file", e)),
+        }
+    }
+
+    pub fn download(&self, id: &str) -> Result<Vec<u8>> {
+        let url = format!("{}/files/{}?alt=media", self.c.api, enc(id));
+        let mut out = Vec::new();
+        self.call("GET", &url)?
+            .call()
+            .map_err(|e| http_err("download", e))?
+            .into_reader()
+            .read_to_end(&mut out)
+            .map_err(|e| Error(format!("{PRODUCT} download: {e}")))?;
+        Ok(out)
+    }
+
+    /// Move a file Argus made to the person's bin (Drive keeps it 30 days).
+    pub fn trash(&self, id: &str) -> Result<()> {
+        let url = format!("{}/files/{}?fields=id", self.c.api, enc(id));
+        self.json(
+            "bin",
+            self.call("PATCH", &url)?
+                .send_json(json!({ "trashed": true })),
+        )
+        .map(|_| ())
+    }
+
+    /// Upload `path` as a new file `name` in `parent`. `progress(bytes)` follows each chunk.
+    pub fn upload(
+        &self,
+        parent: &str,
+        name: &str,
+        path: &Path,
+        progress: &dyn Fn(u64),
+    ) -> Result<RemoteFile> {
+        let url = format!(
+            "{}/files?uploadType=resumable&fields={FIELDS}",
+            self.c.upload
+        );
+        self.resumable(
+            "POST",
+            &url,
+            json!({ "name": name, "parents": [parent] }),
+            path,
+            progress,
+        )
+    }
+
+    /// Upload `path` as the new content of file `id` (Drive keeps the old one as a revision).
+    pub fn replace(&self, id: &str, path: &Path) -> Result<RemoteFile> {
+        let url = format!(
+            "{}/files/{}?uploadType=resumable&fields={FIELDS}",
+            self.c.upload,
+            enc(id)
+        );
+        self.resumable("PATCH", &url, json!({}), path, &|_| {})
+    }
+
+    fn resumable(
+        &self,
+        method: &str,
+        url: &str,
+        meta: Value,
+        path: &Path,
+        progress: &dyn Fn(u64),
+    ) -> Result<RemoteFile> {
+        let io = |e: std::io::Error| Error(format!("{}: {e}", path.display()));
+        let mut f = std::fs::File::open(path).map_err(io)?;
+        let total = f.metadata().map_err(io)?.len();
+        let start = self
+            .call(method, url)?
+            .set("X-Upload-Content-Type", "application/octet-stream")
+            .set("X-Upload-Content-Length", &total.to_string())
+            .send_json(meta)
+            .map_err(|e| http_err("upload", e))?;
+        let session = start
+            .header("Location")
+            .ok_or_else(|| Error(format!("{PRODUCT} gave no upload address")))?
+            .to_string();
+        let mut at = 0u64;
+        let mut buf = vec![0u8; CHUNK];
+        loop {
+            use std::io::Seek;
+            f.seek(std::io::SeekFrom::Start(at)).map_err(io)?;
+            let want = ((total - at) as usize).min(CHUNK);
+            f.read_exact(&mut buf[..want]).map_err(io)?;
+            let range = if total == 0 {
+                "bytes */0".to_string()
+            } else {
+                format!("bytes {at}-{}/{total}", at + want as u64 - 1)
+            };
+            let mut tries = 0;
+            let answer = loop {
+                let r = self
+                    .call("PUT", &session)?
+                    .set("Content-Range", &range)
+                    .send_bytes(&buf[..want]);
+                match r {
+                    Ok(r) => break Ok(r),
+                    // Drive says to retry these; anything else is an answer.
+                    Err(ureq::Error::Status(c, r)) if !matches!(c, 500 | 502 | 503 | 504) => {
+                        break Err(http_err("upload", ureq::Error::Status(c, r)))
+                    }
+                    Err(e) => {
+                        tries += 1;
+                        if tries >= TRIES {
+                            break Err(http_err("upload", e));
+                        }
+                        std::thread::sleep(Duration::from_secs(1 << tries));
+                        // Ask how much arrived; carry on from there.
+                        if let Ok(r) = self
+                            .call("PUT", &session)?
+                            .set("Content-Range", &format!("bytes */{total}"))
+                            .send_bytes(&[])
+                        {
+                            // A 308 here says how far it got, read below like any other.
+                            break Ok(r);
+                        }
+                    }
+                }
+            }?;
+            match answer.status() {
+                308 => {
+                    at = received(&answer);
+                    progress(at);
+                }
+                200 | 201 => {
+                    progress(total);
+                    let v: Value = answer
+                        .into_json()
+                        .map_err(|e| Error(format!("{PRODUCT} upload: {e}")))?;
+                    return Ok(remote(&v));
+                }
+                s => return Err(Error(format!("{PRODUCT} upload: unexpected answer {s}"))),
+            }
+        }
+    }
+}
+
+/// From a 308's `Range: bytes=0-N`, how many bytes Drive has.
+fn received(r: &ureq::Response) -> u64 {
+    r.header("Range")
+        .and_then(|h| h.rsplit('-').next())
+        .and_then(|n| n.trim().parse::<u64>().ok())
+        .map_or(0, |n| n + 1)
+}
+
+/// MD5 of a file, hex, as Drive reports it; with its blake3 and size, from one read.
+pub fn hashes(path: &Path) -> std::io::Result<(String, String, u64)> {
+    use md5::Digest;
+    let mut f = std::fs::File::open(path)?;
+    let mut md = md5::Md5::new();
+    let mut b3 = blake3::Hasher::new();
+    let mut buf = vec![0u8; 1 << 20];
+    let mut n = 0u64;
+    loop {
+        let k = f.read(&mut buf)?;
+        if k == 0 {
+            break;
+        }
+        md.update(&buf[..k]);
+        b3.update(&buf[..k]);
+        n += k as u64;
+    }
+    let hex: String = md.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    Ok((hex, b3.finalize().to_hex().to_string(), n))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn query_literals_escape_quotes_and_backslashes() {
+        assert_eq!(q_lit("Greg's"), r"'Greg\'s'");
+        assert_eq!(q_lit(r"a\b"), r"'a\\b'");
+    }
+
+    #[test]
+    fn md5_matches_the_known_value() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("x");
+        std::fs::write(&p, b"The quick brown fox jumps over the lazy dog").unwrap();
+        let (md5, _, n) = hashes(&p).unwrap();
+        assert_eq!(md5, "9e107d9d372bb6826bd81d3542a419d6");
+        assert_eq!(n, 43);
+    }
+}

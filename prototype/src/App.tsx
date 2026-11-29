@@ -15,27 +15,25 @@ import { runDemoCull, runLiveCull } from './ui/CullRun';
 import { recipeOf, useLibrary } from './store/library';
 import { runAuto } from './data/auto';
 import { usePref, type Screen } from './store/variants';
-import { go, useRoute } from './router';
+import { go, routeNow, useRoute } from './router';
 import { refreshEditStamps } from './data/editedThumbs';
 import { Sidebar } from './ui/Sidebar';
 import { Palette, VariantsPanel, type Command } from './ui/Overlays';
-import { ExportDialog, exportWithPrevious } from './ui/Export';
+import { exportWithPrevious } from './ui/Export';
 import { picksOf } from './data/modes';
 import { TipProvider } from './ui/kit';
 import { Toaster } from '@/components/ui/sonner';
 import { SlowCalls } from './ui/SlowCalls';
 import { ImportDialog } from './screens/Import';
-import { CullScreen } from './screens/Cull';
+import { CullScreen, gridSelection } from './screens/Cull';
 import { LoupeScreen } from './screens/Loupe';
-import { CompareScreen } from './screens/Compare';
 import { PeopleScreen } from './screens/People';
 import { CullModeScreen } from './screens/CullMode';
 import { ExportScreen } from './screens/ExportMode';
 import { WorkScreen } from './screens/WorkMode';
-import { runAll, usePrepare, useReadyNotice } from './data/prepare';
+import { runAll, stopPrepare, usePrepare, useReadyNotice } from './data/prepare';
 import { goMode } from './ui/ViewBar';
 import type { Mode } from './data/modes';
-import { LookScreen } from './screens/Look';
 import { EditScreen } from './screens/Edit';
 import { SettingsDialog, openSettings } from './settings/Settings';
 import { useUpdateToasts } from './ui/Updates';
@@ -47,9 +45,6 @@ export function App() {
   useKeyEcho();
   const { state, dispatch } = useLibrary();
   const [palette, setPalette] = useState(false);
-  const [exporting, setExporting] = useState(false);
-  // A selection to export instead of the Picks (Lightroom exports what's selected).
-  const [exportIds, setExportIds] = useState<string[] | undefined>();
   // Greg: click Import and walk away; the cull runs after it, at the Compute setting.
   const [cullPref, setCullPref] = usePref<'1' | '0'>('import-cull', '1');
   const autoCull = cullPref === '1';
@@ -132,7 +127,7 @@ export function App() {
 
   // Live: Export… from another Shoot's menu reloaded into that Shoot.
   useEffect(() => {
-    if (LIVE && exportAfterLoad()) setExporting(true);
+    if (LIVE && exportAfterLoad()) go({ name: 'export' });
   }, []);
 
   // The store raises toasts; Sonner shows them, with Undo for batch changes. At most one
@@ -192,8 +187,11 @@ export function App() {
     runDemoCull(state, dispatch);
   };
 
+  const prep = usePrepare();
+  const preparing = !!prep?.prepare && prep.prepare.state !== 'done';
   const commands: Command[] = useMemo(() => [
-      { label: 'Export Picks…', hint: '⌘E', run: () => setExporting(true) },
+      // Left Work's Stages card (Greg, 2026-11-29): rare, so it lives here.
+      ...(preparing ? [{ label: 'Stop preparing the Shoot', run: () => void stopPrepare() }] : []),
       { label: 'Export Picks with Previous', hint: '⌥⇧⌘E', run: () => exportWithPrevious(picksOf(state)) },
       { label: 'Settings…', hint: '⌘,', run: () => openSettings() },
       { label: 'Keyboard shortcuts', hint: '⌘/', run: () => openSettings('keys') },
@@ -204,6 +202,7 @@ export function App() {
           void checkForUpdates();
         },
       },
+      { label: 'Run it all: every waiting job now, at Full', hint: '⇧⌘R', run: () => void runAll().then(() => toast('Running it all: every waiting job, at Full', { id: 'argus' })) },
       { label: 'Zoom In', hint: '⌘+', run: () => void zoom('in') },
       { label: 'Zoom Out', hint: '⌘−', run: () => void zoom('out') },
       { label: 'Actual Size', hint: '⌘0', run: () => void zoom('reset') },
@@ -213,14 +212,16 @@ export function App() {
         run: autoShoot,
       },
       ...(SHOOT.id !== 'none' && !inCollection() ? [{ label: `Remove ${SHOOT.name} from Library…`, run: () => askRemove({ shoot: { id: SHOOT.id, name: SHOOT.name, count: state.imported } }) }] : []),
-    ], [state, dispatch]);
-  useHotkeys(['mod+e', 'mod+shift+e'], () => setExporting(true), { preventDefault: true });
+    ], [state, dispatch, preparing]);
+  // One Export (Greg, 2026-11-29): ⌘E opens Export mode on the grid's selection, else on the Picks; ⇧⌘E always the Picks.
+  useHotkeys('mod+e', () => go(routeNow().name === 'cull' && gridSelection.ids.length ? { name: 'export', ids: gridSelection.ids } : { name: 'export' }), { preventDefault: true });
+  useHotkeys('mod+shift+e', () => go({ name: 'export' }), { preventDefault: true });
   // Lightroom's Export with Previous: last settings, no dialog.
   useHotkeys('mod+alt+shift+e', () => exportWithPrevious(picksOf(state)), { preventDefault: true }, [state]);
   useHotkeys('mod+shift+i', () => go({ name: 'import' }), { preventDefault: true });
   // Run it all: every held job now at Full, from anywhere (Greg, 2026-11-02: "a big 'run all the hard work' button").
   useHotkeys('mod+shift+r', () => void runAll().then(() => toast('Running it all: every waiting job, at Full', { id: 'argus' })), { preventDefault: true });
-  useReadyNotice(usePrepare(), (text) => toast(text, { id: 'argus-ready', action: { label: 'Cull', onClick: () => goMode('cull', state, dispatch) } }));
+  useReadyNotice(prep, (text) => toast(text, { id: 'argus-ready', action: { label: 'Cull', onClick: () => goMode('cull', state, dispatch) } }));
   // In the app the menu's Settings… item owns ⌘,; in a browser this does.
   useHotkeys('mod+comma', () => openSettings(), { preventDefault: true, enableOnFormTags: true });
   // ⌘/ lists every shortcut, as Lightroom's Help › Keyboard Shortcuts does; ? as in Linear and Gmail.
@@ -239,30 +240,21 @@ export function App() {
       body = (
         <CullScreen
           onCull={cullShoot}
-          onExport={(ids) => {
-            setExportIds(ids);
-            setExporting(true);
-          }}
+          onExport={(ids) => go(ids?.length ? { name: 'export', ids } : { name: 'export' })}
         />
       );
       break;
     case 'loupe':
       body = <LoupeScreen id={route.id} />;
       break;
-    case 'compare':
-      body = <CompareScreen ids={route.ids} />;
-      break;
     case 'moments':
-      body = <CullModeScreen key={`${route.pass ?? 1}:${route.id ?? ''}`} start={route.id} pass={route.pass} />;
+      body = <CullModeScreen key={`${route.pass ?? 1}:${route.id ?? ''}:${route.ids?.join() ?? ''}`} start={route.id} pass={route.pass} only={route.ids} />;
       break;
     case 'export':
-      body = <ExportScreen />;
+      body = <ExportScreen key={route.ids?.join() ?? ''} only={route.ids} />;
       break;
     case 'work':
       body = <WorkScreen />;
-      break;
-    case 'look':
-      body = <LookScreen onExport={() => setExporting(true)} />;
       break;
     case 'edit':
       body = <EditScreen key={route.id} id={route.id} />;
@@ -278,7 +270,7 @@ export function App() {
         {(slot) => (
       <div className="app" style={{ ['--left' as string]: sidebar ? '232px' : '0px' } as CSSProperties}>
         <div className="app-main">
-          {sidebar && <Sidebar route={route} onPalette={() => setPalette(true)} onExport={() => setExporting(true)} onAuto={autoShoot} onCull={cullShoot} />}
+          {sidebar && <Sidebar route={route} onPalette={() => setPalette(true)} onExport={() => go({ name: 'export' })} onAuto={autoShoot} onCull={cullShoot} />}
           <div className={`workspace ${sidebar ? '' : 'full'}`}>
             {body}
           </div>
@@ -291,14 +283,6 @@ export function App() {
         <ApplyEditHost />
         <CreatePresetDialog onSaved={(text) => dispatch({ type: 'toast', text })} />
         <Palette open={palette} onOpenChange={setPalette} extra={commands} />
-        <ExportDialog
-          open={exporting}
-          ids={exportIds}
-          onOpenChange={(o) => {
-            setExporting(o);
-            if (!o) setExportIds(undefined);
-          }}
-        />
         <VariantsPanel screen={screen} />
         <Toaster />
         <SlowCalls />

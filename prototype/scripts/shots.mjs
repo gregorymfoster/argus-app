@@ -144,38 +144,34 @@ await shot('03d4-cull-pinched-large', '#/cull', {
 await shot('03f-zoom-80', '#/cull', { zoom: 0.8 });
 await shot('03g-zoom-125', '#/cull', { zoom: 1.25 });
 await shot('03h-zoom-125-edit', '#/edit/p15', { zoom: 1.25 });
-await shot('03e-export-dialog', '#/cull', {
+// ⌘E on a selection opens Export mode on those Photos (the Export dialog went, Greg 2026-11-29).
+await shot('03e-export-selection', '#/cull', {
   act: async (p) => {
-    await p.keyboard.press('Meta+e');
+    await p.locator('.tile').nth(0).click();
+    await p.locator('.tile').nth(2).click({ modifiers: ['Shift'] });
     await p.keyboard.press('Control+e');
-    await p.waitForTimeout(400);
+    await p.getByTestId('export-screen').waitFor();
+    await p.waitForTimeout(600);
   },
 });
-await shot('03f-export-running', '#/cull', {
+await shot('03f-export-running', '#/export', {
   act: async (p) => {
-    await p.keyboard.press('Control+e');
     await p.getByRole('button', { name: /^Web/ }).click();
     await p.getByTestId('export-start').click();
     await p.waitForTimeout(1200);
   },
 });
 await shot('04-loupe', '#/loupe/p5');
-await shot('05-compare', '#/cull', {
+// C in the grid opens Cull's Survey: on the Stack under the cursor, or on a selection (Compare went, Greg 2026-11-29).
+await shot('05-survey-stack', '#/cull', {
   act: async (p) => {
     await p.locator('.tile:has(.badge)').first().click();
     await p.keyboard.press('c');
+    await p.getByTestId('bursts').waitFor();
     await p.waitForTimeout(900);
   },
 });
-await shot('05b-compare-ai-prefers', '#/cull', {
-  act: async (p) => {
-    await p.locator('.tile:has(.badge)').first().click();
-    await p.keyboard.press('c');
-    await p.waitForTimeout(500);
-    await p.keyboard.press('ArrowUp');
-    await p.waitForTimeout(600);
-  },
-});
+await shot('05b-survey-selection', '#/moments/sel/p1,p2,p3');
 await shot('05c-bursts', '#/cull', {
   act: async (p) => {
     await p.keyboard.press('n');
@@ -226,26 +222,6 @@ await shot('05g-export-mode', '#/cull', {
     }
     await p.keyboard.press('ControlOrMeta+4');
     await p.waitForTimeout(900);
-  },
-});
-// The demo starts with no Look: tune the first Pick in Edit (D), then Sync to Look, the way a
-// person makes one now the Agent that built Looks from words is gone (2026-11-28).
-async function makeLook(p) {
-  await p.keyboard.press('d');
-  await p.getByRole('slider', { name: 'Exposure' }).first().waitFor();
-  await p.getByRole('slider', { name: 'Exposure' }).first().focus();
-  for (let i = 0; i < 6; i++) await p.keyboard.press('ArrowRight');
-  await p.getByRole('slider', { name: 'Temp' }).first().focus();
-  for (let i = 0; i < 4; i++) await p.keyboard.press('ArrowRight');
-  await p.evaluate(() => (location.hash = '#/look'));
-  await p.getByTestId('look-sync').click();
-  await p.waitForTimeout(600);
-}
-
-await shot('06-look-empty', '#/look');
-await shot('07-look-applied', '#/look', {
-  act: async (p) => {
-    await makeLook(p);
   },
 });
 await shot('08-edit', '#/edit/p15', {
@@ -571,19 +547,19 @@ await check('smoke-loupe-flag-then-esc-and-fast-keys', async () => {
 });
 
 await check('smoke-keys-stay-in-dialogs', async () => {
-  // X pressed while ⌘E Export is open over Cull mode must not Reject the frame behind it.
+  // X pressed while Settings (⌘,) is open over Cull mode must not Reject the frame behind it.
   const { p, ctx } = await page('#/cull');
   await p.keyboard.press('ControlOrMeta+2');
   await p.getByTestId('bursts').waitFor();
   const verdicts = () => p.locator('[data-testid^="burst-"][data-verdict]').evaluateAll((els) => els.map((e) => e.dataset.verdict).join());
   const before = await verdicts();
-  await p.keyboard.press('Meta+e');
+  await p.keyboard.press('ControlOrMeta+Comma');
   await p.getByRole('dialog').waitFor();
   await p.keyboard.press('x');
   await p.waitForTimeout(300);
   await p.keyboard.press('Escape');
   await settled(p, 300, async () => {
-    if ((await verdicts()) !== before) throw new Error('X behind the Export dialog flagged a frame');
+    if ((await verdicts()) !== before) throw new Error('X behind Settings flagged a frame');
   });
   await ctx.close();
 });
@@ -733,17 +709,27 @@ await check('smoke-multiselect-flag', async () => {
   await ctx.close();
 });
 
-await check('smoke-compare-keep-best', async () => {
+await check('smoke-survey-selection', async () => {
+  // C on a selection: Cull's Survey on just those frames; ↵ with nothing kept refuses, Z then ↵ keeps one, rejects the rest and returns to the grid.
   const { p, ctx } = await page('#/cull');
-  await p.locator('.tile:has(.badge)').first().click();
+  await p.locator('.tile').nth(0).click();
+  await p.locator('.tile').nth(2).click({ modifiers: ['Shift'] });
   await p.keyboard.press('c');
-  await p.waitForTimeout(400);
-  const cells = p.locator('.stack-row [data-testid^="survey-"]');
+  await p.getByTestId('bursts').waitFor();
+  if (!/#\/moments\/sel\//.test(p.url())) throw new Error(`C on a selection went to ${p.url()}`);
+  const cells = p.locator('[data-testid^="burst-"][data-verdict]');
   const n = await cells.count();
-  if (n < 2) throw new Error(`expected a Stack, got ${n}`);
-  await p.keyboard.press('k');
-  const vs = await cells.evaluateAll((els) => els.map((e) => e.getAttribute('data-verdict')));
-  if (vs.filter((v) => v === 'pick').length !== 1 || vs.filter((v) => v === 'reject').length !== n - 1) throw new Error(`got ${vs}`);
+  if (n < 2) throw new Error(`expected the selection, got ${n} frames`);
+  const before = await cells.evaluateAll((els) => els.map((e) => e.dataset.verdict).join());
+  await p.keyboard.press('Enter');
+  await p.waitForTimeout(300);
+  const refused = await cells.evaluateAll((els) => els.map((e) => e.dataset.verdict).join());
+  if (!before.includes('pick') && refused !== before) throw new Error(`↵ with nothing kept changed flags: ${before} -> ${refused}`);
+  await p.keyboard.press('z');
+  await p.keyboard.press('Enter');
+  await settled(p, 2000, async () => {
+    if (!/#\/cull/.test(p.url())) throw new Error(`a settled selection stayed at ${p.url()}`);
+  });
   await ctx.close();
 });
 
@@ -940,7 +926,7 @@ await check('smoke-cull-flags-every-photo', async () => {
   // Skipped moments come back: Go to next lands on the first moment still unflagged.
   await p.getByTestId('next-unflagged').click();
   await settled(p, 200, async () => {
-    if (!/^Moment 1 of/.test(await p.locator('.view-file').textContent())) throw new Error(`Go to next opened ${await p.locator('.view-file').textContent()}`);
+    if (!/ · 1 of /.test(await p.locator('.view-file').textContent())) throw new Error(`Go to next opened ${await p.locator('.view-file').textContent()}`);
   });
   // Leaving with Photos unflagged says how many.
   await p.keyboard.press('Escape');
@@ -974,10 +960,11 @@ await check('smoke-cull-big-stack-pages', async () => {
   await settled(p, 200, async () => {
     if ((await p.locator('.view-file').textContent()) === title) throw new Error('the moment did not end');
   });
-  const name = title.split(' of ')[0];
-  const row = p.getByTestId('moment-rail').locator('.moment-row').filter({ has: p.locator('.trunc', { hasText: new RegExp(`^${name}$`) }) }).first();
+  // Two moments can share a minute, so the row is found by its place ("2:14 PM · 2 of 26"), not its name.
+  const nth = title.match(/ · (\d+) of /)?.[1];
+  const row = p.getByTestId('moment-rail').locator(`.moment-row[data-moment="${nth}"]`);
   const state = (await row.locator('.moment-state').textContent())?.trim();
-  if (state !== `kept ${pagesN - 1}`) throw new Error(`${name} reads "${state}" in the rail, wanted kept ${pagesN - 1} and every other frame rejected`);
+  if (state !== `kept ${pagesN - 1}`) throw new Error(`moment ${nth} reads "${state}" in the rail, wanted kept ${pagesN - 1} and every other frame rejected`);
   await ctx.close();
 });
 
@@ -1146,18 +1133,6 @@ await check('smoke-cull-page-bar', async () => {
   await ctx.close();
 });
 
-await check('smoke-look-slider', async () => {
-  const { p, ctx } = await page('#/look');
-  await makeLook(p);
-  const before = await p.locator('.look-after img').first().evaluate((el) => getComputedStyle(el).filter);
-  await p.getByRole('button', { name: 'Adjust' }).click();
-  await p.getByRole('slider', { name: 'Exposure' }).first().focus();
-  for (let i = 0; i < 10; i++) await p.keyboard.press('ArrowRight');
-  const after = await p.locator('.look-after img').first().evaluate((el) => getComputedStyle(el).filter);
-  if (before === after) throw new Error('slider did not change render');
-  await ctx.close();
-});
-
 await check('smoke-keepers-first-holds-what-you-passed', async () => {
   const { p, ctx } = await page('#/cull');
   await p.keyboard.press('Shift+K');
@@ -1200,18 +1175,6 @@ await check('smoke-apply-look', async () => {
   await p.keyboard.press('Enter');
   await p.getByText(/Look applied to/).first().waitFor({ timeout: 3000 });
   if (await p.getByTestId('apply-look-offer').count()) throw new Error('the offer stayed after Apply');
-  await ctx.close();
-});
-
-await check('smoke-sync-to-look', async () => {
-  const { p, ctx } = await page('#/edit/p15');
-  await p.getByRole('slider', { name: 'Temp' }).first().focus();
-  for (let i = 0; i < 5; i++) await p.keyboard.press('ArrowRight');
-  await p.getByRole('button', { name: 'Sync to Look' }).click();
-  await p.goto(`${base}#/look`);
-  await p.waitForTimeout(400);
-  const h = await p.locator('[data-testid="look-card"] h3').getAttribute('aria-label');
-  if (!/Shoot Look/.test(h ?? '')) throw new Error(`expected a Shoot Look, got ${h}`);
   await ctx.close();
 });
 
@@ -1536,7 +1499,7 @@ await check('smoke-meter-shows-ai-usage', async () => {
   const { p, ctx } = await page('#/cull');
   const line = p.locator('[data-testid="status-bar"] [data-testid="meter"]');
   const text = await line.innerText();
-  if (!/AI [\d.]+% · GPU [\d.]+%/.test(text)) throw new Error(`meter line reads "${text}"`);
+  if (!/^AI is using \d+% of the Mac$/.test(text.trim())) throw new Error(`meter line reads "${text}"`);
   await p.screenshot({ path: `${out}16-meter-line.png`, clip: { x: 0, y: 900 - 60, width: 720, height: 60 } });
   await line.click();
   await p.getByTestId('meter-panel').waitFor();

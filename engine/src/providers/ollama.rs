@@ -22,6 +22,12 @@ pub struct InstalledModel {
     pub loaded: bool,
 }
 
+fn ctx_from_env() -> Option<u32> {
+    std::env::var("ARGUS_OLLAMA_CTX")
+        .ok()
+        .and_then(|v| v.parse().ok())
+}
+
 /// A local vision model through Ollama's HTTP API (the private, default Provider).
 pub struct Ollama {
     pub base_url: String,
@@ -32,9 +38,21 @@ pub struct Ollama {
     pub compute: Compute,
 }
 
-/// The local vision model that culled Greg's bench Shoots best (about 17 GB at Q4); it
-/// beat gemma4:31b on star AUC and Best Photos (2026-10-18, see ADR 0006).
-pub const DEFAULT_OLLAMA_MODEL: &str = "qwen3.8:27b";
+/// The small local vision model behind Keywords and Shoot names (about 2 GB). Culls and
+/// Suggestions need no model, so it replaced qwen3.8:27b (17 GB) on 2026-11-29: on 4 of
+/// Greg's Shoots it tagged 20 of 20 Photos at 13 s each, where qwen3-vl 4B left 2 bare
+/// and invented a place (`bench/small_models.py`, ADR 0006).
+pub const DEFAULT_OLLAMA_MODEL: &str = "qwen3-vl:2b-instruct";
+
+/// Context window for a Shoot's Contact sheet (the model cull): many images in one ask.
+pub const SHEET_CTX: u32 = 65_536;
+
+/// Context window for one Photo's Keywords or a Shoot name: one 768 px image (~600 tokens)
+/// or four 384 px ones, a short prompt and a capped reply fit with room to spare. Ollama
+/// reserves memory for the whole window, so 64k made the 2B model take 9.5 GB; this keeps it
+/// near 4 GB, which lets 16 GB Macs run Keywords (2026-11-29, "Research a 2x faster, leaner
+/// Argus"). ARGUS_OLLAMA_CTX still overrides it.
+pub const CHAT_CTX: u32 = 16_384;
 
 /// The model a request should run on, from what Ollama has installed: the first of
 /// `preferred` that is, else `current`; then that model's MLX build when installed
@@ -171,11 +189,17 @@ impl Ollama {
                 .ok()
                 .or_else(|| CHOSEN_MODEL.read().unwrap().clone())
                 .unwrap_or_else(|| DEFAULT_OLLAMA_MODEL.into()),
-            num_ctx: std::env::var("ARGUS_OLLAMA_CTX")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(65_536),
+            num_ctx: ctx_from_env().unwrap_or(SHEET_CTX),
             compute: Compute::from_env(),
+        }
+    }
+
+    /// [`Ollama::from_env`] sized for one-Photo asks (Keywords, Shoot names, Suggestions):
+    /// [`CHAT_CTX`] unless ARGUS_OLLAMA_CTX says otherwise.
+    pub fn for_chat() -> Self {
+        Self {
+            num_ctx: ctx_from_env().unwrap_or(CHAT_CTX),
+            ..Self::from_env()
         }
     }
 

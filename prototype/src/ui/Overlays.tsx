@@ -5,6 +5,7 @@ import { PHOTOS } from '../data/dummy';
 import { useLibrary } from '../store/library';
 import { DECISIONS, feedbackMarkdown, useVariants, type Screen } from '../store/variants';
 import { go } from '../router';
+import { goMode } from './ViewBar';
 import { CommandDialog, CommandGroup, CommandInput, CommandFooter, CommandItem, CommandList } from '@/components/ui/command';
 import { Button } from '@/components/ui/button';
 import { Kbd, MenuKeys } from './kit';
@@ -39,8 +40,13 @@ export function Palette({ open, onOpenChange, extra }: { open: boolean; onOpenCh
     [
       'Go',
       [
-        { label: 'Cull', hint: 'G', run: () => go({ name: 'cull' }) },
-        { label: 'Set a Look for the Shoot', hint: 'L', run: () => go({ name: 'look' }) },
+        // The five modes by the names the mode switch and ⌘1 to ⌘5 use. The grid was listed here
+        // as "Cull", the name of another mode (design audit, 2026-11-29).
+        { label: 'Library', hint: '⌘1', run: () => goMode('library', state, dispatch) },
+        { label: 'Cull', hint: '⌘2', run: () => goMode('cull', state, dispatch) },
+        { label: 'Edit the Picks', hint: '⌘3', run: () => goMode('edit', state, dispatch) },
+        { label: 'Export', hint: '⌘4', run: () => goMode('export', state, dispatch) },
+        { label: 'Work', hint: '⌘5', run: () => goMode('work', state, dispatch) },
         { label: 'Import a Shoot', hint: '⇧⌘I', run: () => go({ name: 'import' }) },
       ],
     ],
@@ -50,6 +56,8 @@ export function Palette({ open, onOpenChange, extra }: { open: boolean; onOpenCh
         ...extra,
         { label: 'Undo', hint: '⌘Z', run: () => dispatch({ type: 'undo' }) },
         { label: 'Redo', hint: '⇧⌘Z', run: () => dispatch({ type: 'redo' }) },
+        // A Shoot given a Look before the Look screen was retired (2026-11-29) can still come off it.
+        ...(state.look ? [{ label: `Remove the Shoot's Look (${state.look.name})`, run: () => dispatch({ type: 'look/clear' }) }] : []),
         // Dummy data only: live, the Library is the truth and a reset would hide it.
         ...(LIVE ? [] : [{ label: 'Reset the demo', run: () => dispatch({ type: 'reset' }) }]),
       ],
