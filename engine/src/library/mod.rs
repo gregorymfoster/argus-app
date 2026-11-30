@@ -65,7 +65,7 @@ pub use runs::{
 };
 pub use scan::{find_cards, is_on_card, Card, Scan, ScanShoot, ScannedPhoto};
 pub use search::{Album, Hit as SearchHit};
-pub use shoots::{MoveTo, PhotoMoveReport, RenameReport};
+pub use shoots::{MergeReport, MoveTo, PhotoMoveReport, RenameReport};
 pub use storage::{
     free_bytes, move_library, move_library_via, ImportEstimate, MissingOriginal, MoveReport,
     RebuildReport, RelinkReport, Settings, Storage, Usage,

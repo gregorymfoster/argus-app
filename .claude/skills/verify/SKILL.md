@@ -19,7 +19,7 @@ ADR 0005: every change is checkable by Claude without a human. Pick the narrowes
 | Library schema, writes, undo | `--test engine library_safety::`, `undo_looks::` | 20 s | both |
 | AI cull or Agent plumbing | `live.mjs` (mock model) or `argus agent ... --provider claude-code` | 3-5 min | cloud |
 | AI quality | `just bench --no-model`, `bench/score.py --only edit --case ID` | 1-10 min | cloud, Mac at night |
-| A screen, a key, a flow | `just live <lib> --only <steps>` (real engine; steps: grid, flags, zoom, cancel, cull, auto, export, agent, sliders, suggest, masks, look, rename, remove, views, keywords, search; `STEPS` in `prototype/scripts/live.mjs`); all steps once before landing | 10-25 s a step, 80 s all | both |
+| A screen, a key, a flow | `just live <lib> --only <steps>` (real engine; steps: grid, flags, zoom, cancel, cull, auto, export, agent, sliders, suggest, masks, look, rename, remove, views, keywords, search, merge; `STEPS` in `prototype/scripts/live.mjs`); all steps once before landing | 10-25 s a step, 80 s all | both |
 | View › Zoom, pinch, Edit › Undo routing | `just live <lib> --only zoom,flags`: dispatches `argus:zoom` / `argus:edit-menu`, the same path the Tauri menu takes, and synthetic pinch (ctrl+wheel, WebKit gesture events) | 20 s | both |
 | How any screen looks (unintended visual change) | `just shots [name]`: dummy-data screens diffed against blessed baselines, diffs in `prototype/out/shots/diff/`; `just shots-bless [names]` after an intended change | 3 min all | cloud |
 | The native menu bar itself | `just mac-menus`: launches Argus.app on a throwaway Library, checks menus and shortcuts, clicks Edit › Undo/Redo, Zoom, Settings | 1 min | Mac thread (Accessibility granted once) |

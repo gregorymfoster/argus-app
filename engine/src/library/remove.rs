@@ -59,18 +59,18 @@ pub struct Removal {
     pub originals_trashed: usize,
 }
 
-fn quote(name: &str) -> String {
+pub(super) fn quote(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
-fn id_list(ids: &BTreeSet<i64>) -> String {
+pub(super) fn id_list(ids: &BTreeSet<i64>) -> String {
     ids.iter()
         .map(|i| i.to_string())
         .collect::<Vec<_>>()
         .join(",")
 }
 
-fn columns(db: &Connection, schema: &str, table: &str) -> Result<Vec<String>> {
+pub(super) fn columns(db: &Connection, schema: &str, table: &str) -> Result<Vec<String>> {
     let mut stmt = db
         .prepare(&format!("PRAGMA {schema}.table_info({})", quote(table)))
         .map_err(db_err)?;
@@ -80,7 +80,7 @@ fn columns(db: &Connection, schema: &str, table: &str) -> Result<Vec<String>> {
     rows.collect::<std::result::Result<_, _>>().map_err(db_err)
 }
 
-fn tables(db: &Connection, schema: &str) -> Result<Vec<String>> {
+pub(super) fn tables(db: &Connection, schema: &str) -> Result<Vec<String>> {
     let mut stmt = db
         .prepare(&format!(
             "SELECT name FROM {schema}.sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
@@ -96,7 +96,7 @@ fn tables(db: &Connection, schema: &str) -> Result<Vec<String>> {
 type ForeignKey = (String, String, String);
 
 /// Each foreign key of `table`.
-fn foreign_keys(db: &Connection, table: &str) -> Result<Vec<ForeignKey>> {
+pub(super) fn foreign_keys(db: &Connection, table: &str) -> Result<Vec<ForeignKey>> {
     let mut stmt = db
         .prepare(&format!("PRAGMA main.foreign_key_list({})", quote(table)))
         .map_err(db_err)?;
@@ -180,7 +180,7 @@ impl Library {
     }
 
     /// Run `f` with `trash.db` attached, detaching after whatever happened.
-    fn with_trash<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+    pub(super) fn with_trash<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         self.attach_trash()?;
         let out = f(self);
         let _ = self.db.execute_batch("DETACH DATABASE trash");

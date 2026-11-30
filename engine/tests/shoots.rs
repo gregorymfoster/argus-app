@@ -1,6 +1,7 @@
 //! Renaming a Shoot through the tool layer: the name follows the naming rules, a copied
 //! Shoot's originals folder moves with it, and every Photo still finds its original.
 
+use argus_engine::commands::dispatch;
 use argus_engine::library::{ImportOptions, Library, PhotoFilter};
 use argus_engine::tools::Tools;
 use serde_json::{json, Value};
@@ -278,4 +279,155 @@ fn scanning_a_card_proposes_a_shoot_per_outing() {
     assert_eq!(shoots[1]["photos"], json!([3, 4, 5]));
     assert_eq!(shoots[1]["gap_before_minutes"], 180.0);
     assert_ne!(shoots[0]["name"], shoots[1]["name"]);
+}
+
+/// Everything a Photo carries that a merge must keep, and what it renders with.
+fn snapshot(lib: &Library, id: i64) -> Value {
+    let p = lib.find_photo(id).unwrap();
+    let recipe = lib.current_recipe(id).unwrap();
+    let shown = lib.with_look(&p, &recipe).unwrap();
+    json!({
+        "path": p.path, "verdict": p.verdict, "stars": p.stars, "stack": p.stack.is_some(),
+        "tags": lib.tags(&[id]).unwrap(),
+        "versions": lib.versions(id).unwrap().len(),
+        "renders": serde_json::to_value(&shown.global).unwrap(),
+    })
+}
+
+#[test]
+fn merging_shoots_keeps_every_photo_flag_edit_keyword_and_look() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Library");
+    let mut lib = Library::open(&root).unwrap();
+    let walk = import(&mut lib, dir.path(), "2026-10-25_Walk", &[3, 5, 7], true);
+    let beach = import(
+        &mut lib,
+        dir.path(),
+        "2026-10-26_Beach",
+        &[9, 11, 13],
+        false,
+    );
+    let pier = import(&mut lib, dir.path(), "2026-10-26_Pier", &[15], true);
+    let (w, b) = (ids(&lib, walk), ids(&lib, beach));
+    lib.replace_stacks(beach, &[vec![b[0], b[1]]]).unwrap();
+    lib.replace_best_photos(walk, &[w[1], w[0]]).unwrap();
+    lib.replace_best_photos(beach, &[b[2]]).unwrap();
+    lib.set_setting(&format!("shoot_look_locked:{beach}"), &json!(true))
+        .unwrap();
+    drop(lib);
+    let tools = Tools::new(&root);
+
+    // Both Shoots have a "Warm film" Look, with different sliders.
+    for (shoot, photos, ev) in [(walk, &w, 0.3), (beach, &b, -0.4)] {
+        call(
+            &tools,
+            "set_look",
+            json!({ "shoot_id": shoot, "name": "Warm film", "set": { "exposure": ev }, "photo_ids": photos }),
+        );
+    }
+    call(
+        &tools,
+        "edit_recipe",
+        json!({ "photo_ids": [b[1]], "set": { "temp": 12 } }),
+    );
+    call(
+        &tools,
+        "set_verdict",
+        json!({ "photo_ids": [b[0], w[2]], "verdict": "pick", "as": "person" }),
+    );
+    call(
+        &tools,
+        "set_keywords",
+        json!({ "photo_ids": [b[2]], "add": ["Places|Beach"] }),
+    );
+    // A Photo removed from the Beach earlier must still come back after the merge.
+    let gone = b[2];
+    dispatch(&tools, "remove_photos", json!({ "photo_ids": [gone] })).unwrap();
+    dispatch(&tools, "restore_removed", Value::Null).unwrap();
+    dispatch(&tools, "remove_photos", json!({ "photo_ids": [b[1]] })).unwrap();
+
+    let lib = Library::open(&root).unwrap();
+    let all: Vec<i64> = [&w[..], &[b[0], b[2]], &ids(&lib, pier)[..]].concat();
+    let before: Vec<Value> = all.iter().map(|&id| snapshot(&lib, id)).collect();
+    let look_rows = |lib: &Library| -> usize {
+        [walk, beach, pier]
+            .iter()
+            .map(|&s| lib.looks(s).unwrap().len())
+            .sum()
+    };
+    let looks_before = look_rows(&lib);
+    drop(lib);
+
+    let r = call(
+        &tools,
+        "merge_shoots",
+        json!({ "shoot_id": walk, "shoot_ids": [beach, pier], "name": "Coast" }),
+    );
+    assert_eq!(r["merged_shoots"], json!([beach, pier]));
+    assert_eq!(r["photos"], 6, "{r}");
+    assert!(r["name"].as_str().unwrap().ends_with("_Coast"), "{r}");
+    assert_eq!(
+        r["renamed_looks"],
+        json!([["warm-film", "warm-film-2"]]),
+        "{r}"
+    );
+
+    let lib = Library::open(&root).unwrap();
+    assert_eq!(lib.shoots().unwrap().len(), 1);
+    let mut got = ids(&lib, walk);
+    let mut want = all.clone();
+    got.sort();
+    want.sort();
+    assert_eq!(got, want);
+    // Nothing a Photo carries changed, and each renders exactly as before.
+    for (&id, b4) in all.iter().zip(&before) {
+        assert_eq!(&snapshot(&lib, id), b4, "Photo {id}");
+    }
+    assert_eq!(look_rows(&lib), looks_before);
+    let names: Vec<String> = lib
+        .looks(walk)
+        .unwrap()
+        .into_iter()
+        .map(|l| l.name)
+        .collect();
+    assert_eq!(names, ["Warm film", "Warm film (Beach)"]);
+    // Best Photos are one ranking; the Stack stayed whole; the lock carried over.
+    let best: Vec<(i64, i64)> = lib
+        .best_photos(walk)
+        .unwrap()
+        .iter()
+        .map(|b| (b.photo_id, b.rank))
+        .collect();
+    assert_eq!(best, [(w[1], 1), (b[2], 2), (w[0], 3)]);
+    assert_eq!(
+        lib.setting(&format!("shoot_look_locked:{walk}")).unwrap(),
+        Some(json!(true))
+    );
+    assert!(lib.missing_originals().unwrap().is_empty());
+    drop(lib);
+
+    // The Photo removed before the merge comes back into the merged Shoot.
+    dispatch(&tools, "restore_removed", Value::Null).unwrap();
+    let lib = Library::open(&root).unwrap();
+    assert!(ids(&lib, walk).contains(&b[1]));
+    assert_eq!(
+        lib.current_recipe(b[1]).unwrap().look.as_deref(),
+        Some("warm-film-2")
+    );
+    drop(lib);
+
+    let err = tools
+        .call(
+            "merge_shoots",
+            json!({ "shoot_id": walk, "shoot_ids": [walk] }),
+        )
+        .unwrap_err();
+    assert!(err.0.contains("at least one other"), "{}", err.0);
+    let err = tools
+        .call(
+            "merge_shoots",
+            json!({ "shoot_id": walk, "shoot_ids": [beach] }),
+        )
+        .unwrap_err();
+    assert!(err.0.contains("no Shoot"), "{}", err.0);
 }

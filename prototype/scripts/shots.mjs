@@ -451,6 +451,24 @@ await check('smoke-rename-shoot', async () => {
   await ctx.close();
 });
 
+await check('smoke-combine-shoots', async () => {
+  // ⇧-click selects a run of Shoots, right-click offers Combine, the dialog lists them.
+  const { p, ctx } = await page('#/cull');
+  await p.getByTestId('shoot-lisbon').click({ modifiers: ['Shift'] });
+  const picked = await p.locator('.nav-item.shoot.selected').count();
+  if (picked !== 2) throw new Error(`⇧-click selected ${picked} Shoots`);
+  await p.getByTestId('shoot-lisbon').click({ button: 'right' });
+  await p.getByTestId('shoot-combine').click();
+  await p.getByTestId('merge-dialog').waitFor();
+  const rows = await p.getByTestId('merge-list').locator('li').count();
+  if (rows !== 2) throw new Error(`the dialog lists ${rows} Shoots`);
+  if ((await p.getByTestId('merge-name').inputValue()) !== 'Lisbon') throw new Error('the earliest Shoot should keep its name');
+  await p.screenshot({ path: `${out}smoke-combine-shoots.png` });
+  await p.keyboard.press('Escape');
+  await p.getByTestId('merge-dialog').waitFor({ state: 'hidden' });
+  await ctx.close();
+});
+
 await check('smoke-grid-size-keeps-columns-sane', async () => {
   const { p, ctx } = await page('#/cull');
   const cols = () => p.locator('.grid-row').first().locator('.tile').count();

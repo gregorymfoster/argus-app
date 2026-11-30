@@ -354,3 +354,289 @@ impl Library {
         })
     }
 }
+
+/// Settings kept per Shoot as `<key>:<shoot id>` (pre_edit's lock, focus's on-open list,
+/// preset_rank's cache). A new per-Shoot setting goes here so merging carries it over.
+const SHOOT_SETTINGS: [&str; 3] = ["shoot_look_locked", "suggest_on_open", "preset_rank"];
+
+/// What [`Library::merge_shoots`] did.
+#[derive(Debug, Clone, Serialize)]
+pub struct MergeReport {
+    /// The Shoot that holds every Photo now.
+    pub shoot_id: ShootId,
+    pub name: String,
+    /// Photos in the combined Shoot.
+    pub photos: usize,
+    /// The Shoots folded in; they are gone.
+    pub merged_shoots: Vec<ShootId>,
+    /// Looks renamed because the combined Shoot already had one with their id, as
+    /// `(old id, new id)`; the Photos under them follow.
+    pub renamed_looks: Vec<(String, String)>,
+}
+
+impl Library {
+    /// Combine Shoots into one (Lightroom's Merge): every Photo of `from` joins `into`, with
+    /// its Verdict, stars, Recipe Versions, Keywords, Stack and Best Photos rank, and every
+    /// Look of `from` comes along (renamed `-2` when `into` already has that id, with the
+    /// Photos under it following in every Version, so nothing renders differently). Then
+    /// the emptied Shoots go. `into` keeps its name, originals folder and import date.
+    ///
+    /// Only the database changes, in one transaction: originals stay in the folders Import
+    /// put them in, so a quit or crash leaves either the Shoots as they were or the merged
+    /// one, never a half-moved file. Every table that points at a Shoot is re-pointed by
+    /// its foreign key, so a table added later follows without a change here, and so do
+    /// removed Photos waiting in the Library's Trash, so they can still be restored.
+    pub fn merge_shoots(&mut self, into: ShootId, from: &[ShootId]) -> Result<MergeReport> {
+        let from: BTreeSet<ShootId> = from.iter().copied().filter(|&s| s != into).collect();
+        if from.is_empty() {
+            return Err(Error("merge_shoots needs at least one other Shoot".into()));
+        }
+        if self.root.join(super::TRASH_FILE).exists() {
+            self.with_trash(|lib| lib.atomic(|lib| lib.merge_rows(into, &from, true)))
+        } else {
+            self.atomic(|lib| lib.merge_rows(into, &from, false))
+        }
+    }
+
+    fn merge_rows(
+        &mut self,
+        into: ShootId,
+        from: &BTreeSet<ShootId>,
+        trash: bool,
+    ) -> Result<MergeReport> {
+        let name_of = |lib: &Self, s: ShootId| -> Result<String> {
+            lib.db
+                .query_row("SELECT name FROM shoots WHERE id = ?1", [s], |r| r.get(0))
+                .optional()
+                .map_err(db_err)?
+                .ok_or_else(|| Error(format!("no Shoot {s}")))
+        };
+        let name = name_of(self, into)?;
+        let mut titles = Vec::new();
+        for &s in from {
+            titles.push((s, naming::parse_shoot_name(&name_of(self, s)?).title));
+        }
+        let all: Vec<ShootId> = std::iter::once(into).chain(from.iter().copied()).collect();
+        let ids = super::remove::id_list(&from.iter().copied().collect());
+
+        // Looks: ids are unique within a Shoot, so a clash is renamed in its old Shoot's
+        // rows and in every Recipe Version of that Shoot's Photos that names it.
+        let mut used: BTreeSet<String> = BTreeSet::new();
+        for &s in &all {
+            used.extend(self.looks(s)?.into_iter().map(|l| l.id));
+        }
+        let mut seen: BTreeSet<String> = self.looks(into)?.into_iter().map(|l| l.id).collect();
+        let mut renamed_looks = Vec::new();
+        for (s, title) in &titles {
+            for look in self.looks(*s)? {
+                if seen.insert(look.id.clone()) {
+                    continue;
+                }
+                let new_id = (2..)
+                    .map(|n| format!("{}-{n}", look.id))
+                    .find(|c| !used.contains(c))
+                    .expect("a free id");
+                used.insert(new_id.clone());
+                seen.insert(new_id.clone());
+                let new_name = format!("{} ({})", look.name, title.trim());
+                self.db
+                    .execute(
+                        "UPDATE looks SET look = json_set(look, '$.id', ?1, '$.name', ?2)
+                         WHERE shoot_id = ?3 AND json_extract(look, '$.id') = ?4",
+                        params![new_id, new_name, s, look.id],
+                    )
+                    .map_err(db_err)?;
+                self.db
+                    .execute(
+                        "UPDATE recipe_versions SET recipe = json_set(recipe, '$.look', ?1)
+                         WHERE json_extract(recipe, '$.look') = ?2
+                           AND photo_id IN (SELECT id FROM photos WHERE shoot_id = ?3)",
+                        params![new_id, look.id, s],
+                    )
+                    .map_err(db_err)?;
+                // Removed Photos waiting in the Trash come back under the renamed Look too.
+                let has = |lib: &Self, t: &str| -> Result<bool> {
+                    Ok(trash && !super::remove::columns(&lib.db, "trash", t)?.is_empty())
+                };
+                if has(self, "t_looks")? {
+                    self.db
+                        .execute(
+                            "UPDATE trash.t_looks SET look = json_set(look, '$.id', ?1, '$.name', ?2)
+                             WHERE shoot_id = ?3 AND json_extract(look, '$.id') = ?4",
+                            params![new_id, new_name, s, look.id],
+                        )
+                        .map_err(db_err)?;
+                }
+                if has(self, "t_recipe_versions")? && has(self, "t_photos")? {
+                    self.db
+                        .execute(
+                            "UPDATE trash.t_recipe_versions SET recipe = json_set(recipe, '$.look', ?1)
+                             WHERE json_extract(recipe, '$.look') = ?2
+                               AND photo_id IN (SELECT id FROM trash.t_photos WHERE shoot_id = ?3)",
+                            params![new_id, look.id, s],
+                        )
+                        .map_err(db_err)?;
+                }
+                renamed_looks.push((look.id, new_id));
+            }
+        }
+
+        // Best Photos: one ranking, best of each first, the target winning ties.
+        let best: Vec<PhotoId> = {
+            let mut q = self
+                .db
+                .prepare(&format!(
+                    "SELECT photo_id FROM best_photos WHERE shoot_id = ?1 OR shoot_id IN ({ids})
+                     ORDER BY rank, shoot_id != ?1, shoot_id"
+                ))
+                .map_err(db_err)?;
+            let rows = q.query_map([into], |r| r.get(0)).map_err(db_err)?;
+            rows.collect::<std::result::Result<_, _>>()
+                .map_err(db_err)?
+        };
+
+        // Every row that points at a merged Shoot now points at the target.
+        for table in super::remove::tables(&self.db, "main")? {
+            if table == "shoots" {
+                continue;
+            }
+            for (col, parent, _) in super::remove::foreign_keys(&self.db, &table)? {
+                if parent != "shoots" {
+                    continue;
+                }
+                let (t, c) = (super::remove::quote(&table), super::remove::quote(&col));
+                self.db
+                    .execute(
+                        &format!("UPDATE main.{t} SET {c} = ?1 WHERE {c} IN ({ids})"),
+                        [into],
+                    )
+                    .map_err(db_err)?;
+                let mirror = format!("t_{table}");
+                if trash && super::remove::columns(&self.db, "trash", &mirror)?.contains(&col) {
+                    self.db
+                        .execute(
+                            &format!(
+                                "UPDATE trash.{} SET {c} = ?1 WHERE {c} IN ({ids})",
+                                super::remove::quote(&mirror)
+                            ),
+                            [into],
+                        )
+                        .map_err(db_err)?;
+                }
+            }
+        }
+        for (rank, photo) in best.iter().enumerate() {
+            self.db
+                .execute(
+                    "UPDATE best_photos SET rank = ?1 WHERE photo_id = ?2",
+                    params![rank as i64 + 1, photo],
+                )
+                .map_err(db_err)?;
+        }
+
+        // Per-Shoot settings (`<key>:<shoot id>`, the keys in SHOOT_SETTINGS): lists join, a
+        // yes on either side stays yes, otherwise the target's own wins. A cached Preset
+        // ranking is stale either way.
+        let keys: Vec<(String, String)> = {
+            let mut q = self
+                .db
+                .prepare("SELECT key, value FROM settings WHERE key LIKE '%:%'")
+                .map_err(db_err)?;
+            let rows = q
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .map_err(db_err)?;
+            rows.collect::<std::result::Result<_, _>>()
+                .map_err(db_err)?
+        };
+        for (key, value) in &keys {
+            let Some((prefix, id)) = key.rsplit_once(':') else {
+                continue;
+            };
+            let Ok(id) = id.parse::<ShootId>() else {
+                continue;
+            };
+            if !all.contains(&id) || !SHOOT_SETTINGS.contains(&prefix) {
+                continue;
+            }
+            if prefix == "preset_rank" {
+                self.db
+                    .execute("DELETE FROM settings WHERE key = ?1", [key])
+                    .map_err(db_err)?;
+                continue;
+            }
+            if id == into {
+                continue;
+            }
+            let target = format!("{prefix}:{into}");
+            let theirs: serde_json::Value =
+                serde_json::from_str(value).unwrap_or(serde_json::Value::Null);
+            let merged = match self.setting(&target)? {
+                None => theirs,
+                Some(serde_json::Value::Array(mut mine)) => {
+                    for v in theirs.as_array().into_iter().flatten() {
+                        if !mine.contains(v) {
+                            mine.push(v.clone());
+                        }
+                    }
+                    serde_json::Value::Array(mine)
+                }
+                Some(serde_json::Value::Bool(mine)) => {
+                    serde_json::Value::Bool(mine || theirs.as_bool() == Some(true))
+                }
+                Some(mine) => mine,
+            };
+            self.set_setting(&target, &merged)?;
+            self.db
+                .execute("DELETE FROM settings WHERE key = ?1", [key])
+                .map_err(db_err)?;
+        }
+
+        // A Prepare in progress now prepares the merged Shoot.
+        if let Some(mut prep) = self.setting("prepare")? {
+            if let Some(list) = prep["shoots"].as_array_mut() {
+                let mut ids: Vec<serde_json::Value> = Vec::new();
+                for v in list.iter() {
+                    let id = match v.as_i64() {
+                        Some(s) if from.contains(&s) => serde_json::json!(into),
+                        _ => v.clone(),
+                    };
+                    if !ids.contains(&id) {
+                        ids.push(id);
+                    }
+                }
+                *list = ids;
+                self.set_setting("prepare", &prep)?;
+            }
+        }
+
+        // Queued work for the old Shoots would only fail; the merged Shoot's next pass
+        // covers their Photos.
+        self.db
+            .execute(
+                &format!(
+                    "UPDATE jobs SET status = 'cancelled' WHERE status = 'queued'
+                     AND json_extract(args, '$.shoot_id') IN ({ids})"
+                ),
+                [],
+            )
+            .map_err(db_err)?;
+        self.db
+            .execute(&format!("DELETE FROM shoots WHERE id IN ({ids})"), [])
+            .map_err(db_err)?;
+        let photos: i64 = self
+            .db
+            .query_row(
+                "SELECT COUNT(*) FROM photos WHERE shoot_id = ?1",
+                [into],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        Ok(MergeReport {
+            shoot_id: into,
+            name,
+            photos: photos as usize,
+            merged_shoots: from.iter().copied().collect(),
+            renamed_looks,
+        })
+    }
+}

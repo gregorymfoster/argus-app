@@ -10,7 +10,7 @@ import { IN_APP, call, libraryUrl } from './backend';
 import { loadRecipe } from './liveEdit';
 import { marksFrom } from '../domain/rounds';
 import { whileShown } from './poll';
-import type { Look, Photo, Recipe, Verdict } from '../domain/types';
+import type { Look, Photo, Recipe, Shoot, Verdict } from '../domain/types';
 
 export const LIVE = IN_APP || new URLSearchParams(location.search).get('library') === 'live';
 
@@ -808,6 +808,29 @@ export async function movePhotos(ids: string[], to: { shoot_id: string } | { new
   remember(NOTE_KEY, `Moved ${r.moved} Photo${r.moved === 1 ? '' : 's'} to ${r.name}`);
   openShoot(stay);
   return { shoot_id: String(r.shoot_id), name: r.name, moved: r.moved };
+}
+
+/** Combine Shoots into `into` (engine `merge_shoots`, Lightroom's Merge), renaming it to
+ * `name` when that differs, then open the combined Shoot, which says so once it shows. The prototype's dummy Shoots
+ * just fold their counts together. */
+export async function mergeShoots(into: Shoot, others: string[], name: string): Promise<{ shoot_id: string; name: string; photos: number }> {
+  if (!LIVE) {
+    const gone = OTHER_SHOOTS.filter((s) => others.includes(s.id));
+    const keep = [SHOOT, ...OTHER_SHOOTS].find((s) => s.id === into.id);
+    if (keep) keep.count += gone.reduce((n, s) => n + s.count, 0);
+    for (const s of gone) OTHER_SHOOTS.splice(OTHER_SHOOTS.indexOf(s), 1);
+    const stored = name === into.name ? into.name : await renameShoot(into.id, name);
+    return { shoot_id: into.id, name: stored, photos: keep?.count ?? 0 };
+  }
+  const r = await call<{ shoot_id: number; name: string; photos: number }>('merge_shoots', {
+    shoot_id: Number(into.id),
+    shoot_ids: others.map(Number),
+    ...(name !== into.name ? { name } : {}),
+  });
+  // The UI redraws for the combined Shoot, so the toast waits for it (as after a move).
+  remember(NOTE_KEY, `Combined ${others.length + 1} Shoots into ${r.name}`);
+  await openShoot(String(r.shoot_id));
+  return { shoot_id: String(r.shoot_id), name: r.name, photos: r.photos };
 }
 
 const NOTE_KEY = 'argus:note-after-load';

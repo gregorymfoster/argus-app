@@ -98,6 +98,7 @@ const ACTIONS: Record<string, { event: string; props?: Pick }> = {
   set_caption: { event: 'caption_set', props: photos },
   rename_shoot: { event: 'shoot_renamed' },
   move_photos: { event: 'photos_moved', props: photos },
+  merge_shoots: { event: 'shoots_merged', props: (a) => clean({ shoots: len(a.shoot_ids), renamed: bool(a.name) }) },
   remove_photos: { event: 'photos_removed', props: (a) => clean({ ...photos(a), shoots: len(a.shoot_ids), delete_originals: bool(a.delete_originals) }) },
   restore_removed: { event: 'photos_restored' },
   save_album: { event: 'album_saved' },

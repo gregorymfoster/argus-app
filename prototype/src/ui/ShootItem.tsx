@@ -1,13 +1,15 @@
 // A Shoot in the sidebar. Double-click or Enter renames it in place (Esc cancels), as in
 // Lightroom's Collections and Finder; right-click has Rename, Suggest a name, Show in
-// Finder, and for the open Shoot Auto all, the AI cull, a Look and Export Picks. The engine stores the name by the naming rules
+// Finder, and for the open Shoot Auto all, the AI cull, a Look and Export Picks. ⌘- and
+// ⇧-click select several Shoots (the sidebar keeps the selection); right-clicking one of
+// them offers Combine (ui/Merge.tsx). The engine stores the name by the naming rules
 // (`2026-10-10_Boat-Tour`) and moves the Shoot's originals folder with it.
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { toast } from 'sonner';
 import type { Shoot } from '../domain/types';
 import { LIVE, aiName, renameShoot, revealInFinder, suggestShootName } from '../data/live';
-import { Upload, Folder, FolderOpen, Pencil, Sparkles, Wand2, Trash2 } from 'lucide-react';
+import { Upload, Folder, FolderOpen, Merge, Pencil, Sparkles, Wand2, Trash2 } from 'lucide-react';
 import { askRemove } from './Remove';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from '@/components/ui/menu';
 import { Kbd, MenuKeys } from './kit';
@@ -33,6 +35,9 @@ export function ShootItem({
   onRenamed,
   onAuto,
   onCull,
+  selected,
+  onPick,
+  combine,
 }: {
   shoot: Shoot;
   active?: boolean;
@@ -44,6 +49,12 @@ export function ShootItem({
   onRenamed: (name: string) => void;
   onAuto?: () => void;
   onCull?: () => void;
+  /** Part of a multi-selection in the sidebar. */
+  selected?: boolean;
+  /** A click with ⌘ or ⇧ selects instead of opening: true when it did. */
+  onPick?: (e: MouseEvent) => boolean;
+  /** Right-clicking a row of a multi-selection offers to combine those Shoots. */
+  combine?: { count: number; run: () => void };
 }) {
   // null: showing the name; a string: editing, with that as the starting text.
   const [draft, setDraft] = useState<string | null>(null);
@@ -133,8 +144,9 @@ export function ShootItem({
       <ContextMenuTrigger asChild>
         <button
           ref={row}
-          className={`nav-item shoot ${active ? 'active' : ''} ${current ? 'current' : ''}`}
-          onClick={onOpen}
+          className={`nav-item shoot ${active ? 'active' : ''} ${current ? 'current' : ''} ${selected ? 'selected' : ''}`}
+          onClick={(e) => onPick?.(e) || onOpen()}
+          onContextMenu={(e) => !selected && onPick?.(e)}
           onDoubleClick={() => start()}
           onKeyDown={(e) => {
             if (e.key !== 'Enter') return;
@@ -143,6 +155,7 @@ export function ShootItem({
             start();
           }}
           aria-current={current || undefined}
+          aria-selected={selected || undefined}
           title={`${shoot.name}: double-click to rename`}
           data-testid={`shoot-${shoot.id}`}
         >
@@ -151,6 +164,13 @@ export function ShootItem({
           <span className={`count ${progress != null ? 'busy' : ''}`}>{progress != null ? `${progress}%` : shoot.count}</span>
         </button>
       </ContextMenuTrigger>
+      {combine ? (
+        <ContextMenuContent>
+          <ContextMenuItem onSelect={combine.run} data-testid="shoot-combine">
+            <Merge size={13} /> Combine {combine.count} Shoots into one…
+          </ContextMenuItem>
+        </ContextMenuContent>
+      ) : (
       <ContextMenuContent>
         {!current && <ContextMenuItem onSelect={onOpen}>Open</ContextMenuItem>}
         <ContextMenuItem onSelect={() => start()}>
@@ -185,6 +205,7 @@ export function ShootItem({
           <Trash2 size={13} /> Remove from Library…
         </ContextMenuItem>
       </ContextMenuContent>
+      )}
     </ContextMenu>
   );
 }

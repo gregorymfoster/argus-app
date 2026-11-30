@@ -5,6 +5,7 @@ import { toast } from 'sonner';
 import { PHOTOS, SHOOT } from './data/dummy';
 import { lastRemovalAt, takeRemovedToast, undoRemoval } from './data/remove';
 import { RemoveDialog, askRemove, showRemoved } from './ui/Remove';
+import { MergeDialog } from './ui/Merge';
 import { PasteSettingsDialog } from './ui/PasteSettings';
 import { ApplyEditHost, askAuto } from './ui/ApplyEdit';
 import { CreatePresetDialog } from './ui/CreatePreset';
@@ -285,6 +286,7 @@ export function App() {
         <ImportDialog open={route.name === 'import'} autoCull={autoCull} setAutoCull={setAutoCull} />
         <SettingsDialog />
         <RemoveDialog />
+        <MergeDialog onMerged={(text) => dispatch({ type: 'toast', text })} />
         <PasteSettingsDialog />
         <ApplyEditHost />
         <CreatePresetDialog onSaved={(text) => dispatch({ type: 'toast', text })} />

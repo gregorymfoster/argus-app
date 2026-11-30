@@ -44,6 +44,7 @@ claude mcp add argus -- /path/to/argus/target/release/argus mcp --library /Users
 | `list_shoots` | Shoots in the Library, with Photo counts |
 | `rename_shoot` | Rename a Shoot by the naming rules; its originals folder follows |
 | `move_photos` | Move Photos to another Shoot or a new one (also how a Shoot is split); copied originals follow, an emptied Shoot is removed |
+| `merge_shoots` | Combine Shoots into one (Lightroom's Merge): every Photo keeps its flags, stars, edits, Keywords and history, Looks come along, originals stay on disk where they are |
 | `list_photos` | Photos in capture order with Verdict, reason and Stack; filter by Shoot or Verdict |
 | `find_cards` | Memory cards mounted on this Mac (volumes with a `DCIM` folder) |
 | `scan_folder` | The photos in a folder or on a Card without importing them, each marked if the Library already has it (same name, size and capture time); a RAW+JPEG frame is one Photo, the RAW; `shoots` proposes a Shoot per outing (a new one after an hour's gap) |

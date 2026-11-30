@@ -13,8 +13,8 @@ One original image file (RAW or JPEG/HEIC) imported into a Library. Argus never 
 _Avoid_: Image, asset, picture
 
 **Shoot**:
-The Photos brought in by one Import, usually one outing. A Library holds many Shoots.
-_Avoid_: Session, event, folder
+The Photos brought in by one Import, usually one outing. A Library holds many Shoots. Shoots can be **Combined** into one (Lightroom's Merge: select several in the sidebar, right-click): the earliest keeps its name unless renamed, every Photo keeps everything it carries, and originals stay where they are on disk (`Library::merge_shoots`).
+_Avoid_: Session, event, folder; "merge" in UI copy (say Combine)
 
 **Split**:
 Where Import proposes that one card becomes two Shoots: a gap of an hour or more in capture time (a stray frame joins the nearer Shoot). The person can move or remove any Split before importing, and later move Photos between Shoots; every Photo belongs to exactly one Shoot (`engine::shoot_split`).

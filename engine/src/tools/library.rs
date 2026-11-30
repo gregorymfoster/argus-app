@@ -30,6 +30,14 @@ pub(super) fn specs() -> Vec<ToolSpec> {
             read_only: false,
         },
         ToolSpec {
+            name: "merge_shoots",
+            description: "Combine Shoots into one (Lightroom's Merge). Every Photo of shoot_ids joins shoot_id with its Verdict, stars, edits and their history, Keywords, Stack and Best Photos rank; their Looks come along (renamed with -2 on a clash, the Photos following). shoot_id keeps its name unless `name` is given (stored by the naming rules, as rename_shoot). Originals stay where they are on disk. The other Shoots are gone afterwards.",
+            input_schema: json!({ "type": "object", "required": ["shoot_id", "shoot_ids"], "properties": {
+                "shoot_id": id, "shoot_ids": ids,
+                "name": { "type": "string", "minLength": 1 } } }),
+            read_only: false,
+        },
+        ToolSpec {
             name: "list_photos",
             description: "List Photos in capture order with their Verdict (pick, reject, unflagged), who set it and why, their star Rating (0-5, 0 = unrated) and who set it, their Stack, and `best`: their rank in the Shoot's Best Photos. Narrow by Shoot, Verdict and/or least stars.",
             input_schema: json!({ "type": "object", "properties": {
@@ -212,6 +220,14 @@ impl Tools {
                 };
                 one(lib.move_photos(&a.photo_ids, to)?)
             }
+            "merge_shoots" => {
+                let a: MergeShoots = parse(args)?;
+                let mut r = lib.merge_shoots(a.shoot_id, &a.shoot_ids)?;
+                if let Some(n) = a.name.filter(|n| !n.trim().is_empty()) {
+                    r.name = lib.rename_shoot(a.shoot_id, &n)?.name;
+                }
+                one(r)
+            }
             "list_photos" => {
                 let a: ListPhotos = parse(args)?;
                 let photos = lib.list_photos(&PhotoFilter {
@@ -336,6 +352,13 @@ struct MovePhotos {
     photo_ids: Vec<PhotoId>,
     shoot_id: Option<ShootId>,
     new_shoot_name: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct MergeShoots {
+    shoot_id: ShootId,
+    shoot_ids: Vec<ShootId>,
+    name: Option<String>,
 }
 
 #[derive(Deserialize)]

@@ -29,7 +29,7 @@ if (!source) {
   process.exit(2);
 }
 // --only flags,zoom runs just those steps (each one navigates for itself), for a fast loop.
-const STEPS = ['grid', 'flags', 'zoom', 'cancel', 'cull', 'auto', 'export', 'sliders', 'suggest', 'masks', 'rename', 'remove', 'switch', 'views', 'keywords', 'search', 'backup'];
+const STEPS = ['grid', 'flags', 'zoom', 'cancel', 'cull', 'auto', 'export', 'sliders', 'suggest', 'masks', 'rename', 'remove', 'switch', 'views', 'keywords', 'search', 'backup', 'merge'];
 const onlyArg = process.argv.indexOf('--only');
 const only = onlyArg > 0 ? process.argv[onlyArg + 1]?.split(',').filter(Boolean) ?? [] : (process.env.LIVE_ONLY?.split(',').filter(Boolean) ?? []);
 const unknown = only.filter((s) => !STEPS.includes(s));
@@ -136,6 +136,14 @@ const check = (ok, msg) => (ok ? console.log(`ok   ${msg}`) : (failures.push(msg
 try {
   const shoots = await api('/api/list_shoots');
   const shoot = shoots[shoots.length - 1];
+  // A Library imported in the app has a cull queued, which the bridge's Queue worker runs at
+  // start. It writes Verdicts and stars, so it must land before the steps read what "before"
+  // was: under ui-gate's load it landed inside the flags step (Undo then put back the cull's
+  // stars, not the ones read earlier) and beside the cancel step's own cull (2026-11-30).
+  for (const t0 = Date.now(); Date.now() - t0 < 120_000; await new Promise((r) => setTimeout(r, 250))) {
+    const jobs = (await api('/api/list_jobs', { method: 'POST', body: JSON.stringify({ limit: 200 }) })) ?? [];
+    if (!jobs.some((j) => (j.kind === 'cull_shoot' || j.kind === 'check_shoot') && (j.status === 'queued' || j.status === 'running'))) break;
+  }
   const photos = await api(`/api/photos?shoot_id=${shoot.id}`);
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const p = await ctx.newPage();
@@ -214,7 +222,9 @@ try {
     // Edit › Undo in the app's menu bar takes the same path as ⌘Z (src/ui/editMenu.ts).
     await p.evaluate(() => window.dispatchEvent(new CustomEvent('argus:edit-menu', { detail: 'undo' })));
     await settle(500, async () => (await state(first.id)).stars === first.stars);
-    check((await state(first.id)).stars === first.stars, 'Edit › Undo put the stars back');
+    const undone = await state(first.id);
+    const focus = await p.evaluate(() => { const el = document.activeElement; return el ? `${el.tagName.toLowerCase()}${el.getAttribute('data-testid') ? `[${el.getAttribute('data-testid')}]` : ''}` : 'none'; });
+    check(undone.stars === first.stars, `Edit › Undo put the stars back (got ${undone.stars} stars, ${undone.verdict}, focus on ${focus})`);
     const shown = await p.locator(`[data-testid="tile-${first.id}"]`).getAttribute('data-verdict');
     check(shown === want, `the tile shows what the Library has (${shown})`);
   }
@@ -772,6 +782,56 @@ try {
     await p.getByTestId('backup-detail').getByText('First backup').waitFor({ timeout: 8000 }).catch(() => {});
     check((await p.getByTestId('backup-detail').innerText()).includes('First backup'), "the place's history shows the first backup");
     await p.screenshot({ path: `${out}live-backup.png` });
+  }
+
+  if (run('merge')) {
+    // Combine Shoots: split the Shoot in two through the engine, then ⌘-click both in the
+    // sidebar, right-click, Combine. One Shoot is left with every Photo, flags and edits intact.
+    const post = (path, body) => api(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const all = await api(`/api/photos?shoot_id=${shoot.id}`);
+    const tail = all.slice(-2).map((x) => x.id);
+    // Something to keep: an edit and a Pick on a Photo that moves.
+    await post('/api/edit_recipe', { photo_ids: [tail[0]], set: { exposure: 0.4 } });
+    await post('/api/set_verdict', { photo_ids: [tail[0]], verdict: 'pick', as: 'person' });
+    const split = await post('/api/move_photos', { photo_ids: tail, new_shoot_name: 'Second half' });
+    const states = Object.fromEntries((await api('/api/photos')).map((x) => [x.id, { verdict: x.verdict, stars: x.stars }]));
+    const recipes = Object.fromEntries(await Promise.all(all.map(async (x) => [x.id, JSON.stringify(await recipeOf(x.id))])));
+    check(split.shoot_id > 0, `split the Shoot in two first (${JSON.stringify(split)})`);
+    // A fresh load, so the sidebar lists the Shoot the engine just made.
+    await gotoGrid();
+    await p.reload();
+    await p.waitForSelector('.tile');
+    const rowA = p.getByTestId(`shoot-${shoot.id}`);
+    const rowB = p.getByTestId(`shoot-${split.shoot_id}`);
+    await rowB.waitFor();
+    await rowA.click();
+    await p.locator(`[data-testid="shoot-${shoot.id}"][aria-current]`).waitFor();
+    await p.waitForSelector('.tile');
+    await rowB.click({ modifiers: ['ControlOrMeta'] });
+    check((await p.locator('.nav-item.shoot.selected').count()) === 2, '⌘-click selected both Shoots in the sidebar');
+    await rowB.click({ button: 'right' });
+    await p.getByTestId('shoot-combine').click();
+    await p.getByTestId('merge-dialog').waitFor();
+    check((await p.getByTestId('merge-list').locator('li').count()) === 2, 'the Combine dialog lists both Shoots');
+    await p.screenshot({ path: `${out}live-merge-ask.png` });
+    await p.getByTestId('merge-confirm').click();
+    await settle(500, async () => (await api('/api/list_shoots')).length === shoots.length);
+    const after = await api('/api/list_shoots');
+    check(after.length === shoots.length, `Combine left one Shoot where there were two (${after.length} Shoots)`);
+    const merged = after.find((s) => s.id === shoot.id || s.id === split.shoot_id);
+    const inside = merged ? await api(`/api/photos?shoot_id=${merged.id}`) : [];
+    check(inside.length === all.length, `the combined Shoot holds all ${all.length} Photos (${inside.length})`);
+    check(inside.every((x) => states[x.id]?.verdict === x.verdict && states[x.id]?.stars === x.stars), 'every Photo kept its flag and stars');
+    check(inside.find((x) => x.id === tail[0])?.verdict === 'pick' && JSON.parse(recipes[tail[0]]).exposure === 0.4, 'including the Pick and the +0.4 exposure on a moved Photo');
+    const same = await Promise.all(inside.map(async (x) => JSON.stringify(await recipeOf(x.id)) === recipes[x.id]));
+    check(same.every(Boolean), 'every Photo kept its edits');
+    const missing = await post('/api/find_missing_originals', {});
+    check((missing.missing ?? missing).length === 0, 'no original went missing');
+    await p.waitForSelector('.tile');
+    await p.getByText(/Combined 2 Shoots into/).waitFor({ timeout: 10000 }).catch(() => {});
+    check((await p.getByText(/Combined 2 Shoots into/).count()) > 0, 'a toast says the Shoots were combined');
+    check((await p.locator('.nav-item.shoot').count()) === after.length, 'the sidebar shows the combined Shoot once');
+    await p.screenshot({ path: `${out}live-merged.png` });
   }
 
   await ctx.close();

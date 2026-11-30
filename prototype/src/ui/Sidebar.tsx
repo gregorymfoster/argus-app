@@ -1,6 +1,6 @@
 import { Clock, Download, Flag, Images, Plus, Search, Users } from 'lucide-react';
 import { OTHER_SHOOTS, PHOTOS, SHOOT } from '../data/dummy';
-import { useState } from 'react';
+import { useRef, useState, type MouseEvent } from 'react';
 import { LIVE, inCollection, openShoot, openShootToExport } from '../data/live';
 import { ShootItem } from './ShootItem';
 import { useLibrary, verdictOf } from '../store/library';
@@ -8,12 +8,14 @@ import { go, type Route } from '../router';
 import { AlbumList } from './Search';
 import { useNamedCount } from '../data/people';
 import { Tick } from './motion';
+import { askMerge } from './Merge';
 
 /**
  * The Library sidebar (Design pass v2): search, the Library's views, every Shoot newest
  * first with the open one marked. Background work, the AI meter and updates live in the Status bar. Import sits at the top,
  * where modern Lightroom keeps its + (Design v3, 2026-10-20).
  * Views of one Shoot (grid, loupe, compare, edit) live in the Cull header instead.
+ * ⌘-click and ⇧-click select several Shoots, as in Lightroom's Folders, to combine them.
  */
 export function Sidebar({ route, onPalette, onExport, onAuto, onCull }: { route: Route; onPalette: () => void; onExport: () => void; onAuto: () => void; onCull: () => void }) {
   const { state, dispatch } = useLibrary();
@@ -36,6 +38,31 @@ export function Sidebar({ route, onPalette, onExport, onAuto, onCull }: { route:
   // The newest Import: live Shoot ids grow with each one; dummy Shoots go by name.
   const newest = LIVE ? shoots.reduce<(typeof shoots)[number] | undefined>((a, s) => (!a || Number(s.id) > Number(a.id) ? s : a), undefined) : shoots[0];
   // While an Import fills the open Shoot, its row shows how far along it is.
+  // Shoots ⌘- or ⇧-clicked together (ids); a plain click clears it and opens the Shoot.
+  const [selection, setSelection] = useState<string[]>([]);
+  const anchor = useRef<string>(SHOOT.id);
+  const pick = (id: string) => (e: MouseEvent) => {
+    const base = selection.length ? selection : shoots.some((s) => s.id === SHOOT.id) ? [SHOOT.id] : [];
+    if (e.metaKey || e.ctrlKey) {
+      setSelection(base.includes(id) ? base.filter((x) => x !== id) : [...base, id]);
+      anchor.current = id;
+      return true;
+    }
+    if (e.shiftKey) {
+      const order = shoots.map((s) => s.id);
+      const [a, b] = [order.indexOf(anchor.current), order.indexOf(id)];
+      setSelection(a < 0 ? [id] : order.slice(Math.min(a, b), Math.max(a, b) + 1));
+      return true;
+    }
+    setSelection([]);
+    anchor.current = id;
+    return false;
+  };
+  const chosen = shoots.filter((s) => selection.includes(s.id));
+  const combine = (id: string) =>
+    chosen.length > 1 && selection.includes(id)
+      ? { count: chosen.length, run: () => (askMerge(chosen), setSelection([])) }
+      : undefined;
   const importPct = state.importing && state.importTotal ? Math.round((100 * (state.importDone ?? 0)) / state.importTotal) : null;
   return (
     <nav className="sidebar" aria-label="Library">
@@ -83,7 +110,7 @@ export function Sidebar({ route, onPalette, onExport, onAuto, onCull }: { route:
       <div className="shoot-list">
         {shoots.map((s) =>
           s.id === SHOOT.id ? (
-            <ShootItem key={s.id} shoot={s} current active={route.name === 'cull'} progress={importPct} onOpen={() => go({ name: 'cull' })} onExport={onExport} onRenamed={renamed} onAuto={onAuto} onCull={onCull} />
+            <ShootItem key={s.id} shoot={s} current active={route.name === 'cull'} progress={importPct} onOpen={() => go({ name: 'cull' })} onExport={onExport} onRenamed={renamed} onAuto={onAuto} onCull={onCull} selected={selection.includes(s.id)} onPick={pick(s.id)} combine={combine(s.id)} />
           ) : (
             <ShootItem
               key={s.id}
@@ -91,6 +118,9 @@ export function Sidebar({ route, onPalette, onExport, onAuto, onCull }: { route:
               onOpen={() => (LIVE ? openShoot(s.id) : dispatch({ type: 'toast', text: 'The prototype has one Shoot' }))}
               onExport={() => (LIVE ? openShootToExport(s.id) : dispatch({ type: 'toast', text: 'The prototype has one Shoot' }))}
               onRenamed={renamed}
+              selected={selection.includes(s.id)}
+              onPick={pick(s.id)}
+              combine={combine(s.id)}
             />
           ),
         )}
