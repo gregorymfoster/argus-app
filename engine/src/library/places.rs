@@ -632,7 +632,10 @@ impl Library {
     }
 
     /// (id, stored path, bytes) of every Photo, or one Shoot's.
-    fn photo_paths(&self, shoot: Option<ShootId>) -> Result<Vec<(PhotoId, String, u64)>> {
+    pub(super) fn photo_paths(
+        &self,
+        shoot: Option<ShootId>,
+    ) -> Result<Vec<(PhotoId, String, u64)>> {
         let mut q = self
             .db
             .prepare(

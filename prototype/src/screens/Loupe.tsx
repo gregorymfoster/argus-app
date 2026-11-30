@@ -121,6 +121,9 @@ export function LoupeScreen({ id }: { id: string }) {
     if (advance.current) clearTimeout(advance.current.timer);
     advance.current = null;
     const at = pending?.to ?? here.current;
+    // Esc has left the Loupe (here is '') but the grid hasn't taken over yet: a key in that
+    // gap once flagged "Photo 0" and failed to save (2026-11-30 key-mash fuzz).
+    if (!at) return;
     act(at);
     if (at !== here.current) {
       here.current = at;

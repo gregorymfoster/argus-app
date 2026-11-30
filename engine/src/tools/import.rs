@@ -233,6 +233,17 @@ fn queue_after_import(
             },
         )?;
     }
+    // RAWs Import copied into the Library are kept compressed on disk, byte for byte the
+    // same (ADR 0021). Only macOS can; a Shoot read where it is has nothing to compress.
+    if cfg!(target_os = "macos") && lib.has_compressible(Some(shoot))? {
+        jobs::enqueue(
+            lib,
+            "compress_originals",
+            &json!({ "shoot_id": shoot }),
+            None,
+            None,
+        )?;
+    }
     let suggest = req.suggest.unwrap_or(req.cull);
     let kinds = [
         // The rules' cull runs at once; a model's waits like other model work.

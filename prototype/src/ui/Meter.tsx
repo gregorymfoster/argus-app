@@ -125,7 +125,8 @@ export function MeterLine() {
           <span className="mono meter-nums faint">AI idle{a.mem_bytes > 0 ? ` · ${gb(a.mem_bytes)} loaded` : ''}</span>
         )}
         <span className="grow" />
-        <Spark values={series} max={Math.max(...series, 50)} w={28} h={12} />
+        {/* A flat line at zero read as a full orange progress bar beside "AI idle" (2026-11-30). */}
+        {series.some((v) => v >= 1) && <Spark values={series} max={Math.max(...series, 50)} w={28} h={12} />}
       </button>
     </MeterPanel>
   );

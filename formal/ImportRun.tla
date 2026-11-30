@@ -22,6 +22,10 @@
 (*   Crash    the process dies: the open transaction is lost              *)
 (*   Resume   the next start: clear_tmp(copy folder), seen = committed     *)
 (*            hashes, every file of the card walked again                  *)
+(* Not modelled: Cancel, the card going away (card_gone) and a full disk  *)
+(* (disk_full) stop handing out files, so the rest are neither saved nor  *)
+(* listed one by one; the report says the Import stopped and how far it   *)
+(* got, and importing again resumes as Resume does (Seen skips the rest).  *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 

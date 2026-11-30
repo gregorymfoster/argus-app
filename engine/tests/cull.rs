@@ -1303,3 +1303,19 @@ fn a_cull_stopped_part_way_asks_again_only_what_it_had_not_heard_back() {
     // Saved: the answers are cleared, so a later cull asks afresh.
     assert!(memo.is_empty());
 }
+
+/// The rules check needs no parts: a Shoot bigger than one request is still one pass, so
+/// its summary is said once and the bar doesn't count model requests (2026-11-30: a
+/// 121-Photo Shoot said "No technically broken frames." twice, "request 3 of 3, 0 tokens").
+#[test]
+fn the_rules_check_culls_a_big_shoot_in_one_pass() {
+    let (_tmp, mut lib, shoot) = library_with(7);
+    let seen = std::sync::Mutex::new(vec![]);
+    let r = cull_shoot_with(&mut lib, shoot, &argus_engine::technical::Rules, 3, &|p| {
+        seen.lock().unwrap().push(p)
+    })
+    .unwrap();
+    assert_eq!(r.summary, "No technically broken frames.");
+    assert!(seen.into_inner().unwrap().iter().all(|p| p.total == 1));
+    assert_eq!(r.rated, 7);
+}

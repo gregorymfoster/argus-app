@@ -44,6 +44,36 @@ impl Reader {
             u16::from_be_bytes(b)
         })
     }
+    /// The `i`th value of the SHORT or LONG entry at `e` (`count` values).
+    fn value(&self, e: u64, i: u64) -> Option<u64> {
+        let (typ, count) = (self.u16(e + 2)?, self.u32(e + 4)? as u64);
+        let size = match typ {
+            3 => 2,
+            4 => 4,
+            _ => return None,
+        };
+        if i >= count {
+            return None;
+        }
+        let at = if count * size <= 4 {
+            e + 8
+        } else {
+            self.u32(e + 8)? as u64
+        } + i * size;
+        match size {
+            2 => self.u16(at).map(u64::from),
+            _ => self.u32(at).map(u64::from),
+        }
+    }
+    /// The furthest byte the strips (or tiles) of `offsets` and `counts` reach. Reads at most
+    /// the first 4096 of them: a RAW keeps its mosaic in a handful.
+    fn strips_end(&self, offsets: u64, counts: u64) -> u64 {
+        let n = self.u32(offsets + 4).unwrap_or(0).min(4096) as u64;
+        (0..n)
+            .filter_map(|i| Some(self.value(offsets, i)? + self.value(counts, i)?))
+            .max()
+            .unwrap_or(0)
+    }
     fn u32(&self, at: u64) -> Option<u32> {
         let b = self.bytes::<4>(at)?;
         Some(if self.le {
@@ -76,6 +106,9 @@ pub fn sniff(path: &Path, head: &[u8]) -> Result<()> {
     };
     match ok {
         true => Ok(()),
+        false if head.is_empty() => Err(Error(
+            "damaged file: it's empty (0 bytes), likely a copy that didn't finish (check it on the camera)".into(),
+        )),
         false => Err(Error(format!(
             "damaged file: its first bytes aren't a valid {} header (check it on the camera)",
             ext.to_ascii_uppercase()
@@ -100,6 +133,10 @@ pub fn check(path: &Path) -> Result<()> {
     };
     r.le = le;
     let corrupt = |what: String| Err(Error(format!("corrupt RAW file: {what}")));
+    // Where the image data ends, by the strips and tiles every IFD points at. A file shorter
+    // than that was cut off, usually a copy that didn't finish (2026-11-30 stress card:
+    // rawler said "decompress_16le(): buffer too short (42168832 < 85120000)").
+    let mut data_end = 0u64;
     let mut stack = vec![r.u32(4).unwrap_or(0) as u64];
     let mut seen = Vec::new();
     while let Some(ifd) = stack.pop() {
@@ -131,6 +168,14 @@ pub fn check(path: &Path) -> Result<()> {
                     "tag {tag:#06x} claims {bytes} bytes in a {len}-byte file"
                 ));
             }
+            if matches!(tag, 0x0111 | 0x0144) {
+                let counts = (0..n as u64)
+                    .map(|j| ifd + 2 + j * 12)
+                    .find(|&c| r.u16(c) == Some(tag + 6));
+                if let Some(c) = counts {
+                    data_end = data_end.max(r.strips_end(e, c));
+                }
+            }
             // The IFDs rawler follows: SubIFDs, Exif, GPS and Interoperability.
             if matches!(tag, 0x014A | 0x8769 | 0x8825 | 0xA005) || typ == 13 {
                 let at = if bytes <= 4 {
@@ -144,6 +189,13 @@ pub fn check(path: &Path) -> Result<()> {
             }
         }
         stack.extend(r.u32(ifd + 2 + n as u64 * 12).map(u64::from));
+    }
+    if data_end > len {
+        return Err(Error(format!(
+            "damaged file: it ends early ({} of {} MB), likely a copy that didn't finish (check it on the camera)",
+            len / 1_000_000,
+            data_end.div_ceil(1_000_000)
+        )));
     }
     Ok(())
 }

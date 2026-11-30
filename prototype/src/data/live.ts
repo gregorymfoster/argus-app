@@ -378,6 +378,12 @@ export function importDoneText(all: NonNullable<ImportEnd['all']>): string {
 
 /** "16 photos couldn't be imported: damaged file … (DSC08300.ARW and 15 more)". */
 export function importFailureText(failed: { file: string; error: string }[]): string {
+  // A full disk stops the Import with one failure that says what to do (engine DISK_FULL).
+  const full = failed.find((f) => f.error.startsWith("The Library's disk is full"));
+  if (full) {
+    const rest = failed.filter((f) => f !== full);
+    return `${full.error}.${rest.length ? ` ${importFailureText(rest)}` : ''}`;
+  }
   const n = failed.length;
   const more = n > 1 ? ` and ${n - 1} more` : '';
   return `${n} photo${n > 1 ? 's' : ''} couldn't be imported: ${failed[0].error.replace(/^Error: /, '')} (${failed[0].file.split('/').pop()}${more})`;

@@ -57,12 +57,12 @@ live library *args:
 # Crawl every main screen on a real Library with no model running: fails on page errors, console errors and engine calls that error. Shots in prototype/out/shots/explore-*.png.
 explore library:
     scripts/progress build-cli -- cargo build --profile fast -p argus-cli
-    cd prototype && ../scripts/progress explore -- node scripts/explore.mjs {{library}}
+    cd prototype && PW_CHROMIUM="${PW_CHROMIUM:-$(ls -d /opt/pw-browsers/chromium-*/chrome-linux64/chrome 2>/dev/null | tail -1)}" ../scripts/progress explore -- node scripts/explore.mjs {{library}}
 
 # Keyboard fuzz on a real Library: seeded flag, star, move, Undo and Redo keys as fast as a person mashing them, then checks the Library agrees (undo all = start, redo all = end). e.g. `just fuzz ~/tmp/argus-lib 7 300`. Shots in prototype/out/shots/fuzz-*.png.
 fuzz library seed="1" steps="300":
     scripts/progress build-cli -- cargo build --profile fast -p argus-cli
-    cd prototype && ../scripts/progress fuzz -- node scripts/fuzz.mjs {{library}} {{seed}} {{steps}}
+    cd prototype && PW_CHROMIUM="${PW_CHROMIUM:-$(ls -d /opt/pw-browsers/chromium-*/chrome-linux64/chrome 2>/dev/null | tail -1)}" ../scripts/progress fuzz -- node scripts/fuzz.mjs {{library}} {{seed}} {{steps}}
 
 # Dummy-data screenshots of every screen, then a pixel diff against the blessed set (cloud only: Linux Chromium baselines in /mnt/project-files/baselines/shots). e.g. `just shots cull`
 shots *filters:

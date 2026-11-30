@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""Build a fake memory card for stress runs: COUNT distinct RAWs made from the sample RAWs,
+plus the files a bad day brings.
+
+`scripts/stress-card OUT [COUNT]` (default 120). Each copy of a sample RAW gets a few bytes
+appended after its last byte, so its hash differs (Import doesn't skip it as a duplicate)
+while it still decodes like the original. Alongside them, in the camera's DCIM layout:
+
+- a zero-byte .ARW, a RAW cut off halfway, a text file named .ARW (damaged files)
+- a RAW+JPEG pair, an orphan JPEG, a .DS_Store and a ._ AppleDouble file (Mac card junk)
+- names with spaces, accents and emoji, and a nested folder
+
+Prints one JSON line: how many files of each kind it wrote.
+"""
+
+import json
+import os
+import shutil
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SOURCES = sorted(
+    p
+    for d in ("fixtures/raw-a7rv", "fixtures/raw")
+    for p in (ROOT / d).glob("*.ARW")
+    if p.is_file()
+)
+
+
+def main() -> int:
+    if len(sys.argv) < 2:
+        print(__doc__, file=sys.stderr)
+        return 2
+    out = Path(sys.argv[1])
+    count = int(sys.argv[2]) if len(sys.argv) > 2 else 120
+    if not SOURCES:
+        print("stress-card: no sample RAWs in fixtures/ (run scripts/cloud-ensure)", file=sys.stderr)
+        return 1
+    dcim = out / "DCIM" / "100MSDCF"
+    dcim.mkdir(parents=True, exist_ok=True)
+    made = {"raws": 0, "damaged": 0, "jpeg_pairs": 0, "junk": 0}
+    for i in range(count):
+        src = SOURCES[i % len(SOURCES)]
+        dst = dcim / f"DSC{10000 + i:05d}.ARW"
+        if i == 7:
+            dst = dcim / "DSC 10007 copy.ARW"
+        if i == 8:
+            dst = dcim / "Café-🌊-10008.ARW"
+        if i >= count - 10:
+            sub = out / "DCIM" / "101MSDCF"
+            sub.mkdir(exist_ok=True)
+            dst = sub / dst.name
+        shutil.copyfile(src, dst)
+        with open(dst, "ab") as f:
+            f.write(f"argus-stress-{i}".encode())
+        made["raws"] += 1
+    # A RAW with its camera JPEG beside it: one Photo.
+    pair = SOURCES[0]
+    shutil.copyfile(pair, dcim / "DSC19000.ARW")
+    with open(dcim / "DSC19000.ARW", "ab") as f:
+        f.write(b"argus-stress-pair")
+    _jpeg_for(pair, dcim / "DSC19000.JPG")
+    made["jpeg_pairs"] += 1
+    # Damaged files a failing card or a bad copy leaves behind.
+    (dcim / "DSC19001.ARW").write_bytes(b"")
+    data = SOURCES[0].read_bytes()
+    (dcim / "DSC19002.ARW").write_bytes(data[: len(data) // 2])
+    (dcim / "DSC19003.ARW").write_text("not a photo\n")
+    made["damaged"] += 3
+    # Mac card junk.
+    (out / ".DS_Store").write_bytes(b"\0\0\0\1Bud1")
+    (dcim / "._DSC10000.ARW").write_bytes(b"\0\5\26\7" + b"\0" * 80)
+    made["junk"] += 2
+    print(json.dumps({"card": str(out), **made}))
+    return 0
+
+
+def _jpeg_for(raw: Path, out: Path) -> None:
+    """The RAW's embedded JPEG, found by its markers; good enough for a camera JPEG."""
+    data = raw.read_bytes()
+    best = b""
+    start = data.find(b"\xff\xd8\xff")
+    while start != -1:
+        end = data.find(b"\xff\xd9", start)
+        if end == -1:
+            break
+        if end - start > len(best):
+            best = data[start : end + 2]
+        start = data.find(b"\xff\xd8\xff", end)
+    out.write_bytes(best)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

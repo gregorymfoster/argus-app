@@ -153,8 +153,15 @@ fn usage(dir: &Path) -> Usage {
     u
 }
 
-/// Free bytes on the disk holding `path`.
+/// Free bytes on the disk holding `path`. ARGUS_FAKE_FREE_BYTES stands in for every disk's
+/// (tests of a full disk).
 pub fn free_bytes(path: &Path) -> Option<u64> {
+    if let Some(fake) = std::env::var("ARGUS_FAKE_FREE_BYTES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        return Some(fake);
+    }
     #[cfg(unix)]
     {
         use std::ffi::CString;

@@ -50,6 +50,7 @@ claude mcp add argus -- /path/to/argus/target/release/argus mcp --library /Users
 | `import_folder` | Import a folder, or just the chosen `files` in it, as one new Shoot. A RAW+JPEG frame is one Photo (the RAW, with its JPEG kept beside it, or skipped with `raw_only`) (dedupes, never writes to originals) |
 | `estimate_import` | How much disk an Import would take before running it: the originals' size, whether they'd be copied into the Library, the estimated previews, the total and the free space. Reads file sizes only |
 | `library_storage` | Where the Library folder is and what each part takes on disk (originals inside and outside it, previews, cache, database, Backups), how many originals are missing, and the free space |
+| `compress_originals` | Keep the Library's RAW originals compressed on disk, byte for byte the same files (ADR 0021; Mac only, on the Queue) |
 | `backup_places` | The Library's Backup places (copies on another disk or in the Google Drive or iCloud Drive folder): connected, free space, Photos in each copy and waiting, history; plus how many Photos have two copies elsewhere |
 | `find_backup_places` | Folders on this Mac that would make good Backup places: cloud app folders, iCloud Drive and connected disks |
 | `estimate_backup` | How big a first backup to a folder would be, whether it fits, and roughly how long it takes to write |

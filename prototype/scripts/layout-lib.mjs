@@ -34,6 +34,9 @@ export async function barProblems(p) {
         const line = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.3;
         if (r.height > line * 1.6 && cs.display !== 'flex' && cs.display !== 'inline-flex') out.push(`${where}: "${text.slice(0, 30)}" wraps onto ${Math.round(r.height / line)} lines`);
         if (el.scrollWidth > el.clientWidth + 1 && cs.textOverflow !== 'ellipsis' && cs.overflow !== 'visible') out.push(`${where}: "${text.slice(0, 30)}" is clipped`);
+        // Shrunk below its text with overflow visible, the text draws over its neighbour
+        // (2026-11-30: Edit's file name over the exposure line, a `.trunc` with no rule there).
+        if (el.scrollWidth > el.clientWidth + 1 && cs.overflow === 'visible' && el.clientWidth > 0 && !cs.display.startsWith('inline')) out.push(`${where}: "${text.slice(0, 30)}" spills out of its box over its neighbours`);
       }
     }
     return [...new Set(out)];

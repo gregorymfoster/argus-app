@@ -28,6 +28,7 @@ pub mod crop_offer;
 pub mod cull;
 pub mod debug_log;
 pub mod denoise;
+pub mod disk_compression;
 pub mod edit_head;
 pub mod effects;
 pub mod exemplars;

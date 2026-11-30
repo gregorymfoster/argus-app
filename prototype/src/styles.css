@@ -199,7 +199,9 @@ kbd.quiet.quiet { background: none; border: 0; color: var(--text-3); min-width: 
 .main { container-type: inline-size; }
 .panel-head.toolbar { flex-wrap: nowrap; gap: 8px; min-width: 0; }
 .panel-head.toolbar > * { flex: none; }
-.panel-head.toolbar .head-meta { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+/* The file name ellipsizes rather than drawing over the exposure line, which gives way first. */
+.panel-head.toolbar .trunc { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.panel-head.toolbar .head-meta { flex: 0 20 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
 @container (max-width: 900px) { .panel-head.toolbar .head-hint, .panel-head.toolbar .head-meta { display: none; } }
 /* Edit in a narrow window (its header carries the HeadLead): the tool buttons keep their icons; the title names them. */
 @container (max-width: 700px) { .panel-head.toolbar .btn-label { display: none; } }

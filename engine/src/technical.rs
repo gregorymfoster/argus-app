@@ -197,6 +197,9 @@ pub fn add_rejects(sheet: &ContactSheet, mut result: CullResult) -> CullResult {
 pub struct Rules;
 
 impl Provider for Rules {
+    fn in_parts(&self) -> bool {
+        false
+    }
     fn cull(&self, sheet: &ContactSheet) -> Result<CullResult> {
         let photos: Vec<CullPhoto> = sheet
             .photos

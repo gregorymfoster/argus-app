@@ -21,6 +21,8 @@
 #   mac-e2e                the Mac's own release check (Import from a card, then live.mjs: flags,
 #                          cull, Auto, Agent, People...) in Chromium, so a break shows up here
 #                          and not on the Mac at release time (0.1.18 failed it there twice)
+#   fuzz                   key-mash flags, stars, moves and Undo/Redo on the fixture RAWs
+#                          (seeds 7 and 11); undo-all and redo-all must match the Library
 #
 # A step that already passed on exactly this app (prototype/ minus its scripts, engine/, cli/)
 # with the same check script is skipped (scripts/cached, keys in out/cache/): after fixing one
@@ -81,6 +83,9 @@ step shots --in prototype/scripts/shots.mjs -- sh -c 'cd prototype && node scrip
 [ -z "$LAND" ] && step shoot-look-check "${RAWS[@]}" --in prototype/scripts/shoot-look-check.mjs -- sh -c 'cd prototype && node scripts/shoot-look-check.mjs'
 [ -z "$LAND" ] && step framing-check "${RAWS[@]}" --in prototype/scripts/framing-check.mjs -- sh -c 'cd prototype && node scripts/framing-check.mjs'
 [ -z "$LAND" ] && step mac-e2e "${RAWS[@]}" --in prototype/scripts/mac-e2e.mjs --in prototype/scripts/live.mjs -- sh -c 'cd prototype && ../scripts/timeout 900 node scripts/mac-e2e.mjs'
+# Key-mash fuzz (flags, stars, moves, Undo/Redo) on the fixture RAWs, imported in place into a
+# throwaway Library: page errors, failed engine calls, and undo-all/redo-all must match.
+[ -z "$LAND" ] && step fuzz "${RAWS[@]}" --in prototype/scripts/fuzz.mjs -- sh -c 'lib=$(mktemp -d)/lib && target/fast/argus import fixtures/raw-a7rv --library "$lib" --in-place >/dev/null && target/fast/argus import fixtures/raw --library "$lib" --in-place >/dev/null && cd prototype && ../scripts/timeout 600 node scripts/fuzz.mjs "$lib" 7 400 && ../scripts/timeout 600 node scripts/fuzz.mjs "$lib" 11 400; rc=$?; rm -rf "$(dirname "$lib")"; exit $rc'
 echo "ui-gate: running ${names[*]} side by side (logs in out/logs/ui-gate-*.out; 'just status' for progress)"
 
 failed=()

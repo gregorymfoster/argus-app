@@ -74,6 +74,9 @@ pub use worker::*;
 ///   into the person's photo app, in an album named after the Shoot ([`crate::google_photos`],
 ///   [`crate::export::add_to_apple_photos`]); progress in files. Runs at most [`SEND_SLICE`]
 ///   at a time and queues the rest, like `backup`
+/// - `compress_originals` {shoot_id?}: keep the Library's own RAW originals compressed on
+///   disk, byte for byte the same file ([`crate::disk_compression`], ADR 0021); progress in
+///   MB, at most [`BACKUP_SLICE`] at a time, then the rest is queued. Mac only
 /// - `resume_run` {run_id}: finish an Export or Import that a quit or crash interrupted
 ///   ([`crate::library::Run`]), from the Photo it reached; queued when Argus starts
 pub const KINDS: &[&str] = &[
@@ -95,6 +98,7 @@ pub const KINDS: &[&str] = &[
     "rate_shoot",
     "check_shoot",
     "render_previews",
+    "compress_originals",
 ];
 
 /// The longest one `backup` job copies before it queues the rest.

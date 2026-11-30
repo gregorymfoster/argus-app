@@ -40,6 +40,9 @@ import { useUpdateToasts } from './ui/Updates';
 import { StatusBar, StatusSlotProvider } from './ui/StatusBar';
 import { checkForUpdates } from './data/updates';
 
+/** The shortest gap between two store toasts (see the toast effect in App). */
+const TOAST_GAP = 150;
+
 export function App() {
   const route = useRoute();
   useKeyEcho();
@@ -130,28 +133,31 @@ export function App() {
     if (LIVE && exportAfterLoad()) go({ name: 'export' });
   }, []);
 
-  // The store raises toasts; Sonner shows them, with Undo for batch changes. At most one
-  // per frame, the newest: Sonner commits each toast under flushSync, and a toast per key
-  // while ⌘Z is held down, with the Library's answers waiting to render, piled up past
-  // React's nested-update limit ("Maximum update depth exceeded", fuzz 2026-10-22).
-  const toastFrame = useRef<{ raf: number; t: typeof state.toast }>({ raf: 0, t: null });
+  // The store raises toasts; Sonner shows them, with Undo for batch changes. At most one every
+  // TOAST_GAP ms, the newest: Sonner commits each toast under flushSync, and a toast per key
+  // while ⌘Z is held piled up past React's nested-update limit ("Maximum update depth
+  // exceeded", fuzz 2026-10-22). One per animation frame wasn't enough: 200 flags then 400
+  // quick ⌘Zs still hit it (fuzz 2026-11-30, scripts/fuzz.mjs on 121 Photos).
+  const toastFrame = useRef<{ timer: number; last: number; t: typeof state.toast }>({ timer: 0, last: 0, t: null });
   useEffect(() => {
     const f = toastFrame.current;
     f.t = state.toast;
-    if (!f.t || f.raf) return;
-    f.raf = requestAnimationFrame(() => {
-      f.raf = 0;
+    if (!f.t || f.timer) return;
+    const show = () => {
+      f.timer = 0;
+      f.last = Date.now();
       const t = f.t;
       if (!t) return;
       const action = t.undo ? { label: 'Undo', onClick: () => dispatch({ type: 'undo' }) } : t.redo ? { label: 'Redo', onClick: () => dispatch({ type: 'redo' }) } : undefined;
       toast(t.text, { id: 'argus', action });
-    });
+    };
+    f.timer = window.setTimeout(show, Math.max(0, f.last + TOAST_GAP - Date.now()));
   }, [state.toast, dispatch]);
   useEffect(() => {
     const f = toastFrame.current;
     return () => {
-      cancelAnimationFrame(f.raf);
-      f.raf = 0;
+      clearTimeout(f.timer);
+      f.timer = 0;
     };
   }, []);
 

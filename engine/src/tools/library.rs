@@ -78,6 +78,12 @@ pub(super) fn specs() -> Vec<ToolSpec> {
             read_only: true,
         },
         ToolSpec {
+            name: "compress_originals",
+            description: "Keep the Library's RAW originals compressed on disk with macOS's own file compression, on the Queue (progress and ETA in list_jobs). Each file stays byte for byte the same ARW in every app; it is replaced only after the compressed copy reads back identical. Saves about 20% on uncompressed RAWs. Only originals copied into the Library; files read from elsewhere are never touched. shoot_id: just that Shoot. Mac only. Returns the queued job.",
+            input_schema: json!({ "type": "object", "properties": { "shoot_id": { "type": "integer" } } }),
+            read_only: false,
+        },
+        ToolSpec {
             name: "learn_edit_head",
             description: "Learn this Library's own Edit head from every RAW the person has exported: what Auto makes of each against the sliders they finished it with, on top of the head Argus ships. Auto uses it when the Edit head is on. Returns how many edits it learned from and the average offset from Auto it now adds.",
             input_schema: json!({ "type": "object", "properties": {} }),
@@ -232,6 +238,18 @@ impl Tools {
                 one(lib.estimate_import(folder, files.as_deref(), copy, a.raw_only)?)
             }
             "library_storage" => one(lib.storage()?),
+            "compress_originals" => {
+                if !cfg!(target_os = "macos") {
+                    return Err(Error("Disk compression works only on a Mac".into()));
+                }
+                let mut job = json!({});
+                if let Some(s) = args["shoot_id"].as_i64() {
+                    job["shoot_id"] = json!(s);
+                }
+                let (job_id, created) =
+                    crate::jobs::enqueue(&mut lib, "compress_originals", &job, None, None)?;
+                one(json!({ "job_id": job_id, "queued": created }))
+            }
             "learn_edit_head" => one(crate::edit_head::learn_library(&lib)?),
             "clear_cache" => one(lib.clear_cache()?),
             "library_settings" => {

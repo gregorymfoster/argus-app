@@ -84,6 +84,9 @@ fn resume_export(
             }
         }
         failed.extend(out["failed"].as_array().into_iter().flatten().cloned());
+        if failed.iter().any(|f| f["disk_full"] == true) {
+            break; // the rest would fail the same way
+        }
     }
     let _ = lib.job_progress(job.id, total as i64, total as i64);
     // The window sends the files to Apple Photos or Google Photos once the whole Export is

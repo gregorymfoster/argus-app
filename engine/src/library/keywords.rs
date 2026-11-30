@@ -305,11 +305,26 @@ impl Library {
             .iter()
             .filter(|k| k.facet != crate::naming::Facet::People)
         {
+            // The Library's own spelling, so `halloween` doesn't sit beside `Halloween`
+            // (small models change case from photo to photo; qwen3-vl 2B, 2026-11-29). The
+            // person's kept spelling wins, then the most used.
+            let path = k.path();
+            let spelled: String = tx
+                .query_row(
+                    "SELECT keyword FROM photo_keywords WHERE keyword = ?1 COLLATE NOCASE
+                     GROUP BY keyword ORDER BY SUM(state = 'kept') DESC, COUNT(*) DESC, keyword
+                     LIMIT 1",
+                    [&path],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(db_err)?
+                .unwrap_or(path);
             n += tx
                 .execute(
                     "INSERT INTO photo_keywords (photo_id, keyword, author, state, at)
                      VALUES (?1, ?2, 'ai', 'suggested', ?3) ON CONFLICT DO NOTHING",
-                    params![photo, k.path(), at],
+                    params![photo, spelled, at],
                 )
                 .map_err(db_err)?;
         }

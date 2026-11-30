@@ -421,6 +421,13 @@ pub trait Provider {
     fn ask(&self) -> Ask {
         Ask::All
     }
+
+    /// Whether a big Shoot is sent in parts of [`max_per_request`]: a model's context is
+    /// limited, the rules ([`crate::technical::Rules`]) aren't, and in parts they said their
+    /// one-line summary once per part ("No technically broken frames. No technically ...").
+    fn in_parts(&self) -> bool {
+        true
+    }
 }
 
 /// A model Provider asked only about the doubtful frames of a cull ([`Ask::Doubtful`]).
@@ -876,7 +883,7 @@ fn cull_sheet_in(
     memo: Option<&Memo>,
 ) -> Result<CullResult> {
     let max = max.max(2);
-    let chunks = if sheet.photos.len() <= max {
+    let chunks = if sheet.photos.len() <= max || !provider.in_parts() {
         vec![]
     } else {
         split_chunks(&sheet.photos, max)

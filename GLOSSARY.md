@@ -108,6 +108,10 @@ _Avoid_: Footer, activity center, tray
 A whole copy of a Library's database (Verdicts, Recipes, Looks), kept in the Library's `backups/` folder. Argus makes one a day and before every upgrade. Originals and previews are never in it. In the UI it is a "Database backup", to tell it from a Backup place.
 _Avoid_: Snapshot, archive
 
+**Disk compression**:
+macOS's own transparent file compression, which Argus applies to the RAW originals copied into a Library (ADR 0021, `compress_originals`). Each file stays byte for byte the same ARW in every app and takes about 20% less disk when it was an uncompressed RAW. Files read from elsewhere are never touched.
+_Avoid_: Archive, shrink, convert
+
 **Backup place**:
 A folder outside the Library, or the person's Google Drive, where Argus keeps a copy of it, such as an external disk, a network disk, or the Google Drive or iCloud Drive app's folder (ADR 0017). The copy has the Library's own layout and opens as a Library. Each place copies Edits only, Originals and edits, or Everything, and runs after each Import, daily, when connected, or by hand. It never deletes. Settings › Storage and backup lists the places. A place can also be the person's Google Drive itself, signed in once and uploaded through Drive's API, each file checked against Drive's MD5 (a **Google Drive place**, ADR 0020).
 _Avoid_: Destination, target, sync

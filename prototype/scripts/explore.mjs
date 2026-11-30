@@ -24,6 +24,9 @@ const bridge = spawn(bin, ['serve', '--library', library, '--port', '7868'], {
   stdio: ['ignore', 'ignore', 'inherit'],
   env: { ...process.env, ARGUS_PROVIDER: 'ollama', OLLAMA_HOST: '127.0.0.1:9', ARGUS_QUEUE: 'off' },
 });
+// A bridge left over from a killed run holds the port: this one would exit and the crawl
+// would quietly drive the old Library.
+bridge.on('exit', (code) => code && (console.error(`explore: argus serve exited (${code}); is port 7868 taken?`), process.exit(1)));
 const api = (p) => fetch(`http://127.0.0.1:7868${p}`).then((r) => r.json());
 for (let i = 0; ; i++) {
   try {
@@ -84,12 +87,11 @@ try {
     // The grid shows the edit: edited tiles swap their preview for the engine's edited preview.
     await p.waitForFunction(() => document.querySelectorAll('.tile img[src*="previews/edited/"]').length > 0, null, { timeout: 20000 }).catch(() => note('no tile shows its Auto edit'));
   });
-  // An AI cull with no model running must end in a plain message, not a hang.
+  // An AI cull from the toolbar with no model running ends, not hangs (the rules check needs
+  // none, so it finishes). The Agent chat that used to start it was removed 2026-11-28.
   await at('cull-no-model', null, async () => {
-    const box = p.locator('textarea').last();
-    await box.fill('Cull this shoot');
-    await box.press('Enter');
-    await p.waitForTimeout(8000);
+    await p.getByTestId('ai-cull').click();
+    await p.waitForFunction(() => !document.querySelector('[data-testid="ai-cull"]')?.textContent?.includes('Culling'), null, { timeout: 60000 }).catch(() => note('the AI cull never ended'));
   });
   // The Queue chip only shows while something is queued or running.
   await at('queue', null, async () => (await p.locator('[data-testid="queue"]').count()) && p.locator('[data-testid="queue"]').first().click());
@@ -107,7 +109,7 @@ try {
     }
   });
   await at('import', '#/import');
-  for (const s of ['general', 'library', 'import', 'export', 'ai', 'updates', 'keys']) {
+  for (const s of ['general', 'library', 'storage', 'ai', 'import', 'export', 'keys', 'updates']) {
     await at(`settings-${s}`, '#/cull', async () => {
       await p.evaluate((id) => window.dispatchEvent(new CustomEvent('argus:settings', { detail: id })), s);
       await p.waitForTimeout(500);

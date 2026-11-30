@@ -202,6 +202,14 @@ pub fn enqueue(
             format!("render_previews:{}", id("shoot_id").unwrap_or(0)),
             PRIORITY_PREVIEWS,
         ),
+        "compress_originals" => (
+            shoot("Compressing RAWs"),
+            format!(
+                "compress_originals:{}",
+                id("shoot_id").map_or("all".into(), |s| s.to_string())
+            ),
+            PRIORITY_OTHER,
+        ),
         _ => (
             shoot("AI cull"),
             format!(
@@ -342,8 +350,11 @@ pub(super) fn execute(tools: &Tools, job: &Job, compute: Compute) -> Result<Valu
                 &why,
                 Some(BACKUP_SLICE),
                 &|done, total| {
-                    let _ =
-                        progress.job_progress(id, (done / MB) as i64, total.div_ceil(MB) as i64);
+                    let _ = progress.job_progress(
+                        id,
+                        done.div_ceil(MB) as i64,
+                        total.div_ceil(MB) as i64,
+                    );
                 },
             )?;
             if !report.done {
@@ -360,6 +371,45 @@ pub(super) fn execute(tools: &Tools, job: &Job, compute: Compute) -> Result<Valu
                 )?;
             }
             serde_json::to_value(report).map_err(|e| Error(format!("backup: {e}")))
+        }
+        "compress_originals" => {
+            #[derive(Deserialize)]
+            struct A {
+                shoot_id: Option<ShootId>,
+            }
+            let a: A = args(job)?;
+            let lib = Library::open(tools.library())?;
+            let progress = Library::open(tools.library())?;
+            let id = job.id;
+            const MB: u64 = 1 << 20;
+            let report =
+                lib.compress_originals(a.shoot_id, compute, Some(BACKUP_SLICE), &|done, total| {
+                    let _ = progress.job_progress(
+                        id,
+                        done.div_ceil(MB) as i64,
+                        total.div_ceil(MB) as i64,
+                    );
+                })?;
+            // Every file failing is the job failing, so it shows in Work mode.
+            if report.compressed == 0 && !report.failed.is_empty() {
+                return Err(Error(format!(
+                    "Compressing RAWs failed for {} file{}; each is unchanged. First: {}",
+                    report.failed.len(),
+                    if report.failed.len() == 1 { "" } else { "s" },
+                    report.failed[0]
+                )));
+            }
+            if !report.done {
+                let mut lib = lib;
+                enqueue(
+                    &mut lib,
+                    "compress_originals",
+                    &job.args,
+                    Some(job.priority),
+                    Some(&format!("compress-rest:{}", job.id)),
+                )?;
+            }
+            serde_json::to_value(report).map_err(|e| Error(format!("compress: {e}")))
         }
         "render_previews" => {
             #[derive(Deserialize)]
@@ -448,7 +498,8 @@ pub(super) fn execute(tools: &Tools, job: &Job, compute: Compute) -> Result<Valu
             let id = job.id;
             const MB: u64 = 1 << 20;
             crate::meaning::download(&|done, total| {
-                let _ = progress.job_progress(id, (done / MB) as i64, total.div_ceil(MB) as i64);
+                let _ =
+                    progress.job_progress(id, done.div_ceil(MB) as i64, total.div_ceil(MB) as i64);
             })?;
             // Every Photo needs its vector before search can find it by meaning.
             let mut lib = Library::open(tools.library())?;

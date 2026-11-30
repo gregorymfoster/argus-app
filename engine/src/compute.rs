@@ -123,8 +123,19 @@ impl Compute {
 
     /// A thread pool for CPU work at this level; run work inside it with `install`.
     pub fn cpu_pool(self) -> crate::Result<rayon::ThreadPool> {
-        let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
-        let plan = self.cpu_plan(cores);
+        self.cpu_plan(cores()).pool()
+    }
+}
+
+/// Logical cores on this machine.
+pub fn cores() -> usize {
+    std::thread::available_parallelism().map_or(4, |n| n.get())
+}
+
+impl CpuPlan {
+    /// A thread pool with this plan's threads and priority; run work inside it with `install`.
+    pub fn pool(self) -> crate::Result<rayon::ThreadPool> {
+        let plan = self;
         rayon::ThreadPoolBuilder::new()
             .num_threads(plan.threads)
             .thread_name(|i| format!("argus-cpu-{i}"))

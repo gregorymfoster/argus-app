@@ -460,3 +460,23 @@ fn a_burst_is_tagged_once_and_its_frames_share_the_keywords() {
     );
     assert_eq!(keywords(&tools, ids[1]), keywords(&tools, ids[0]));
 }
+
+#[test]
+fn the_ai_reuses_the_librarys_spelling_of_a_keyword() {
+    // qwen3-vl 2B wrote Halloween on one photo and halloween on the next (Mac, 2026-11-29).
+    let (tmp, tools, ids, _) = setup();
+    let mut lib = argus_engine::library::Library::open(&tmp.path().join("lib")).unwrap();
+    let kw = |s: &str| argus_engine::naming::Keyword::parse(s).unwrap();
+    lib.suggest_tags(ids[0], None, &[kw("Events|Halloween")])
+        .unwrap();
+    lib.suggest_tags(
+        ids[1],
+        None,
+        &[kw("Events|halloween"), kw("Subjects|Costume")],
+    )
+    .unwrap();
+    lib.suggest_tags(ids[2], None, &[kw("Subjects|costume")])
+        .unwrap();
+    assert!(keywords(&tools, ids[1]).contains(&("Events|Halloween".into(), true)));
+    assert!(keywords(&tools, ids[2]).contains(&("Subjects|Costume".into(), true)));
+}

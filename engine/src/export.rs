@@ -165,8 +165,27 @@ pub fn file_name(item: &Item, naming: Naming, index: usize, total: usize, ext: &
     }
 }
 
+/// How a failure of a full export disk begins: the tool layer marks it `disk_full` and the
+/// Export stops there instead of failing every Photo left (2026-11-30 stress run).
+pub const DISK_FULL: &str = "The export folder's disk is full";
+
+/// Free space below which an Export doesn't start a Photo (ARGUS_FAKE_FREE_BYTES fakes it).
+const MIN_FREE: u64 = 16 << 20;
+
+/// A write that failed, said as a sentence: the folder, and what to do when it can't be fixed
+/// by trying again.
 fn io(path: &Path, e: std::io::Error) -> Error {
-    Error(format!("{}: {e}", path.display()))
+    use std::io::ErrorKind as K;
+    let folder = path.parent().unwrap_or(path).display();
+    Error(match e.kind() {
+        K::StorageFull | K::QuotaExceeded => {
+            format!("{DISK_FULL} ({folder}). Free up space or pick another folder")
+        }
+        K::PermissionDenied | K::ReadOnlyFilesystem => {
+            format!("Argus can't write to {folder} (not allowed). Pick another folder")
+        }
+        _ => format!("{}: {e}", path.display()),
+    })
 }
 
 /// Where a resumable Export writes a Photo ([`export_to`]).
@@ -338,6 +357,13 @@ pub fn export_to(
         opts.folder.clone()
     };
     std::fs::create_dir_all(folder).map_err(|e| io(folder, e))?;
+    // No room for even a small JPEG: say so before spending a render on it.
+    if crate::library::free_bytes(folder).is_some_and(|free| free < MIN_FREE) {
+        return Err(io(
+            &folder.join("x"),
+            std::io::Error::from(std::io::ErrorKind::StorageFull),
+        ));
+    }
     let original = Path::new(&item.photo.path);
     let stem_of = |ext: &str| {
         let name = file_name(item, opts.naming, index, total, ext);

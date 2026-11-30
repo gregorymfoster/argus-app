@@ -97,6 +97,11 @@ pub struct ImportReport {
     /// Mac sleeps): the Import stopped there and resumes when it is back.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub card_gone: bool,
+    /// The Library's disk filled up part way: the Import stopped there, with one failure
+    /// that says so ([`DISK_FULL`]) instead of one per remaining file. What came in stays;
+    /// importing again after freeing space skips it and adds the rest.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub disk_full: bool,
     /// Photos an interrupted Import had already brought in, when this one resumed it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resumed_with: Option<usize>,
@@ -277,6 +282,7 @@ pub(super) fn run(lib: &mut Library, folder: &Path, opts: &ImportOptions) -> Res
     let mut camera_previews = 0;
     let mut first_capture: Option<String> = earliest;
     let mut card_gone = false;
+    let mut disk_full: Option<String> = None;
     // Cancel (`cancel_import`) stops handing out files; what landed stays imported.
     let stop = task.stop_flag();
     std::thread::scope(|s| -> Result<()> {
@@ -362,11 +368,28 @@ pub(super) fn run(lib: &mut Library, folder: &Path, opts: &ImportOptions) -> Res
                     card_gone = true;
                     stop.store(true, Ordering::Relaxed);
                 }
+                // Out of space where the copies and previews go: stop, rather than try (and
+                // fail) every remaining file with "No space left on device (os error 28)"
+                // (2026-11-30 stress run: 117 such failures on a full disk).
+                Outcome::Failed(f) if no_room(&ctx.root, &f.file) => {
+                    stop.store(true, Ordering::Relaxed);
+                    disk_full.get_or_insert(f.file);
+                }
                 Outcome::Failed(f) => failed.push(f),
             }
         }
         Ok(())
     })?;
+    // Said once, after the workers still in flight have landed what they had.
+    if let Some(file) = &disk_full {
+        failed.push(ImportFailure {
+            file: file.clone(),
+            error: format!(
+                "{DISK_FULL}: Import stopped after {imported} of {} photos. Free up space and import again; Argus skips the ones it has",
+                files.len()
+            ),
+        });
+    }
     // Greg's naming rule: the Shoot's date first, no spaces (`2026-10-18_Boat-Trip`).
     // Added to an existing Shoot, it keeps the name the person gave it; a resumed Import
     // keeps the unique name its Shoot was made with.
@@ -437,6 +460,7 @@ pub(super) fn run(lib: &mut Library, folder: &Path, opts: &ImportOptions) -> Res
         failed,
         damaged,
         card_gone,
+        disk_full: disk_full.is_some(),
         resumed_with: opts.resume.is_some().then_some(already),
         scan_ms,
         process_ms: ms(t1),
@@ -575,6 +599,16 @@ fn originals_dir(root: &Path, shoot_name: &str) -> Result<PathBuf> {
     Ok(dir)
 }
 
+/// How an Import stopped by a full disk begins its one failure ([`ImportReport::disk_full`]).
+pub const DISK_FULL: &str = "The Library's disk is full";
+
+/// Whether the Library's disk has no room left for `file` (its size and 64 MB to spare for
+/// its previews and the database), judged after a file failed.
+fn no_room(root: &Path, file: &str) -> bool {
+    let need = std::fs::metadata(file).map_or(0, |m| m.len()) + (64 << 20);
+    super::storage::free_bytes(root).is_some_and(|free| free < need)
+}
+
 fn process(path: &Path, jpeg: Option<&Path>, ctx: &Ctx) -> Outcome {
     match try_process(path, jpeg, ctx) {
         Ok(Some(it)) => Outcome::Imported(Box::new(it)),
@@ -605,6 +639,11 @@ fn try_process(path: &Path, jpeg: Option<&Path>, ctx: &Ctx) -> Result<Option<Ite
         .to_string_lossy()
         .into_owned();
     let original = match &ctx.copy_dir {
+        // Checked before writing, so a full disk fails here and not with half a copy that
+        // takes the last bytes the database and other apps needed.
+        Some(_) if no_room(&ctx.root, &path.to_string_lossy()) => {
+            return Err(Error(DISK_FULL.into()))
+        }
         Some(dir) => copy_verified(&data, &hash, dir, &file_name)?,
         None => path.to_path_buf(),
     };

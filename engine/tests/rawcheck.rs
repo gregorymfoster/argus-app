@@ -111,3 +111,36 @@ fn files_that_are_not_tiff_are_left_to_rawler() {
     std::fs::write(&p, b"FUJIFILMCCD-RAW 0201").unwrap();
     assert!(rawcheck::check(&p).is_ok());
 }
+
+/// A RAW cut off partway (a copy that didn't finish, or a card pulled mid-write) fails as a
+/// sentence a person can act on, not rawler's "decompress_16le(): buffer too short"
+/// (2026-11-30 stress card). Every sample, cut at 90% and at half.
+#[test]
+fn a_raw_cut_short_says_it_ends_early() {
+    let dir = tempfile::tempdir().unwrap();
+    for src in raws() {
+        let b = std::fs::read(&src).unwrap();
+        for keep in [b.len() / 2, b.len() * 9 / 10] {
+            let cut = dir.path().join("CUT.ARW");
+            std::fs::write(&cut, &b[..keep]).unwrap();
+            let e = rawcheck::check(&cut).expect_err("the check catches it").0;
+            assert!(
+                e.starts_with("damaged file: it ends early"),
+                "{}: {e}",
+                src.display()
+            );
+            let e = decode(&cut).err().expect("decode refuses it").0;
+            assert!(e.starts_with("damaged file: it ends early"), "{e}");
+        }
+    }
+    // The Import dialog's scan counts it as damaged before anything is copied.
+    if raws().is_empty() {
+        return;
+    }
+    let tools = argus_engine::tools::Tools::new(dir.path().join("lib"));
+    let parts = tools
+        .call("scan_folder", serde_json::json!({ "folder": dir.path() }))
+        .unwrap();
+    let scan = format!("{parts:?}");
+    assert!(scan.contains("it ends early"), "{scan}");
+}

@@ -239,6 +239,11 @@ fn export_photos(lib: &Library, a: ExportPhotos) -> Result<Vec<Part>> {
                 }
                 exported.push(x)
             }
+            // A full disk fails every Photo after it too: stop at the first.
+            Err(e) if e.0.starts_with(export::DISK_FULL) => {
+                failed.push(json!({ "photo_id": photo.id, "error": e.0, "disk_full": true }));
+                break;
+            }
             Err(e) => failed.push(json!({ "photo_id": photo.id, "error": e.to_string() })),
         }
     }

@@ -30,6 +30,9 @@ const bridge = spawn(bin, ['serve', '--library', library, '--port', String(PORT)
   stdio: ['ignore', 'ignore', 'inherit'],
   env: { ...process.env, ARGUS_PROVIDER: 'ollama', OLLAMA_HOST: '127.0.0.1:9', ARGUS_QUEUE: 'off' },
 });
+// A bridge left over from a killed run holds the port: this one would exit and the fuzz
+// would quietly drive the old Library.
+bridge.on('exit', (code) => code && (console.error(`fuzz: argus serve exited (${code}); is port ${PORT} taken?`), process.exit(1)));
 const api = (p) => fetch(`http://127.0.0.1:${PORT}${p}`).then((r) => r.json());
 for (let i = 0; ; i++) {
   try {
@@ -97,7 +100,7 @@ try {
   p.on('requestfailed', wrote);
   p.on('response', async (r) => {
     if (!r.url().includes('/api/') || r.ok()) return;
-    note(`${r.status()} ${new URL(r.url()).pathname}: ${(await r.text().catch(() => '')).slice(0, 160)}`);
+    note(`${r.status()} ${new URL(r.url()).pathname} ${(r.request().postData() ?? '').slice(0, 120)}: ${(await r.text().catch(() => '')).slice(0, 160)}`);
   });
   await p.goto(`http://localhost:5189/?library=live#/cull`);
   await p.waitForSelector('.tile');

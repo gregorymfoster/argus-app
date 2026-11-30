@@ -8,6 +8,7 @@
 //! read; everything Argus makes lives inside the Library folder.
 
 mod backup;
+mod compress;
 mod facts;
 mod import;
 mod jobs;
@@ -66,8 +67,8 @@ pub use scan::{find_cards, is_on_card, Card, Scan, ScanShoot, ScannedPhoto};
 pub use search::{Album, Hit as SearchHit};
 pub use shoots::{MoveTo, PhotoMoveReport, RenameReport};
 pub use storage::{
-    move_library, move_library_via, ImportEstimate, MissingOriginal, MoveReport, RebuildReport,
-    RelinkReport, Settings, Storage, Usage,
+    free_bytes, move_library, move_library_via, ImportEstimate, MissingOriginal, MoveReport,
+    RebuildReport, RelinkReport, Settings, Storage, Usage,
 };
 pub use suggestions::Suggestion;
 pub use undo::UndoReport;

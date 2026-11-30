@@ -41,6 +41,8 @@ interface Run {
   started: number;
   current?: string;
   failed: { file: string; error: string }[];
+  /** The export disk filled up: the Export stopped there, and this says so (engine DISK_FULL). */
+  full?: string;
   finished: boolean;
   cancelled: boolean;
   folder?: string;
@@ -62,8 +64,13 @@ function ExportDone() {
     <div className="export-toast" aria-live="polite">
       <div className="export-done faint" data-testid="export-status">
         {!r.cancelled && !r.failed.length && <img className="empty-art" src={EMPTY_ART.done} alt="" />}
-        <span>{`${r.cancelled ? 'Stopped. ' : 'Done. '}${ok} ${ok === 1 ? 'file' : 'files'} in ${r.folder ?? 'the export folder'}`}</span>
+        <span>{`${r.cancelled || r.full ? 'Stopped. ' : 'Done. '}${ok} ${ok === 1 ? 'file' : 'files'} in ${r.folder ?? 'the export folder'}`}</span>
       </div>
+      {r.full && (
+        <div style={{ fontSize: 11.5, color: 'var(--reject)' }} data-testid="export-full">
+          {r.full}.
+        </div>
+      )}
       {r.failed.slice(0, 3).map((f) => (
         <div key={f.file} className="mono" style={{ fontSize: 11.5, color: 'var(--reject)' }}>
           {f.file}: {f.error}
@@ -77,12 +84,14 @@ function ExportDone() {
 /** The result, once it ends. While it runs it shows with the rest of the background work. */
 function showDone() {
   const r = run!;
-  const title = r.cancelled ? 'Export stopped' : r.failed.length ? `Exported with ${r.failed.length} failed` : `Exported ${r.done - r.failed.length}`;
+  const title = r.full ? 'Export stopped: the disk is full' : r.cancelled ? 'Export stopped' : r.failed.length ? `Exported with ${r.failed.length} failed` : `Exported ${r.done - r.failed.length}`;
   const folder = r.folder;
   toast(title, {
     id: 'export',
     description: <ExportDone />,
-    duration: 10000,
+    // A failure stays until it is read, as Import's does.
+    duration: r.full || r.failed.length ? Infinity : 10000,
+    closeButton: true,
     action: LIVE && folder ? { label: 'Show in Finder', onClick: () => void reveal(folder) } : undefined,
   });
 }
@@ -126,13 +135,19 @@ async function startExport(photos: Photo[], s: Settings) {
   let next = 0;
   const one = async (i: number) => {
     const p = photos[i];
+    let full = false;
     r.current = p.file;
     update();
     work.update({ detail: p.file });
     if (LIVE) {
       try {
-        const out = await call<{ exported: { path: string; bytes?: number; width?: number; height?: number }[]; failed: { error: string }[] }>('export_photos', { ...exportArgs(s, Number(p.id), i + 1, total), ...(runId ? { run_id: runId } : {}) });
-        if (out.failed.length) r.failed.push({ file: p.file, error: out.failed[0].error });
+        const out = await call<{ exported: { path: string; bytes?: number; width?: number; height?: number }[]; failed: { error: string; disk_full?: boolean }[] }>('export_photos', { ...exportArgs(s, Number(p.id), i + 1, total), ...(runId ? { run_id: runId } : {}) });
+        // A full disk would fail every Photo left the same way: stop, and say it once.
+        if (out.failed[0]?.disk_full) {
+          r.full ??= out.failed[0].error;
+          full = true;
+        }
+        else if (out.failed.length) r.failed.push({ file: p.file, error: out.failed[0].error });
         const x = out.exported[0];
         if (x?.bytes && x.width && x.height) learn(s, x.bytes, x.width * x.height);
         const path = x?.path;
@@ -145,12 +160,13 @@ async function startExport(photos: Photo[], s: Settings) {
       // Dummy data: a pretend export; checks slow it down to watch it run.
       await new Promise((res) => setTimeout(res, (window as { __argusExportDelay?: number }).__argusExportDelay ?? 90));
     }
-    r.done += 1;
+    if (!full) r.done += 1;
     update();
     work.update({ done: r.done });
   };
   const lane = async () => {
     while (next < total) {
+      if (r.full) return;
       if (stop) {
         r.cancelled = true;
         return;
@@ -162,7 +178,7 @@ async function startExport(photos: Photo[], s: Settings) {
   if (LIVE && paths.length) void call('enqueue_job', { kind: 'learn_edits', args: {}, dedupe_key: 'learn_edits' }).catch(() => {});
   r.finished = true;
   r.current = undefined;
-  if (runId) await call('finish_run', { run_id: runId, stopped: r.cancelled }).catch(() => {});
+  if (runId) await call('finish_run', { run_id: runId, stopped: r.cancelled || !!r.full }).catch(() => {});
   update();
   work.end();
   showDone();

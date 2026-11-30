@@ -39,7 +39,8 @@ pub struct ScannedPhoto {
     /// RAW as one Photo (or skips it, `raw_only`).
     pub jpeg: Option<PathBuf>,
     /// Why the file can't be imported, when its first bytes aren't a photo's
-    /// ([`crate::rawcheck::sniff`]): damaged on the card. Import would fail it.
+    /// ([`crate::rawcheck::sniff`]) or a RAW's headers are broken or it was cut short
+    /// ([`crate::rawcheck::check`]): damaged on the card. Import would fail it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub damaged: Option<String>,
 }
@@ -161,6 +162,13 @@ pub(super) fn run(lib: &Library, folder: &Path) -> Result<Scan> {
                 .as_ref()
                 .ok()
                 .and_then(|b| crate::rawcheck::sniff(path, &b[..b.len().min(16)]).err())
+                // A RAW cut short or with a broken header fails Import too; a few small
+                // reads of its headers find it here, so the dialog counts it up front.
+                .or_else(|| {
+                    (kind_of(path) == Some("raw"))
+                        .then(|| crate::rawcheck::check(path).err())
+                        .flatten()
+                })
                 .map(|e| e.0);
             let exif = prefix.map(|b| Exif::read(&b)).unwrap_or_default();
             // Same fallback as Import, so the two agree on capture time.
