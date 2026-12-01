@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { useHotkeys } from 'react-hotkeys-hook';
+import { useHotkeys } from '@/ui/hotkeys';
 import { Bandage, Copy, Crop as CropIcon, History, Layers, SlidersHorizontal, SquareDashedMousePointer } from 'lucide-react';
 import { PHOTOS, PHOTO_BY_ID } from '../data/dummy';
 import type { Crop, LocalAdjust, NumKey, Recipe, Spot, Version } from '../domain/types';
@@ -32,6 +32,7 @@ import { Button } from '@/components/ui/button';
 import { longEdge, useNeed, useZoomPan } from '../ui/zoomPan';
 import { Navigator, ZoomReadout } from '../ui/Navigator';
 import { useSettingsKeys } from '../ui/PasteSettings';
+import { sideways, useRotateKeys } from '../ui/rotate';
 import { useCreatePresetKey } from '../ui/CreatePreset';
 import { brushRadius, useDepth, type Refine } from '../ui/LensBlur';
 
@@ -291,6 +292,7 @@ export function EditScreen({ id }: { id: string }) {
     dispatch({ type: 'recipe/set', id: p.id, recipe: v.recipe, label: `Restored v${v.n}`, by: 'you' });
   };
   useSettingsKeys(p.id, []);
+  useRotateKeys(p.id, []);
   useCreatePresetKey(p.id, recipe);
   const auto = () => {
     // Says which Quick fixes Auto added; each shows as a ticked chip a click takes off.
@@ -351,15 +353,19 @@ export function EditScreen({ id }: { id: string }) {
     live = { ...live, global };
   }
   const crop = placing?.crop ?? recipe.crop ?? FULL;
-  if (tab === 'crop') live = { ...live, crop: { ...FULL, angle: crop.angle } };
+  // Crop shows the whole frame, turned as the Photo is rotated (⌘[ ⌘]).
+  if (tab === 'crop') live = { ...live, crop: { ...FULL, angle: crop.angle, ...(crop.turns ? { turns: crop.turns } : {}) } };
   // Spots sit on the whole upright frame, so Heal shows it uncropped; so does Lens Blur's
   // depth view and Refine brush, since the depth map covers the whole frame.
   const lensOn = tab === 'edit' && (recipe.lensBlur?.amount ?? 0) > 0;
   const wholeFrame = lensOn && (depthView || refine !== 'off');
-  if (tab === 'heal' || wholeFrame) live = { ...live, crop: undefined };
+  // Masks are drawn on the whole upright frame too, so on a rotated Photo Masking shows it
+  // upright, where its handles and brush land true.
+  const uprightMasks = tab === 'masking' && !!recipe.crop?.turns;
+  if (tab === 'heal' || wholeFrame || uprightMasks) live = { ...live, crop: undefined };
   const render = useLiveRender(p.id, loaded ? live : null, LIVE);
   const depth = useDepth(p.id, recipe.lensBlur, lensOn);
-  const engineMasks = useEngineMasks(p.id, recipe.local, LIVE && (masks || brush || tab === 'masking'));
+  const engineMasks = useEngineMasks(p.id, recipe.local, LIVE && (masks || brush || tab === 'masking'), uprightMasks);
   const selLocal = tab === 'masking' ? recipe.local.find((l) => l.id === selMask) : undefined;
   const placed = selLocal && placing?.local?.id === selLocal.id ? placing.local : selLocal;
   // Handles place the selected component of a combined Mask, or the Mask itself.
@@ -510,7 +516,7 @@ export function EditScreen({ id }: { id: string }) {
     </Navigator>
     <div className="dev-scroll" role="tabpanel" aria-label={tab}>
       {tab === 'edit' && <EditPanel key={p.id} photo={p} recipe={recipe} look={state.look} versions={versions.length} shown={shown} onShown={setShown} onHover={setHover} onAuto={auto} onPick={(label, then) => setPicking({ label, then })} takes={takesPanel} lensBlur={{ visualize: depthView, onVisualize: setDepthView, refine, onRefine: setRefine, size: refineSize, onSize: setRefineSize, depth }} />}
-      {tab === 'crop' && <CropPanel photoId={p.id} recipe={recipe} frame={frame} />}
+      {tab === 'crop' && <CropPanel photoId={p.id} recipe={recipe} frame={sideways(recipe) ? 1 / frame : frame} />}
       {tab === 'heal' && <HealPanel photoId={p.id} recipe={recipe} sel={selSpot} onSel={setSelSpot} brush={healBrush} onBrush={setHealBrush} onRepick={(id) => void repick(id)} />}
       {tab === 'masking' && <MaskingPanel photo={p} recipe={recipe} overlay={masks} onOverlay={setMasks} sel={selMask} onSel={(id) => (setSelMask(id), setSelPart(null))} brush={brush} onBrush={setBrush} part={selPart} onPart={setSelPart} onPick={(label, then) => setPicking({ label, then })} />}
       {tab === 'presets' && <PresetsPanel photo={p} recipe={recipe} look={state.look} onHover={setHover} onSet={setFromPreset} onAuto={auto} />}

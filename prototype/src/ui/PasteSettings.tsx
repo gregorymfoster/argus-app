@@ -4,7 +4,7 @@
 // Live, every paste is one `paste_settings` batch in the Library, so ⌘Z undoes it.
 
 import { useEffect, useRef, useState } from 'react';
-import { useHotkeys } from 'react-hotkeys-hook';
+import { useHotkeys } from '@/ui/hotkeys';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';

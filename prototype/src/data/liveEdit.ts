@@ -166,11 +166,11 @@ async function toAlpha(jpeg: string): Promise<string> {
 const maskCache = new Map<string, Promise<string>>();
 
 /** The engine's own Mask (view_mask weights) for one Photo, cached by its description. */
-function engineMask(photoId: string, mask: MaskRef): Promise<string> {
-  const key = `${photoId}:${JSON.stringify(mask)}`;
+function engineMask(photoId: string, mask: MaskRef, whole: boolean): Promise<string> {
+  const key = `${photoId}:${whole}:${JSON.stringify(mask)}`;
   let p = maskCache.get(key);
   if (!p) {
-    p = call<Rendered>('view_mask', { photo_id: Number(photoId), mask, long_edge: MASK_EDGE, as: 'weights' }).then((r) => toAlpha(r.images[0]));
+    p = call<Rendered>('view_mask', { photo_id: Number(photoId), mask, long_edge: MASK_EDGE, as: 'weights', whole }).then((r) => toAlpha(r.images[0]));
     p.catch(() => maskCache.delete(key));
     maskCache.set(key, p);
   }
@@ -181,20 +181,20 @@ function engineMask(photoId: string, mask: MaskRef): Promise<string> {
  * The real Masks of `locals`, as alpha images keyed by local id, for tinting over the
  * engine's render. Only fetched while `enabled` (Masks shown); a Mask that fails is left out.
  */
-export function useEngineMasks(photoId: string, locals: LocalAdjust[], enabled: boolean) {
+export function useEngineMasks(photoId: string, locals: LocalAdjust[], enabled: boolean, whole = false) {
   const [masks, setMasks] = useState<Record<string, string>>({});
   const json = JSON.stringify(locals.map((l) => [l.id, l.mask]));
   useEffect(() => {
     if (!enabled) return;
     let on = true;
     const list = JSON.parse(json) as [string, MaskRef][];
-    Promise.all(list.map(([id, m]) => engineMask(photoId, m).then((url) => [id, url] as const, () => null))).then((got) => {
+    Promise.all(list.map(([id, m]) => engineMask(photoId, m, whole).then((url) => [id, url] as const, () => null))).then((got) => {
       if (on) setMasks(Object.fromEntries(got.filter((g) => g !== null)));
     });
     return () => {
       on = false;
     };
-  }, [photoId, json, enabled]);
+  }, [photoId, json, enabled, whole]);
   return masks;
 }
 

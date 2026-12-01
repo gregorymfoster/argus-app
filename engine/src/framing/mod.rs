@@ -103,7 +103,7 @@ pub fn propose_with(
     let mut frames: Vec<Option<Frame>> = Vec::with_capacity(photos.len());
     for p in &photos {
         let r = lib.current_recipe(p.id)?;
-        if !r.crop.is_identity() {
+        if r.crop.is_framed() {
             frames.push(Some(kept(p.id, "already cropped")));
         } else {
             frames.push(None);
@@ -230,6 +230,7 @@ pub fn to_crop(angle: f64, rect: Option<compose::Rect>, w: f64, h: f64) -> Crop 
     let side = (r.w / k).min(1.0);
     let at = |v: f64| ((v - (1.0 - k) / 2.0) / k).clamp(0.0, 1.0 - side);
     Crop {
+        turns: 0,
         angle,
         x: at(r.x),
         y: at(r.y),
@@ -241,7 +242,7 @@ pub fn to_crop(angle: f64, rect: Option<compose::Rect>, w: f64, h: f64) -> Crop 
 
 fn render(lib: &Library, p: &Photo, crop: &Crop, edge: usize) -> Result<Vec<u8>> {
     let mut r = lib.current_recipe(p.id)?;
-    r.crop = *crop;
+    r.crop = crop.on_turned(r.crop.turns);
     let shown = lib.with_look(p, &r)?;
     crate::render::encode_jpeg(&crate::render::render_in(lib, p, &shown, Some(edge))?, 82)
 }
@@ -269,12 +270,13 @@ pub fn apply(lib: &mut Library, items: &[(PhotoId, Crop)], batch: BatchId) -> Re
             continue;
         }
         let mut r = lib.current_recipe(id)?;
-        if !r.crop.is_identity() {
+        if r.crop.is_framed() {
             skipped.push(skip("already cropped"));
             continue;
         }
-        r.crop = crop.clamped();
-        if r.crop.is_identity() {
+        // Proposals are measured on the upright Photo; a rotated one gets them turned.
+        r.crop = crop.clamped().on_turned(r.crop.turns);
+        if !r.crop.is_framed() {
             skipped.push(skip("nothing to change"));
             continue;
         }
@@ -290,5 +292,30 @@ pub fn apply(lib: &mut Library, items: &[(PhotoId, Crop)], batch: BatchId) -> Re
         batch_id: batch,
         applied,
         skipped,
+    })
+}
+
+/// What [`rotate`] did.
+#[derive(Debug, Clone, Serialize)]
+pub struct Rotated {
+    pub batch_id: BatchId,
+    pub rotated: Vec<PhotoId>,
+}
+
+/// Lightroom's Rotate Left / Right on each of `ids`: `by` quarter turns, positive clockwise,
+/// each Photo's crop turning with it, all in `batch` (one Undo). Changes nothing else.
+pub fn rotate(lib: &mut Library, ids: &[PhotoId], by: i32, batch: BatchId) -> Result<Rotated> {
+    let author = lib.batch_author(batch)?;
+    let mut rotated = Vec::new();
+    for &id in ids {
+        lib.find_photo(id)?;
+        let mut r = lib.current_recipe(id)?;
+        r.crop = r.crop.clamped().rotated(by);
+        lib.write_recipe(id, &r.to_value(), author, Some(batch))?;
+        rotated.push(id);
+    }
+    Ok(Rotated {
+        batch_id: batch,
+        rotated,
     })
 }

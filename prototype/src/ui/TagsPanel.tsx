@@ -4,7 +4,7 @@
 // never guessed: the faces the models found show as unnamed circles to name.
 
 import { useEffect, useRef, useState } from 'react';
-import { useHotkeys } from 'react-hotkeys-hook';
+import { useHotkeys } from '@/ui/hotkeys';
 import { Plus, Sparkles, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Kbd } from './kit';

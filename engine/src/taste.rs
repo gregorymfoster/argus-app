@@ -3,18 +3,23 @@
 //! which a local model calls reliably; whether a sound frame is one the person keeps is taste,
 //! where Qwen ranked Greg's keepers at chance (Greg 2026-10-20, docs/research/cull-taste.md).
 //!
-//! Taste here is the faces, and the person's own flags once there are enough of them. On his
-//! clean 2026-10-10 card, how much the main faces smile and whether any looks off
-//! ([`eyes::awkward`]) ranked his keepers at AUC .65, where Qwen's stars scored .54 and Claude
-//! Opus's .66. Sharpness and exposure didn't rank keepers at all; they are technical, so they
-//! stay with the model's stage. A frame without a readable face scores [`NO_FACES`], so a
-//! Shoot with no people and no flags to learn from gets level stars rather than invented ones.
+//! Taste here is the faces and a [`Head`], given equal weight. On his clean 2026-10-10 card, how
+//! much the main faces smile and whether any looks off ([`eyes::awkward`]) ranked his keepers
+//! at AUC .65, where Qwen's stars scored .54 and Claude Opus's .66. Sharpness and exposure
+//! didn't rank keepers at all; they are technical, so they stay with the model's stage.
 //!
 //! The [`Head`] learns from every Pick and Reject the person made themselves: the direction in
 //! the image embedding from what they reject to what they pick. Trained on his four other bench
 //! Shoots, it lifted the faces' AUC on 2026-10-10 from .65 to .69 and his share of the Best
 //! Photos from 38% to 77%; trained on the first 80 frames he flagged of the card itself, .74
-//! (`bench/taste_head.py`, docs/research/taste-head.md).
+//! (`bench/taste_head.py`, docs/research/taste-head.md). Until the person has flagged enough,
+//! the [`Head::built_in`] one, learnt from Greg's own culls, stands in.
+//!
+//! A frame without a readable face takes the head's score in the faces' place, on the face
+//! frames' scale ([`fill_faces`]). When the faces alone were taste, every such frame scored the
+//! same, so a landscape or an animal could never pass 3 stars (a friend, 2026-11-30); on nine
+//! Lightroom days where Greg culled scenes, his share of keepers without people was 40% and
+//! their share of 4 and 5 stars went from 0% to 39% (docs/research/scene-taste.md).
 //!
 //! Each stage fills only what the one before left empty, so a model asked for the whole cull
 //! (a harness variant's own prompt, [`crate::cull::Taste::Model`]) keeps its own stars.
@@ -25,32 +30,35 @@ use crate::library::{Author, Library, PhotoFilter, ShootId, Verdict};
 use crate::Result;
 use std::collections::HashMap;
 
-/// Taste of a frame with no main face: between a frame where someone looks off and one where
-/// everyone smiles.
+/// The faces' [`score`] of a frame with no main face, where nothing better is known: between a
+/// frame where someone looks off and one where everyone smiles.
 pub const NO_FACES: f32 = 0.0;
 
 /// How likely the person keeps a frame, from -1 to 1: the main faces' mean smile minus the share
 /// of them that look off. [`NO_FACES`] when no main face was read.
 pub fn score(facts: &Facts) -> f32 {
+    faces(facts).unwrap_or(NO_FACES)
+}
+
+/// The faces' [`score`], or None when no main face was read.
+fn faces(facts: &Facts) -> Option<f32> {
     let reads = facts.get("eyes").map(eyes::read).unwrap_or_default();
     let main = eyes::main_faces(&reads);
     if main.is_empty() {
-        return NO_FACES;
+        return None;
     }
     let n = main.len() as f32;
     let smile = main.iter().map(|r| eyes::smile(r)).sum::<f32>() / n;
     let off = main.iter().filter(|r| !eyes::awkward(r).is_empty()).count() as f32 / n;
-    smile - off
+    Some(smile - off)
 }
 
 /// Each frame's taste for a cull of `shoot` (`facts` in its Photos' order, with "eyes" and
-/// "embedding"): the faces' [`score`], or, once the person has flagged enough to learn from,
-/// the faces and the [`Head`] given equal weight.
+/// "embedding"): the faces ([`fill_faces`]) and the [`Head`] given equal weight. The head is the
+/// person's own once they have flagged enough to learn from, else [`Head::built_in`].
 pub fn scores(lib: &Library, shoot: ShootId, facts: &[Facts]) -> Result<Vec<f32>> {
-    let faces: Vec<f32> = facts.iter().map(score).collect();
-    let Some(head) = Head::learn(&flags(lib)?, shoot) else {
-        return Ok(faces);
-    };
+    let learnt = Head::learn(&flags(lib)?, shoot);
+    let head = learnt.as_ref().unwrap_or_else(|| Head::built_in());
     let vectors: Vec<Option<Vec<f32>>> = facts
         .iter()
         .map(|f| f.get("embedding").and_then(embedding::vector))
@@ -63,7 +71,39 @@ pub fn scores(lib: &Library, shoot: ShootId, facts: &[Facts]) -> Result<Vec<f32>
                 .map_or(f32::NAN, |v| head.score(&centred(v, &mean)))
         })
         .collect();
-    Ok(blend(&faces, &learned))
+    let read: Vec<Option<f32>> = facts.iter().map(faces).collect();
+    Ok(blend(&fill_faces(&read, &learned), &learned))
+}
+
+/// The faces' taste for every frame: a frame without a readable face (None) takes the head's
+/// score (`head`) in its place, standardised over those frames and set on the face frames'
+/// mean and spread, so frames without people reach the top and the bottom as often as frames
+/// with them. A Shoot with no faces at all takes the head's standard scores; a frame the head
+/// can't score either (NaN) sits at the face frames' mean, [`NO_FACES`] when there are none.
+pub fn fill_faces(faces: &[Option<f32>], head: &[f32]) -> Vec<f32> {
+    let seen: Vec<f32> = faces.iter().flatten().copied().collect();
+    let n = seen.len().max(1) as f32;
+    let m = if seen.is_empty() {
+        NO_FACES
+    } else {
+        seen.iter().sum::<f32>() / n
+    };
+    let sd = if seen.is_empty() {
+        1.0
+    } else {
+        (seen.iter().map(|x| (x - m).powi(2)).sum::<f32>() / n).sqrt()
+    };
+    let blank: Vec<f32> = faces
+        .iter()
+        .zip(head)
+        .map(|(f, &h)| if f.is_none() { h } else { f32::NAN })
+        .collect();
+    let z = standard(&blank);
+    faces
+        .iter()
+        .zip(&z)
+        .map(|(f, &z)| f.unwrap_or(m + sd * z))
+        .collect()
 }
 
 /// Two tastes in equal measure: each as standard scores within the Shoot, summed. A taste that
@@ -120,6 +160,27 @@ pub struct Head {
 }
 
 impl Head {
+    /// The head a cull uses until the person has flagged enough for their own: the direction
+    /// from what Greg left unpicked to what he picked over 11 of his Lightroom days (1,385
+    /// frames, people and scenes; `bench/scene_taste.py --export`). Held out by day, it ranks
+    /// his keepers among frames without people at AUC .61 and lifts the whole cull's from .56 to
+    /// .63 on his scene days and .56 to .60 on the people Shoots (docs/research/scene-taste.md).
+    pub fn built_in() -> &'static Head {
+        static HEAD: std::sync::OnceLock<Head> = std::sync::OnceLock::new();
+        HEAD.get_or_init(|| {
+            #[derive(serde::Deserialize)]
+            struct File {
+                direction: Vec<f32>,
+            }
+            let f: File = serde_json::from_str(include_str!("taste_prior.json"))
+                .expect("taste_prior.json parses");
+            assert_eq!(f.direction.len(), embedding::DIMS, "taste_prior.json dims");
+            Head {
+                direction: f.direction,
+            }
+        })
+    }
+
     /// The head for a cull of `shoot`, or None when neither the other Shoots nor this one hold
     /// [`MIN_FLAGS`] Picks and Rejects.
     pub fn learn(flags: &[Flag], shoot: ShootId) -> Option<Head> {

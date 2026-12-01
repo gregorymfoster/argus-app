@@ -146,8 +146,9 @@ CALIBRATION: calibration.shadowsTint -100..100 (+ magenta); calibration.<red|gre
 LENS BLUR (Lightroom's, from a depth model; nothing is generated): lensBlur.amount 0..100 (0 = off; 40-60 reads as a fast prime, 100 is very shallow), lensBlur.boost 0..100 (default 50, how much out-of-focus highlights bloom), lensBlur.bokeh \"circle\" | \"bubble\" | \"blade\" | \"ring\", lensBlur.focus [from, to] on depth 0 (farthest) .. 100 (nearest), or null to focus on the subject (the default); lensBlur.focusBrush and lensBlur.blurBrush take brush dots [{x, y, r}] to keep areas sharp or blur them. view_depth shows the depth map, the focal range and the range around a point. \
 RETOUCH: skin (natural smoothing of every person's skin), eyes (brighter, crisper eyes) and teeth (whiter teeth), 0..100, found by local models. \
 correction.exposure (stops) and correction.wbK (Kelvin) for the per-Photo baseline under a Look, and correction.face (stops of light on faces). \
+crop.turns rotates (Lightroom's Rotate Left / Right) in quarter turns clockwise, 0..3, before the rest; \
 crop.angle straightens in degrees (-45..45, + turns clockwise); crop.x, crop.y, crop.w, crop.h crop as fractions 0..1 of the \
-straightened frame (never shows empty corners). \
+rotated, straightened frame (never shows empty corners). To rotate several Photos use rotate_photos. \
 For changes to one region (the sky, a face, a drawn area) use add_mask. Check the result with render_photo.";
 
 #[derive(Deserialize)]

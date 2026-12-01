@@ -6,7 +6,7 @@
 //! A run is safe to kill at any point: an interrupted file is still its original, a leftover
 //! temporary copy is removed by the next try, and compressed files are skipped.
 
-use super::{resolve_path, Library, ShootId};
+use super::{db_err, resolve_path, Library, ShootId};
 use crate::compute::{Compute, CpuPlan, CpuPriority};
 use crate::disk_compression::{self, Outcome};
 use crate::Result;
@@ -80,6 +80,24 @@ impl Library {
             .photo_paths(shoot)?
             .iter()
             .any(|(_, stored, _)| eligible(stored)))
+    }
+
+    /// Whether the background pass over the whole Library is due: no pass is queued or
+    /// running, and none was queued in the last day. Old RAWs get compressed without anyone
+    /// asking (Greg, 2026-11-30), while files left as they were (a camera's own lossless
+    /// compression, under 3% to gain) aren't retried every few minutes.
+    pub fn compression_due(&self) -> Result<bool> {
+        let recent: i64 = self
+            .db
+            .query_row(
+                "SELECT COUNT(*) FROM jobs WHERE kind = 'compress_originals'
+                   AND (status IN ('queued', 'running')
+                        OR julianday('now') - julianday(created_at) < 1)",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        Ok(recent == 0)
     }
 
     fn compress_with(
@@ -156,6 +174,42 @@ mod tests {
         assert!(!eligible("originals/../x/a.arw"));
         assert!(!eligible("originals/x/.a.arw.argus-compress"));
         assert!(!eligible("originals/x/noext"));
+    }
+}
+
+#[cfg(test)]
+mod due_tests {
+    use super::*;
+
+    #[test]
+    fn a_background_pass_is_due_once_a_day() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut lib = Library::open(tmp.path()).unwrap();
+        assert!(lib.compression_due().unwrap(), "never ran");
+        crate::jobs::enqueue(
+            &mut lib,
+            "compress_originals",
+            &serde_json::json!({}),
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(!lib.compression_due().unwrap(), "one is queued");
+        lib.db
+            .execute(
+                // created_at as the Queue wrote it (ISO 8601 with Z), so julianday must read it.
+                "UPDATE jobs SET status = 'done'",
+                [],
+            )
+            .unwrap();
+        assert!(!lib.compression_due().unwrap(), "ran within the day");
+        lib.db
+            .execute(
+                "UPDATE jobs SET created_at = datetime('now', '-25 hours')",
+                [],
+            )
+            .unwrap();
+        assert!(lib.compression_due().unwrap(), "a day later");
     }
 }
 

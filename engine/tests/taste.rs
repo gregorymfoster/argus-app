@@ -3,7 +3,7 @@
 use argus_engine::analyzers;
 use argus_engine::cull::ContactSheet;
 use argus_engine::library::{Author, ImportOptions, Library, PhotoFilter, Verdict};
-use argus_engine::taste::{blend, Flag, Head, MIN_FLAGS};
+use argus_engine::taste::{blend, fill_faces, Flag, Head, MIN_FLAGS};
 use std::path::Path;
 
 fn axis(i: usize, sign: f32) -> Vec<f32> {
@@ -194,10 +194,10 @@ fn the_ais_own_edits_teach_the_head_nothing() {
     let tmp = tempfile::tempdir().unwrap();
     let mut lib = Library::open(&tmp.path().join("lib")).unwrap();
     let before = shoot(&mut lib, tmp.path(), "2026-10-01_Beach", 6, 6, 0);
-    edit_shoot(&mut lib, before, Author::Ai);
     let card = shoot(&mut lib, tmp.path(), "2026-10-08_Park", 3, 3, 10);
-    let (warm, cool) = tastes(&lib, card);
-    assert!(warm.iter().chain(&cool).all(|&t| t == 0.0));
+    let untaught = tastes(&lib, card);
+    edit_shoot(&mut lib, before, Author::Ai);
+    assert_eq!(tastes(&lib, card), untaught);
 }
 
 #[test]
@@ -205,13 +205,55 @@ fn the_ais_own_flags_teach_the_head_nothing() {
     let tmp = tempfile::tempdir().unwrap();
     let mut lib = Library::open(&tmp.path().join("lib")).unwrap();
     let before = shoot(&mut lib, tmp.path(), "2026-10-01_Beach", 6, 6, 0);
-    flag_shoot(&mut lib, before, Author::Ai);
     let card = shoot(&mut lib, tmp.path(), "2026-10-08_Park", 3, 3, 10);
-    let (warm, cool) = tastes(&lib, card);
-    assert!(
-        warm.iter().chain(&cool).all(|&t| t == 0.0),
-        "no faces and no flags of the person's: level taste"
+    let untaught = tastes(&lib, card);
+    flag_shoot(&mut lib, before, Author::Ai);
+    assert_eq!(
+        tastes(&lib, card),
+        untaught,
+        "no flags of the person's: the built-in head alone"
     );
+}
+
+#[test]
+fn a_shoot_without_people_spreads_its_stars_from_two_to_five() {
+    // The friend's report (2026-11-30): with taste from faces alone, landscapes and animals
+    // all tied, so none passed 3 stars.
+    let tmp = tempfile::tempdir().unwrap();
+    let mut lib = Library::open(&tmp.path().join("lib")).unwrap();
+    let card = shoot(&mut lib, tmp.path(), "2026-10-08_Ridge", 10, 10, 10);
+    argus_engine::cull::cull_shoot(&mut lib, card, &argus_engine::technical::Rules).unwrap();
+    let stars: Vec<u8> = lib
+        .list_photos(&PhotoFilter {
+            shoot: Some(card),
+            verdict: None,
+        })
+        .unwrap()
+        .iter()
+        .filter(|p| p.verdict != Verdict::Reject)
+        .map(|p| p.stars)
+        .collect();
+    assert!(stars.contains(&5) && stars.contains(&2), "{stars:?}");
+}
+
+#[test]
+fn frames_without_faces_take_the_heads_score_on_the_faces_scale() {
+    let faces = [Some(0.8), Some(0.0), None, None, None];
+    let head = [0.0, 0.0, 3.0, 2.0, 1.0];
+    let t = fill_faces(&faces, &head);
+    assert_eq!(&t[..2], &[0.8, 0.0]);
+    // ordered by the head, centred on the face frames' mean, as spread as they are
+    assert!(t[2] > t[3] && t[3] > t[4], "{t:?}");
+    assert!(
+        (t[3] - 0.4).abs() < 1e-5 && (t[2] - t[4] - 2.0 * 0.4 * 1.2247).abs() < 1e-3,
+        "{t:?}"
+    );
+    // a Shoot with no faces at all: the head's standard scores
+    let t = fill_faces(&[None, None], &[1.0, -1.0]);
+    assert_eq!(t, vec![1.0, -1.0]);
+    // a frame the head can't score either sits at the face frames' mean
+    let t = fill_faces(&[Some(1.0), Some(0.0), None], &[0.0, 0.0, f32::NAN]);
+    assert_eq!(t[2], 0.5);
 }
 
 #[test]

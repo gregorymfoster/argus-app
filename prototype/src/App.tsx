@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { useHotkeys } from 'react-hotkeys-hook';
+import { useHotkeys } from '@/ui/hotkeys';
 import { useKeyEcho } from './ui/motion';
 import { toast } from 'sonner';
 import { PHOTOS, SHOOT } from './data/dummy';
@@ -9,6 +9,7 @@ import { MergeDialog } from './ui/Merge';
 import { PasteSettingsDialog } from './ui/PasteSettings';
 import { ApplyEditHost, askAuto } from './ui/ApplyEdit';
 import { CreatePresetDialog } from './ui/CreatePreset';
+import { AiGuideDialog, openAiGuide } from './ui/AiGuide';
 import { useDamagedWarning } from './data/damaged';
 import { LIVE, inCollection, exportAfterLoad, noteImportFinished, watchImportEnd, importFailureText, importDoneText, takeNoteAfterLoad, refreshLivePhotos, runningImport, takeCullAfterLoad, watchLiveStacks } from './data/live';
 import { zoom } from './ui/zoom';
@@ -200,6 +201,7 @@ export function App() {
       // Left Work's Stages card (Greg, 2026-11-29): rare, so it lives here.
       ...(preparing ? [{ label: 'Stop preparing the Shoot', run: () => void stopPrepare() }] : []),
       { label: 'Export Picks with Previous', hint: '⌥⇧⌘E', run: () => exportWithPrevious(picksOf(state)) },
+      { label: 'How the AI helps', run: openAiGuide },
       { label: 'Settings…', hint: '⌘,', run: () => openSettings() },
       { label: 'Keyboard shortcuts', hint: '⌘/', run: () => openSettings('keys') },
       {
@@ -289,6 +291,7 @@ export function App() {
         <MergeDialog onMerged={(text) => dispatch({ type: 'toast', text })} />
         <PasteSettingsDialog />
         <ApplyEditHost />
+        <AiGuideDialog onCull={cullShoot} />
         <CreatePresetDialog onSaved={(text) => dispatch({ type: 'toast', text })} />
         <Palette open={palette} onOpenChange={setPalette} extra={commands} />
         <VariantsPanel screen={screen} />

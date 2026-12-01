@@ -8,18 +8,15 @@ import { Merge } from 'lucide-react';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import type { Shoot } from '../domain/types';
-import { LIVE, mergeShoots } from '../data/live';
+import { LIVE, mergeShoots, openShoot } from '../data/live';
 import { Kbd } from './kit';
+import { earliestShoot } from '../domain/shootOrder';
 
 /** Open the Combine confirm for these Shoots (two or more). */
 export function askMerge(shoots: Shoot[]) {
   window.dispatchEvent(new CustomEvent('argus:merge', { detail: shoots }));
 }
 
-/** The Shoot the others join: the earliest (names start with their date), then the biggest. */
-export function mergeTarget(shoots: Shoot[]): Shoot {
-  return shoots.slice().sort((a, b) => a.name.localeCompare(b.name) || b.count - a.count)[0];
-}
 
 const plural = (n: number, one: string) => `${n.toLocaleString()} ${one}${n === 1 ? '' : 's'}`;
 
@@ -33,13 +30,13 @@ export function MergeDialog({ onMerged }: { onMerged: (text: string) => void }) 
       const list = (e as CustomEvent<Shoot[]>).detail;
       if (list.length < 2) return;
       setShoots(list);
-      setName(mergeTarget(list).name);
+      setName(earliestShoot(list).name);
     };
     window.addEventListener('argus:merge', on);
     return () => window.removeEventListener('argus:merge', on);
   }, []);
 
-  const target = shoots && mergeTarget(shoots);
+  const target = shoots && earliestShoot(shoots);
   const photos = shoots?.reduce((n, s) => n + s.count, 0) ?? 0;
   const confirm = async () => {
     if (!shoots || !target || busy || !name.trim()) return;
@@ -49,6 +46,8 @@ export function MergeDialog({ onMerged }: { onMerged: (text: string) => void }) 
       const r = await mergeShoots(target, others, name.trim());
       setShoots(null);
       if (!LIVE) onMerged(`Combined ${shoots.length} Shoots into ${r.name}`);
+      // Close first, then redraw for the combined Shoot (see openShoot's unblockPointer).
+      else requestAnimationFrame(() => void openShoot(r.shoot_id));
     } catch (e) {
       toast(`Not combined: ${String(e).replace(/^Error: /, '')}`, { id: 'argus' });
     } finally {

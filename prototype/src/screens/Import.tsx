@@ -13,7 +13,7 @@ import { ProgressBar, eta, useEngineTask, useTimedEstimate } from '../ui/Progres
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/menu';
 import { Check, ChevronDown, ChevronRight, FileWarning, Folder, HardDrive, ImageOff, Plus, RotateCw, Sparkles, X } from 'lucide-react';
 import { gapText, shootGroups, timeRange } from '../domain/splits';
-import { useHotkeys } from 'react-hotkeys-hook';
+import { useHotkeys } from '@/ui/hotkeys';
 import { Kbd, MenuKeys, Seg } from '../ui/kit';
 import { usePref } from '../store/variants';
 import { bytes, libraryInfo, tidy } from '../data/libraries';
@@ -699,11 +699,11 @@ function LiveImportDialog({ open, autoCull, setAutoCull }: ImportProps) {
           </div>
           )}
           <div className="imp-row">
-            <label className="imp-check">
+            <label className="imp-check" title="As soon as previews are ready: Rejects blurry, shaky and eyes-closed frames, stars the rest and stacks bursts. Takes seconds, and never Picks">
               <Checkbox checked={autoCull} onCheckedChange={(c) => setAutoCull(c === true)} disabled={busy} data-testid="import-auto-cull" />
               AI cull after import
             </label>
-            <label className="imp-check">
+            <label className="imp-check" title="Edits for the likely keepers, made in the background and waiting in Edit. Nothing changes until you accept one">
               <Checkbox checked={suggest} onCheckedChange={(c) => setSuggest(c === true ? '1' : '0')} disabled={busy} data-testid="import-suggest" />
               Suggest edits
             </label>

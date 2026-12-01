@@ -9,6 +9,7 @@ import { AlbumList } from './Search';
 import { useNamedCount } from '../data/people';
 import { Tick } from './motion';
 import { askMerge } from './Merge';
+import { newestShootFirst } from '../domain/shootOrder';
 
 /**
  * The Library sidebar (Design pass v2): search, the Library's views, every Shoot newest
@@ -33,7 +34,7 @@ export function Sidebar({ route, onPalette, onExport, onAuto, onCull }: { route:
   const collection = inCollection();
   const view = (id: 'all' | 'picks') => (SHOOT.id === id ? go({ name: 'cull' }) : LIVE ? openShoot(id) : later());
   const current = { ...SHOOT, count: state.imported };
-  const shoots = (SHOOT.id === 'none' || collection ? OTHER_SHOOTS : [current, ...OTHER_SHOOTS]).slice().sort((a, b) => b.name.localeCompare(a.name));
+  const shoots = (SHOOT.id === 'none' || collection ? OTHER_SHOOTS : [current, ...OTHER_SHOOTS]).slice().sort(newestShootFirst);
   const total = shoots.reduce((n, s) => n + s.count, 0);
   // The newest Import: live Shoot ids grow with each one; dummy Shoots go by name.
   const newest = LIVE ? shoots.reduce<(typeof shoots)[number] | undefined>((a, s) => (!a || Number(s.id) > Number(a.id) ? s : a), undefined) : shoots[0];

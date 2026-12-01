@@ -429,7 +429,6 @@ export function LibraryProvider({ children, skipImport }: { children: ReactNode;
   const now = useRef(state);
   now.current = state;
   const pending = useRef<Pending | null>(null);
-  const undoTail = useRef<Promise<unknown>>(Promise.resolve());
   // Live, flags, stars, edits, Undo and Redo go to the Library; screens then show its answer.
   const dispatch = useCallback((a: Action) => {
     if (!LIVE) return raw(a);
@@ -522,16 +521,17 @@ export function LibraryProvider({ children, skipImport }: { children: ReactNode;
       const s = now.current;
       const step = a.type === 'undo' ? s.past[s.past.length - 1] : s.future[s.future.length - 1];
       if (step?.batch) {
-        // Undo and Redo reach the Library in the order they were pressed. Each waits for the
-        // one before it: a Redo's step is an Undo still in flight after a quick ⌘Z ⌘Z ⇧⌘Z ⇧⌘Z,
-        // and chained on its own step alone, a later press could overtake an earlier one.
-        const batch = undoTail.current
-          .then(() => step.batch)
-          .then((done) => {
+        // Undo and Redo reach the Library in the order they were pressed, among the flags,
+        // stars and edits too: the call joins the write queue now and waits there for its
+        // step's batch (a Redo's step is an Undo still saving after a quick ⌘Z ⇧⌘Z). Queued
+        // only once that batch was known, a star pressed after a Redo got there first, and
+        // Undo all later left the star behind (fuzz, 2026-11-30).
+        const batch = undoBatch(
+          step.batch.then((done) => {
             if (done?.batch == null) throw new Error('that change was never saved');
-            return undoBatch(done.batch);
-          });
-        undoTail.current = batch.catch(() => {});
+            return done.batch;
+          }),
+        );
         void settle(batch, []);
         return send({ ...a, batch });
       }

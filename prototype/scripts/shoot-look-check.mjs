@@ -49,6 +49,9 @@ try {
   const photos = await api('list_photos', {});
   const hero = photos[0].id;
   const p = await (await browser.newContext({ viewport: { width: 1500, height: 900 }, deviceScaleFactor: 2 })).newPage();
+  // The dev build's first load can pass 30 s while ui-gate runs every check side by side (as in
+  // live.mjs): load, not a stall (framing-check, 2026-12-01, twice).
+  p.setDefaultNavigationTimeout(90_000);
   p.on('pageerror', (e) => failures.push(`page error: ${e.message}`));
   await p.goto(`http://localhost:5203/?library=live#/edit/${hero}`);
   await p.getByTestId('apply-look-open').waitFor({ timeout: 30000 });

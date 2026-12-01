@@ -5,7 +5,7 @@
 // finished (a Shoot match waiting, or no edit) with a one-click fix.
 
 import { useState } from 'react';
-import { useHotkeys } from 'react-hotkeys-hook';
+import { useHotkeys } from '@/ui/hotkeys';
 import { AlertCircle, Check, Upload, Flag, Undo2 } from 'lucide-react';
 import { PHOTOS, SHOOT } from '../data/dummy';
 import { useLibrary } from '../store/library';

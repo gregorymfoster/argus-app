@@ -1,7 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { useHotkeys } from 'react-hotkeys-hook';
+import { useHotkeys } from '@/ui/hotkeys';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { Award, Check, ChevronDown, Columns2, Copy, Download, Flag, FileWarning, Folder, FolderInput, FolderPlus, Grid2x2, Grid3x3, Layers, Scissors, SlidersHorizontal, Sparkles, Square, Star, Trash2, Upload, Wand2, X } from 'lucide-react';
+import { Award, Check, ChevronDown, CircleHelp, Columns2, Copy, Download, Flag, FileWarning, Folder, FolderInput, FolderPlus, Grid2x2, Grid3x3, Layers, RotateCcwSquare, RotateCwSquare, Scissors, SlidersHorizontal, Sparkles, Square, Star, Trash2, Upload, Wand2, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { acceptMany } from '../data/suggestions';
 import { undoBatch } from '../data/batches';
@@ -19,6 +19,8 @@ import { autoAction, runAuto } from '../data/auto';
 import { usePref } from '../store/variants';
 import { FILTERS, useGridFilter, type Filter } from '../data/gridFilter';
 import { MIN_FLAGS, useLearnAsYouCull, type Learning } from '../data/learn';
+import { Hint, useHint } from '../ui/Hint';
+import { aiHasCulled, openAiGuide } from '../ui/AiGuide';
 import { keeperRank, keepersAt, keepersReset, useKeepers } from '../data/keepers';
 import { acceptCropOffers, dismissCropOffers, useCropOffers, type CropOffers } from '../data/cropOffer';
 import { sortToString } from '../domain/sort';
@@ -35,6 +37,7 @@ import { sortPhotos } from '../domain/sort';
 import { aiName } from '../data/live';
 import { ESC_OUTSIDE_DIALOGS, Kbd, MenuKeys, Seg, Tip, VERDICT_KEYS, VERDICT_HOTKEYS } from '../ui/kit';
 import { askSettings, hasCopiedSettings, lastGroups, pasteClip, pasteSettings, useSettingsKeys } from '../ui/PasteSettings';
+import { rotatePhotos, useRotateKeys } from '../ui/rotate';
 import { askAuto, openApply } from '../ui/ApplyEdit';
 import { ALL_GROUPS } from '../domain/settings';
 import { Button } from '@/components/ui/button';
@@ -42,6 +45,7 @@ import { FoundLine } from '../ui/Search';
 import { Slider } from '@/components/ui/slider';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, ContextMenuTrigger, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/menu';
 import { StatusFoot } from '../ui/StatusBar';
+import { newestShootFirst } from '../domain/shootOrder';
 
 
 // Thumbnail width in CSS pixels, before tiles stretch to fill the row.
@@ -114,6 +118,8 @@ interface TileMenu {
   onCompare: () => void;
   onExport: () => void;
   onRemove: () => void;
+  /** Rotate the Photo under the menu (and the selection, when it is in it) a quarter turn. */
+  onRotate: (by: number) => void;
   /** Its Stack's size and whether it is expanded, for the Stack items. */
   stack: { size: number; open: boolean; any: boolean };
   onToggleStack: () => void;
@@ -300,6 +306,12 @@ function TileMenuItems({ p, stars, onStars, onSet, menu: menuOf }: Pick<TileProp
       <ContextMenuItem onSelect={() => go({ name: 'edit', id: p.id })}>
         <SlidersHorizontal size={13} /> Edit <MenuKeys keys={['D']} />
       </ContextMenuItem>
+      <ContextMenuItem onSelect={() => menu.onRotate(-1)}>
+        <RotateCcwSquare size={13} /> Rotate left <MenuKeys keys={['⌘', '[']} />
+      </ContextMenuItem>
+      <ContextMenuItem onSelect={() => menu.onRotate(1)}>
+        <RotateCwSquare size={13} /> Rotate right <MenuKeys keys={['⌘', ']']} />
+      </ContextMenuItem>
       <ContextMenuItem onSelect={menu.onApplyToSelection} disabled={menu.others === 0}>
         <Copy size={13} /> Apply this edit to {menu.others ? `${menu.others} selected` : 'selection'} <MenuKeys keys={['⌘', '⇧', 'A']} />
       </ContextMenuItem>
@@ -419,7 +431,7 @@ export function CullScreen({ onExport, onCull }: { onExport: (ids?: string[]) =>
   useEffect(() => setSel((cur) => (cur.size && [...cur].some((id) => !PHOTO_BY_ID[id]) ? new Set([...cur].filter((id) => PHOTO_BY_ID[id])) : cur)), [state.imported]);
   const gridRef = useRef<HTMLDivElement>(null);
   const all = PHOTOS.slice(0, state.imported);
-  const culled = Object.keys(state.aiVerdicts).length > 0;
+  const culled = aiHasCulled(state);
   const arrived = useArrivals(state.imported, state.importing);
 
   // Best Photos: the cull's ranked short list, minus any the person has since rejected.
@@ -742,10 +754,11 @@ export function CullScreen({ onExport, onCull }: { onExport: (ids?: string[]) =>
       onExport: () => onExport(sel.has(p.id) && sel.size > 1 ? [...sel] : [p.id]),
       selected: sel.has(p.id),
       onRemove: () => askRemove({ photos: sel.has(p.id) ? [...sel] : [p.id] }),
+      onRotate: (by) => rotatePhotos(state, dispatch, sel.has(p.id) ? [...sel] : [p.id], by),
       stack: { size: p.stackId ? STACK_BY_ID[p.stackId].photoIds.length : 0, open: !!p.stackId && expanded.has(p.stackId), any: stackCount > 0 },
       onToggleStack: () => p.stackId && toggleStack(p.stackId),
       onAllStacks: setAllStacks,
-      shoots: OTHER_SHOOTS.filter((s) => s.id !== SHOOT.id).sort((a, b) => b.name.localeCompare(a.name)),
+      shoots: OTHER_SHOOTS.filter((s) => s.id !== SHOOT.id).sort(newestShootFirst),
       onMoveTo: (shootId) => {
         const ids = sel.has(p.id) ? [...sel] : [p.id];
         moveTo(ids, shootId ? { shoot_id: shootId } : { new_shoot_name: partOfDay(ids) });
@@ -766,6 +779,7 @@ export function CullScreen({ onExport, onCull }: { onExport: (ids?: string[]) =>
   const copyEdit = (from: string, to: string[]) => pasteSettings(state, dispatch, from, to, ALL_GROUPS, 'copy');
   const pasteCopied = (to: string[]) => pasteClip(state, dispatch, to);
   useSettingsKeys(current?.id ?? null, [...sel]);
+  useRotateKeys(current?.id ?? null, [...sel]);
   useHotkeys('mod+shift+a', () => current && copyEdit(current.id, [...sel].filter((id) => id !== current.id)), { preventDefault: true }, [current, sel, state]);
   // ⌘R as Lightroom Classic's Show in Finder; ⇧⌘R is Run it all.
   useHotkeys('mod+r', () => current && LIVE && void revealInFinder({ photo_id: Number(current.id) }).catch(() => {}), { preventDefault: true }, [current]);
@@ -918,6 +932,7 @@ export function CullScreen({ onExport, onCull }: { onExport: (ids?: string[]) =>
           </Tip>
           )}
         </header>
+        {!culled && !state.culling && all.length > 0 && !inCollection() && <CullHint onCull={onCull} />}
         {culled && !state.culling && counts.pick === 0 && !inCollection() && (
           <NextStep
             shootId={String(SHOOT.id)}
@@ -1135,6 +1150,31 @@ function ImportProgress() {
 
 /** The footer's quiet note on learning as you cull: how far the person's flags have got, then
  * how many AI stars the last refresh changed. */
+/** Before the Shoot's first AI cull: what it will do, once per Mac (ui/Hint.tsx). */
+function CullHint({ onCull }: { onCull: () => void }) {
+  const [shown, close] = useHint('grid-ai-cull');
+  if (!shown) return null;
+  return (
+    <Hint
+      icon={<Sparkles size={13} />}
+      onClose={close}
+      testId="cull-hint"
+      actions={
+        <>
+          <Button variant="ghost" size="sm" onClick={onCull} data-testid="cull-hint-run">
+            Run AI cull
+          </Button>
+          <Button variant="ghost" size="sm" onClick={openAiGuide} data-testid="cull-hint-guide">
+            How the AI helps
+          </Button>
+        </>
+      }
+    >
+      <b>AI cull</b> Rejects blurry, shaky and eyes-closed frames, stars the rest and stacks bursts. <span className="faint">It never Picks: you do.</span>
+    </Hint>
+  );
+}
+
 /** After a cull, which never Picks (it only sets aside broken frames), the next step in one line:
  * Pick 4★ and up, Pick the Best Photos (each one Undo step), or review in the Loupe. It goes away with
  * the first Pick, or with ✕ for this Shoot (Greg, 2026-10-22). */
@@ -1160,7 +1200,7 @@ function NextStep({ shootId, rejects, fourUp, best, onPick, onReview }: { shootI
     <div className="ai-bar next-step" data-testid="next-step">
       <span>
         <b>AI cull done.</b> {rejects ? `${rejects} broken frame${rejects === 1 ? '' : 's'} set aside. ` : 'No broken frames. '}
-        <span className="faint">Nothing is Picked yet.</span>
+        <span className="faint">Nothing is Picked yet. Dim stars are its guess.</span>
       </span>
       <span className="grow" />
       {fourUp.length > 0 && (
@@ -1178,6 +1218,9 @@ function NextStep({ shootId, rejects, fourUp, best, onPick, onReview }: { shootI
       </Button>
       <Button variant="ghost" size="sm" onClick={onReview} data-testid="next-review">
         Review one by one
+      </Button>
+      <Button variant="ghost" size="sm" onClick={openAiGuide} data-testid="next-ai-guide" title="How the AI helps">
+        <CircleHelp size={12} />
       </Button>
       <button className="next-close" onClick={close} aria-label="Hide for this Shoot" title="Hide for this Shoot">
         <X size={12} />
@@ -1216,9 +1259,9 @@ function CropOfferLine({ crops, onAccept, onShow }: { crops: CropOffers; onAccep
   );
 }
 
-/** "Stars learn from you: 2/5 Picks, 0/5 Rejects": how close learning is, never a bare "0, 0". */
+/** "AI stars learn your taste after 5 Picks and 5 Rejects · 2 and 0 so far": how close learning is, and why. */
 function learnsAfter(l: Learning): string {
-  return `Stars learn from you: ${Math.min(l.picks, MIN_FLAGS)}/${MIN_FLAGS} Picks, ${Math.min(l.rejects, MIN_FLAGS)}/${MIN_FLAGS} Rejects`;
+  return `AI stars learn your taste after ${MIN_FLAGS} Picks and ${MIN_FLAGS} Rejects · ${Math.min(l.picks, MIN_FLAGS)} and ${Math.min(l.rejects, MIN_FLAGS)} so far`;
 }
 
 function LearnHint({ l, moved = 0 }: { l: Learning; moved?: number }) {

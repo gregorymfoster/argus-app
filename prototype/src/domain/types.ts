@@ -252,8 +252,11 @@ export interface Correction {
   face: number; // EV on faces
 }
 
-/** Straighten (degrees, + clockwise) then crop, as fractions of the straightened frame. */
+/** Rotate (quarter turns clockwise, 0..3), straighten (degrees, + clockwise), then crop, as
+ *  fractions of the rotated, straightened frame (engine geometry.rs). */
 export interface Crop {
+  /** Rotate Left / Right (⌘[ ⌘]); absent means upright. */
+  turns?: number;
   angle: number;
   x: number;
   y: number;

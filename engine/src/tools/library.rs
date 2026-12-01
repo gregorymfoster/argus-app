@@ -218,11 +218,24 @@ impl Tools {
                         ))
                     }
                 };
-                one(lib.move_photos(&a.photo_ids, to)?)
+                // The moved Photos' previews, Facts and backup follow them ([`carried_jobs`]).
+                let from: Vec<ShootId> = a
+                    .photo_ids
+                    .iter()
+                    .filter_map(|&p| lib.photo(p).ok().flatten().map(|p| p.shoot_id))
+                    .collect();
+                let report = lib.move_photos(&a.photo_ids, to)?;
+                let carry = carried_jobs(&lib, &from, report.shoot_id)?;
+                requeue(&mut lib, carry, report.shoot_id)?;
+                one(report)
             }
             "merge_shoots" => {
                 let a: MergeShoots = parse(args)?;
+                // Merging cancels the folded-in Shoots' queued work; what covers their
+                // Photos goes on in the merged Shoot ([`carried_jobs`]).
+                let carry = carried_jobs(&lib, &a.shoot_ids, a.shoot_id)?;
                 let mut r = lib.merge_shoots(a.shoot_id, &a.shoot_ids)?;
+                requeue(&mut lib, carry, a.shoot_id)?;
                 if let Some(n) = a.name.filter(|n| !n.trim().is_empty()) {
                     r.name = lib.rename_shoot(a.shoot_id, &n)?.name;
                 }
@@ -352,6 +365,44 @@ struct MovePhotos {
     photo_ids: Vec<PhotoId>,
     shoot_id: Option<ShootId>,
     new_shoot_name: Option<String>,
+}
+
+/// Queued job kinds that cover a Shoot's Photos and skip the ones they finished: when
+/// Photos leave a Shoot (merged or moved), these are queued again for where they went.
+const CARRIED: [&str; 5] = [
+    "render_previews",
+    "analyze",
+    "tag_photos",
+    "backup",
+    "compress_originals",
+];
+
+/// Queued [`CARRIED`] work for any of `from` (other than `to`), oldest first. Taken before
+/// Photos leave those Shoots: a merge cancels it, and a move would leave the moved Photos
+/// out (2026-11-30 stress test: a fresh Import combined at once kept the camera's previews
+/// and never got Facts).
+fn carried_jobs(lib: &Library, from: &[ShootId], to: ShootId) -> Result<Vec<crate::library::Job>> {
+    let mut jobs: Vec<_> = lib
+        .jobs(Some(crate::library::JobStatus::Queued), None, 10_000)?
+        .into_iter()
+        .filter(|j| CARRIED.contains(&j.kind.as_str()))
+        .filter(|j| {
+            j.args["shoot_id"]
+                .as_i64()
+                .is_some_and(|s| s != to && from.contains(&s))
+        })
+        .collect();
+    jobs.reverse();
+    Ok(jobs)
+}
+
+/// Queue `jobs` again for Shoot `to` (once each: the queue dedupes per Shoot).
+fn requeue(lib: &mut Library, jobs: Vec<crate::library::Job>, to: ShootId) -> Result<()> {
+    for mut j in jobs {
+        j.args["shoot_id"] = json!(to);
+        crate::jobs::enqueue(lib, &j.kind, &j.args, Some(j.priority), None)?;
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]

@@ -24,6 +24,7 @@ export function Stars({ n, you, onSet, size = 10 }: { n: number; you: boolean; o
       aria-label={n ? `${n} star${n > 1 ? 's' : ''}${suggested ? ', suggested' : ''}` : 'No stars'}
       data-stars={n}
       data-you={you || undefined}
+      title={suggested ? `The AI's guess: ${n} star${n > 1 ? 's' : ''}. Press ${n} to make it yours.` : undefined}
       onClick={(e) => onSet && e.stopPropagation()}
     >
       {suggested && <Sparkle className="spark" size={size - 2} strokeWidth={2} />}

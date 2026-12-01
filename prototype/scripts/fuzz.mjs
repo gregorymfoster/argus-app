@@ -107,14 +107,21 @@ try {
   await p.locator('.tile').first().click();
 
   // Keys that change a Verdict or star Rating, and keys that move or switch screens.
-  const change = ['p', 'x', 'u', '0', '1', '2', '3', '4', '5'];
-  const move = ['ArrowRight', 'ArrowLeft', 'ArrowDown', 'ArrowUp'];
-  const screens = ['Escape', 'Space', 'c'];
+  // Z is the Pick key beside X (2026-11-01). Mid-run ⌘Z and bare modifiers too: a bare ⌘
+  // after ⌘Z once fired Z with no Verdict (2026-11-30).
+  const change = ['z', 'p', 'x', 'u', '0', '1', '2', '3', '4', '5', 'ControlOrMeta+z', 'ControlOrMeta+Shift+z'];
+  const move = ['ArrowRight', 'ArrowLeft', 'ArrowDown', 'ArrowUp', 'Tab', 'Shift+Tab', 'ControlOrMeta', 'Shift'];
+  // View keys from the Shortcuts list: thumbnail size, tile info, Stacks, sorts, Loupe, moments.
+  const screens = ['Escape', 'Space', 'c', 'e', 'g', 'n', 'j', 's', '=', '-', 'Shift+S', 'Shift+K', 't', 'ControlOrMeta+1', 'ControlOrMeta+2'];
   const steps = Number(stepsArg);
   step = 'mash';
+  // The last keys and where each was pressed, for a failure about where the run ended up.
+  const recent = [];
   for (let i = 0; i < steps; i++) {
     const r = rand();
     const key = r < 0.55 ? pick(change) : r < 0.85 ? pick(move) : pick(screens);
+    recent.push(`${key} at ${p.url().split('#')[1]}`);
+    if (recent.length > 12) recent.shift();
     await p.keyboard.press(key);
     // Mostly no wait at all: a person mashing keys doesn't wait for the engine either.
     if (rand() < 0.1) await p.waitForTimeout(Math.floor(rand() * 200));
@@ -122,7 +129,7 @@ try {
   // A route change lands on the next hashchange, so give the last key a human beat first.
   await p.waitForTimeout(100);
   await p.keyboard.press('Escape');
-  if (!p.url().includes('#/cull')) note(`Esc left the app on ${p.url().split('#')[1]}, not the grid`);
+  if (!p.url().includes('#/cull')) note(`Esc left the app on ${p.url().split('#')[1]}, not the grid; the last keys: ${recent.join(', ')}`);
   await p.screenshot({ path: `${out}fuzz-mashed.png` });
   const end = await settled();
   console.log(`mashed ${steps} keys: ${Object.values(end).filter((v) => v !== 'unflagged/0').length} Photos changed`);

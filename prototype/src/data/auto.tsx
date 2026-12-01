@@ -57,6 +57,9 @@ export function autoAction(ids: string[], recipeOf: (id: string) => Recipe, onDo
  * with Undo.
  */
 const PROGRESS = 'auto-progress';
+const DONE = 'auto-done';
+/** Sonner sends a dismissal on the next animation frame and applies it a frame later: run `f` after both. */
+const afterDismiss = (f: () => void) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(f)));
 
 export function runAuto(ids: string[], recipeOf: (id: string) => Recipe, dispatch: (a: Action) => void) {
   if (!ids.length) return;
@@ -79,11 +82,15 @@ export function runAuto(ids: string[], recipeOf: (id: string) => Recipe, dispatc
     const stopped = applied < ids.length;
     const title = stopped ? `Auto stopped after ${what(applied)} of ${ids.length}` : `Auto applied to ${what(ids.length)} in ${secs} s`;
     const description = stopped ? 'Auto applied to those; the rest are as they were.' : `Exposure, tone and white balance from each one's own light${fixes.length ? `, plus gentle Quick fixes where they fit (${fixesLine(fixes)})` : ''}.`;
-    toast(title, { id: 'argus', duration: 12000, description, action: applied ? { label: 'Undo', onClick: () => dispatch({ type: 'undo' }) } : undefined });
+    // Its own id: under the shared 'argus' one, the next store toast (a flag, a background job's
+    // note) replaced it in place, taking its Undo with it (Mac release run, 2026-11-30). And only
+    // once the dismissal has landed: Auto on one Photo can finish in the tick its progress toast
+    // mounts, and in WebKit the result shown that same tick never appeared (Mac, 2026-12-01).
+    afterDismiss(() => toast(title, { id: DONE, duration: 12000, description, action: applied ? { label: 'Undo', onClick: () => dispatch({ type: 'undo' }) } : undefined }));
   };
   if (action.type !== 'engine/saved') return finish();
   action.batch.then(
     () => finish(),
-    (e) => (toast.dismiss(PROGRESS), toast.error('Auto failed', { id: 'argus', description: String(e).replace(/^Error: /, '') })),
+    (e) => (toast.dismiss(PROGRESS), afterDismiss(() => toast.error('Auto failed', { id: DONE, description: String(e).replace(/^Error: /, '') }))),
   );
 }

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { routeSwap } from './ui/motion';
+import { loupeBack } from './domain/loupeBack';
 
 export type Route =
   | { name: 'import' }
@@ -41,14 +42,11 @@ function href(r: Route) {
 }
 
 // Where Esc in the Loupe returns to when a mode opened it (Cull mode's Space), instead of the grid.
-let back: Route | null = null;
-export const openFrom = (from: Route, to: Route) => ((back = from), go(to));
+const back = loupeBack<Route>();
+if (typeof window !== 'undefined') window.addEventListener('hashchange', () => back.moved(parse(location.hash).name));
+export const openFrom = (from: Route, to: Route) => (back.open(from), go(to));
 /** The Route to return to, once; null means the grid. */
-export const takeBack = (): Route | null => {
-  const r = back;
-  back = null;
-  return r;
-};
+export const takeBack = (): Route | null => back.take();
 
 /**
  * Where the person is this instant. The screen catches up a frame or a transition later, so a

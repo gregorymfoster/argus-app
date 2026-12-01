@@ -155,6 +155,21 @@ let latestOpen = 0;
  * Opens run one at a time; a click on another Shoot meanwhile wins. `warmFirst: false` opens
  * without first loading its images: an Import's Shoot opens the moment its Photos start landing.
  */
+/** Radix's menus and dialogs set `pointer-events: none` on <body> while open and put back
+ * what was there when they opened. A redraw that unmounts one opened from another (a
+ * dialog from a context menu) puts back the menu's `none`, and every click is then ignored:
+ * the app looks frozen (0.1.26, Combine Shoots). Once the new tree has painted with no menu
+ * or dialog open, clear it. */
+function unblockPointer() {
+  requestAnimationFrame(() =>
+    requestAnimationFrame(() => {
+      if (document.body.style.pointerEvents === 'none' && !document.querySelector('[role="dialog"], [role="menu"], [role="alertdialog"]')) {
+        document.body.style.pointerEvents = '';
+      }
+    }),
+  );
+}
+
 export function openShoot(id: string, hash = '#/cull', { warmFirst = true } = {}): Promise<void> {
   remember(SHOOT_KEY, id);
   const mine = ++latestOpen;
@@ -171,6 +186,7 @@ export function openShoot(id: string, hash = '#/cull', { warmFirst = true } = {}
       // new route over its old state; the redrawn UI reads the route as it mounts.
       history.replaceState(history.state, '', any ? hash : '#/import');
       redraw();
+      unblockPointer();
     } catch {
       location.hash = hash;
       location.reload();
@@ -767,11 +783,14 @@ export function wrote(batch: Promise<number | null>): Promise<Written> {
 
 /**
  * Undo a batch in the Library and read back what it touched: Verdicts, stars and Recipes.
- * Redo is the same call on the Undo's batch.
+ * Redo is the same call on the Undo's batch. The batch may still be on its way (a Redo
+ * pressed while its Undo is saving): the call takes its place among the writes now, in the
+ * order pressed, and waits there for the id, so a flag pressed after it can't overtake it.
  */
-export function undoBatch(batch: number): Promise<Written> {
+export function undoBatch(batch: number | Promise<number>): Promise<Written> {
   return serial(async () => {
-    const r = await call<{ batch_id: number; verdicts: number[]; ratings?: number[]; passes?: number[]; recipes: number[]; looks: number }>('undo_batch', { batch_id: batch });
+    const id = await batch;
+    const r = await call<{ batch_id: number; verdicts: number[]; ratings?: number[]; passes?: number[]; recipes: number[]; looks: number }>('undo_batch', { batch_id: id });
     const ids = [...new Set([...r.verdicts, ...(r.ratings ?? []), ...(r.passes ?? [])])];
     const looks = r.looks || r.recipes.length ? await listLooks() : undefined;
     return { batch: r.batch_id, photos: ids.length ? await readCull(ids) : [], recipes: await readRecipes(r.recipes), looks };
@@ -811,7 +830,8 @@ export async function movePhotos(ids: string[], to: { shoot_id: string } | { new
 }
 
 /** Combine Shoots into `into` (engine `merge_shoots`, Lightroom's Merge), renaming it to
- * `name` when that differs, then open the combined Shoot, which says so once it shows. The prototype's dummy Shoots
+ * `name` when that differs. Open the combined Shoot after closing the dialog that asked
+ * (openShoot redraws the whole tree under it). The prototype's dummy Shoots
  * just fold their counts together. */
 export async function mergeShoots(into: Shoot, others: string[], name: string): Promise<{ shoot_id: string; name: string; photos: number }> {
   if (!LIVE) {
@@ -827,9 +847,9 @@ export async function mergeShoots(into: Shoot, others: string[], name: string): 
     shoot_ids: others.map(Number),
     ...(name !== into.name ? { name } : {}),
   });
-  // The UI redraws for the combined Shoot, so the toast waits for it (as after a move).
+  // The caller closes its dialog, then opens the combined Shoot; the toast waits for that
+  // redraw (as after a move).
   remember(NOTE_KEY, `Combined ${others.length + 1} Shoots into ${r.name}`);
-  await openShoot(String(r.shoot_id));
   return { shoot_id: String(r.shoot_id), name: r.name, photos: r.photos };
 }
 

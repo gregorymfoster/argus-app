@@ -792,6 +792,17 @@ impl Recipe {
             return Ok(());
         }
         if let Some(k) = path.strip_prefix("crop.") {
+            if k == "turns" {
+                // Rotate: relative turns the picture (and its crop) by that many quarters.
+                let by = value.round() as i32;
+                let by = if relative {
+                    by
+                } else {
+                    by - self.crop.turns as i32
+                };
+                self.crop = self.crop.clamped().rotated(by);
+                return Ok(());
+            }
             let mut c = self.crop;
             let slot = match k {
                 "angle" => &mut c.angle,
@@ -801,7 +812,7 @@ impl Recipe {
                 "h" => &mut c.h,
                 _ => {
                     return Err(Error(format!(
-                        "unknown setting {path:?}; crop has angle, x, y, w, h"
+                        "unknown setting {path:?}; crop has turns, angle, x, y, w, h"
                     )))
                 }
             };
@@ -821,7 +832,7 @@ impl Recipe {
         };
         if !known {
             return Err(Error(format!(
-                "unknown setting {path:?}; known: {}, {}, hsl.<{}>.<hue|sat|lum>, {}, correction.<exposure|wbK|face>, crop.<angle|x|y|w|h>",
+                "unknown setting {path:?}; known: {}, {}, hsl.<{}>.<hue|sat|lum>, {}, correction.<exposure|wbK|face>, crop.<turns|angle|x|y|w|h>",
                 KNOWN_SLIDERS.join(", "),
                 MORE_SLIDERS.iter().map(|m| m.key).collect::<Vec<_>>().join(", "),
                 Hsl::NAMES.join("|"),

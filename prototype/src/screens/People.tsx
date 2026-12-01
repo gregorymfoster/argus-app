@@ -4,7 +4,7 @@
 // person names anyone (engine `people`, data/people.ts).
 
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
-import { useHotkeys } from 'react-hotkeys-hook';
+import { useHotkeys } from '@/ui/hotkeys';
 import { ChevronRight, Check, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from '@/components/ui/menu';
@@ -16,6 +16,7 @@ import { PHOTO_BY_ID } from '../data/dummy';
 import { previewUrl } from '../data/painter';
 import { useLibrary } from '../store/library';
 import { StatusFoot } from '../ui/StatusBar';
+import { newestShootFirst } from '../domain/shootOrder';
 import {
   demoFace,
   faceKey,
@@ -303,6 +304,7 @@ function NameField({ names, maybe, onName }: { names: string[]; maybe?: string; 
 }
 
 interface ShootPhotos {
+  id: string;
   name: string;
   photos: { id: string; url: string }[];
 }
@@ -324,7 +326,7 @@ function PersonPage({ id }: { id: string }) {
     void (async () => {
       if (!LIVE) {
         const photos = page.photos.map((p) => PHOTO_BY_ID[p]).filter(Boolean);
-        setShoots(photos.length ? [{ name: 'Tahoe, Oct 12', photos: photos.map((p) => ({ id: p.id, url: previewUrl(p, 'thumb') })) }] : []);
+        setShoots(photos.length ? [{ id: 'demo', name: 'Tahoe, Oct 12', photos: photos.map((p) => ({ id: p.id, url: previewUrl(p, 'thumb') })) }] : []);
         return;
       }
       const [all, list] = await Promise.all([
@@ -333,11 +335,11 @@ function PersonPage({ id }: { id: string }) {
       ]);
       const by = new Map<number, ShootPhotos>();
       for (const p of all) {
-        const s = by.get(p.shoot_id) ?? { name: list.find((x) => x.id === p.shoot_id)?.name ?? '', photos: [] };
+        const s = by.get(p.shoot_id) ?? { id: String(p.shoot_id), name: list.find((x) => x.id === p.shoot_id)?.name ?? '', photos: [] };
         s.photos.push({ id: String(p.id), url: libraryUrl(p.preview) });
         by.set(p.shoot_id, s);
       }
-      if (live) setShoots([...by.values()].sort((a, b) => b.name.localeCompare(a.name)));
+      if (live) setShoots([...by.values()].sort(newestShootFirst));
     })();
     return () => {
       live = false;
@@ -436,7 +438,7 @@ function PersonPage({ id }: { id: string }) {
       )}
       <div className="people-body">
         {shoots.map((s) => (
-          <section key={s.name}>
+          <section key={s.id}>
             <h2 className="people-h">
               {s.name} <span className="faint">{s.photos.length === 1 ? '1 photo' : `${s.photos.length} photos`}</span>
             </h2>

@@ -52,7 +52,8 @@ pub(super) fn specs() -> Vec<ToolSpec> {
                 "mask": { "type": "object" },
                 "long_edge": { "type": "integer", "minimum": 64, "maximum": MAX_PREVIEW_EDGE },
                 "as": { "type": "string", "enum": ["overlay", "weights"],
-                    "description": "overlay (default): tinted over the render; weights: the Mask alone as greyscale, white = full" } } }),
+                    "description": "overlay (default): tinted over the render; weights: the Mask alone as greyscale, white = full" },
+                "whole": { "type": "boolean", "description": "Show the whole upright frame Masks are drawn on, before rotate, straighten and crop (default false)" } } }),
             read_only: true,
         },
         ToolSpec {
@@ -269,6 +270,9 @@ struct ViewMask {
     long_edge: Option<u32>,
     #[serde(rename = "as", default)]
     view: MaskView,
+    /// The whole upright frame, before the Photo's rotate, straighten and crop.
+    #[serde(default)]
+    whole: bool,
 }
 
 #[derive(Deserialize)]
@@ -738,14 +742,16 @@ fn view_mask(lib: &Library, a: ViewMask) -> Result<Vec<Part>> {
             })
             .collect()
     };
-    let view = crate::geometry::apply(
-        crate::RgbImage {
-            width: img.width,
-            height: img.height,
-            data: out,
-        },
-        &recipe.crop,
-    );
+    let view = crate::RgbImage {
+        width: img.width,
+        height: img.height,
+        data: out,
+    };
+    let view = if a.whole {
+        view
+    } else {
+        crate::geometry::apply(view, &recipe.crop)
+    };
     Ok(vec![
         Part::Json(
             json!({ "photo_id": photo.id, "kind": mask.kind(), "coverage": mean(&w),

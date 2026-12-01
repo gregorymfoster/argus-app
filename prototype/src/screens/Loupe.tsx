@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { useHotkeys } from 'react-hotkeys-hook';
+import { useHotkeys } from '@/ui/hotkeys';
 import { askRemove } from '../ui/Remove';
 import { Award, Flag, Sparkles, X } from 'lucide-react';
 import { PHOTOS, PHOTO_BY_ID, SHOOT, stackOf } from '../data/dummy';
@@ -28,6 +28,7 @@ import { longEdge, useNeed, useZoomPan, useZoomed } from '../ui/zoomPan';
 import { ZoomReadout } from '../ui/Navigator';
 import { useDetailRender } from '../data/liveEdit';
 import { useSettingsKeys } from '../ui/PasteSettings';
+import { useRotateKeys } from '../ui/rotate';
 import { TagsPanel } from '../ui/TagsPanel';
 
 /** Face boxes (F shows them all; closed eyes always show). Live, from the faces Analyzer's Facts. */
@@ -173,6 +174,7 @@ export function LoupeScreen({ id }: { id: string }) {
   useHotkeys('d', () => go({ name: 'edit', id: p.id }), [p.id]);
   useHotkeys('shift+k', flipKeepers, [sort]);
   useSettingsKeys(p.id, []);
+  useRotateKeys(p.id, []);
   useHotkeys('c', compare, [stackIds.join(',')]);
 
   return (

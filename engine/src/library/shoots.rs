@@ -620,6 +620,20 @@ impl Library {
                 [],
             )
             .map_err(db_err)?;
+        // An Import paused part way carries on into the merged Shoot, in its own copy
+        // folder, where the files it copied before the pause wait to be adopted. Its run
+        // names the Shoot in JSON (no foreign key), and an "Add to Shoot" request does too.
+        for path in ["$.shoot_id", "$.tool.shoot_id"] {
+            self.db
+                .execute(
+                    &format!(
+                        "UPDATE runs SET args = json_set(args, '{path}', ?1)
+                         WHERE kind = 'import' AND json_extract(args, '{path}') IN ({ids})"
+                    ),
+                    [into],
+                )
+                .map_err(db_err)?;
+        }
         self.db
             .execute(&format!("DELETE FROM shoots WHERE id IN ({ids})"), [])
             .map_err(db_err)?;

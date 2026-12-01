@@ -79,6 +79,14 @@ await server.listen();
 const browser = await (engine === 'webkit' ? webkit : chromium).launch(process.env.PW_CHROMIUM && engine === 'chromium' ? { executablePath: process.env.PW_CHROMIUM } : {});
 const failures = [];
 const check = (ok, msg) => (ok ? console.log(`ok   ${msg}`) : (failures.push(msg), console.log(`FAIL ${msg}`)));
+// A screen read right after an action: ask again for up to `ms` until it holds, instead of one
+// read after a fixed pause (a Settings nav transition read mid-way on the Mac, 2026-11-30).
+const soon = async (p, f, ms = 3000) => {
+  let v;
+  for (const t0 = Date.now(); !(v = await f().catch(() => false)) && Date.now() - t0 < ms; ) await p.waitForTimeout(100);
+  return v;
+};
+
 console.log(`mac-e2e: ${files.length} RAW+JPEG pairs from ${rawDir}, ${engine}`);
 
 try {
@@ -99,6 +107,7 @@ try {
   await p.getByTestId('import-tile').first().waitFor({ timeout: 30000 });
   await p.waitForTimeout(1500); // card thumbnails
   await p.screenshot({ path: `${out}mac-import.png` });
+  await soon(p, async () => (await p.locator('.import-tag').count()) === files.length);
   const tiles = await p.getByTestId('import-tile').count();
   const tags = await p.locator('.import-tag').allTextContents();
   check(tiles === files.length, `each RAW+JPEG pair shows once (${tiles} tiles for ${files.length} pairs)`);
@@ -107,8 +116,7 @@ try {
   check((await p.getByTestId('import-source').innerText()).includes(`${files.length} photos`), 'the source names the photo count');
 
   await p.keyboard.press('Escape');
-  await p.waitForTimeout(400);
-  check(!(await dialog.isVisible()), 'Esc closes Import');
+  check(await soon(p, async () => !(await dialog.isVisible())), 'Esc closes Import');
   await p.goto('http://localhost:5198/?library=live#/import');
   await dialog.waitFor();
   // The card is chosen by itself. With Suggest edits on it reads Import and prepare and starts
@@ -120,7 +128,7 @@ try {
   await p.getByTestId('import-source').click();
   await p.getByTestId('import-card').first().click();
   await p.getByTestId('import-tile').first().waitFor({ timeout: 30000 });
-  check(!(await p.getByTestId('import-countdown').isVisible()), 'touching the dialog stopped the countdown');
+  check(await soon(p, async () => !(await p.getByTestId('import-countdown').isVisible())), 'touching the dialog stopped the countdown');
   await p.getByTestId('import-name').fill('Boat Trip');
   // Plain Import here: Prepare's Full-speed AI work would race live.mjs's cull and model
   // checks below (it expects held work to stay held). Prepare is covered by engine tests and
@@ -148,8 +156,7 @@ try {
   check(await settings.isVisible(), '⌘, opens Settings');
   await librarySettings(p, library, 'mac-settings');
   await p.keyboard.press('Escape');
-  await p.waitForTimeout(400);
-  check(!(await settings.isVisible()), 'Esc closes Settings');
+  check(await soon(p, async () => !(await settings.isVisible())), 'Esc closes Settings');
   await ctx.close();
 } catch (e) {
   failures.push(`crashed: ${e.message.split('\n')[0]}`);
@@ -169,15 +176,22 @@ try {
 // Library shows its path and sizes. Opens it as the app would, then only looks: no clicks that change anything.
 async function librarySettings(p, dir, shot) {
   await p.getByTestId('settings-library').click();
-  await p.waitForTimeout(500); // let the nav's background transition settle before reading or shooting it
   const path = p.getByTestId('library-path');
   await path.waitFor({ timeout: 10000 }).catch(() => {});
   const shown = (await path.getAttribute('title').catch(() => null)) ?? '';
   check(!!shown && realpathSync(shown) === realpathSync(dir), `Settings › Library shows the Library's path (${shown})`);
   const free = await p.getByTestId('free-space').innerText().catch(() => '');
   check(/\d.*(KB|MB|GB|TB)/.test(free), `Settings › Library shows sizes and free space (${free.trim()})`);
-  const nav = await p.$$eval('[data-testid^=settings-]', (els) => els.filter((e) => e.tagName === 'BUTTON').map((e) => `${e.textContent}${e.getAttribute('aria-current') ? '*' : ''}:${getComputedStyle(e).backgroundColor}`));
-  const filled = nav.filter((n) => !n.endsWith('rgba(0, 0, 0, 0)'));
+  // The selected row's chip fades in (a background transition): read until it has, with the
+  // pointer off the nav so a hover tint isn't read as the chip.
+  await p.mouse.move(0, 0);
+  let nav = [];
+  let filled = [];
+  await soon(p, async () => {
+    nav = await p.$$eval('[data-testid^=settings-]', (els) => els.filter((e) => e.tagName === 'BUTTON').map((e) => `${e.textContent}${e.getAttribute('aria-current') ? '*' : ''}:${getComputedStyle(e).backgroundColor}`));
+    filled = nav.filter((n) => !n.endsWith('rgba(0, 0, 0, 0)'));
+    return filled.length === 1 && filled[0].startsWith('Library*');
+  });
   check(nav.filter((n) => n.includes('*')).length === 1 && filled.length === 1 && filled[0].startsWith('Library*'), `only Library is marked and filled in the Settings nav (${nav.join(', ')})`);
   await p.screenshot({ path: `${out}${shot}.png` });
 }

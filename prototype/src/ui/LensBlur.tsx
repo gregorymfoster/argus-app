@@ -4,7 +4,7 @@
 // the Recipe's `lensBlur` (engine/src/lens_blur.rs); the depth comes from `view_depth`.
 
 import { useEffect, useRef, useState } from 'react';
-import { useHotkeys } from 'react-hotkeys-hook';
+import { useHotkeys } from '@/ui/hotkeys';
 import { Circle, CircleDot, Crosshair, Disc, Pentagon, User } from 'lucide-react';
 import type { Bokeh, LensBlur, Photo, Recipe } from '../domain/types';
 import { call } from '../data/backend';

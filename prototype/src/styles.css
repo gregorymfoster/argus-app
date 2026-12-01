@@ -479,7 +479,7 @@ pre.recipe { margin: 0; padding: 16px; font: 11.5px/1.5 var(--mono); color: var(
 /* Settings sections. Selected comes only from aria-current; hover is a lighter wash on the others (and only with a
    real pointer); keyboard focus is a ring, never a fill, so a focused item can't pass for the selected one. */
 .settings-nav-item { display: flex; align-items: center; height: 28px; padding: 0 10px; border: none; border-radius: 6px; background: transparent; color: var(--text-2); text-align: left; width: 100%; outline: none; transition: background var(--fast), color var(--fast); }
-.settings-nav-item[aria-current='page'] { background: rgb(255 255 255 / 0.08); color: var(--text); font-weight: 500; box-shadow: var(--highlight); }
+.settings-nav-item[aria-current='page'] { background: var(--chip); color: var(--text); font-weight: 500; box-shadow: var(--highlight); }
 @media (hover: hover) { .settings-nav-item:not([aria-current='page']):hover { background: rgb(255 255 255 / 0.03); color: var(--text); } }
 .settings-nav-item:focus-visible { outline: 1.5px solid var(--ring); outline-offset: -1.5px; }
 

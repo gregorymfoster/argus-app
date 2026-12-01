@@ -69,12 +69,12 @@ pub fn offer(lib: &mut Library, hero: PhotoId) -> Result<Report> {
     let name = stem(&h.file_name);
     let mut report = Report {
         hero_id: hero,
-        crop: (!crop.is_identity()).then_some(crop),
+        crop: crop.is_framed().then_some(crop),
         ..Report::default()
     };
     let all = lib.suggestions(None, Some(h.shoot_id), true)?;
     let mark = marker(name);
-    if crop.is_identity() {
+    if !crop.is_framed() {
         for s in all.iter().filter(|s| s.status == "open") {
             if is_offer(&s.title) && s.reference_id == Some(hero) {
                 lib.withdraw_suggestion(s.id)?;

@@ -23,6 +23,7 @@ const RULES = {
   kbd: 'bare <kbd> (use <Kbd> or <Kbd quiet> from ui/kit)',
   spinner: 'spinner (use ProgressBar with a count and an ETA)',
   'em-dash': 'em-dash in UI text',
+  hotkeys: "react-hotkeys-hook imported directly (use useHotkeys from '@/ui/hotkeys': a bare ⌘ fired one-key hotkeys)",
 };
 
 // Files that draw fake photos for the dummy Library, not UI, so their colors aren't chrome.
@@ -88,6 +89,7 @@ function scan(file) {
       if (/<kbd[\s>]/.test(line) && !KBD_OK.has(rel)) at('kbd', '<kbd>');
       if (/\banimate-spin\b|\bLoader2\b|\bclassName=["'][^"']*\bspinner\b/.test(line)) at('spinner', 'spinner');
       if (line.includes('—')) at('em-dash', '—');
+      if (/from ['"]react-hotkeys-hook['"]/.test(line) && rel !== 'src/ui/hotkeys.ts') at('hotkeys', 'react-hotkeys-hook');
     }
   });
   return { rel, hits };

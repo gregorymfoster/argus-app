@@ -30,10 +30,13 @@ check:
     @sh -c 'bad=$(grep -rl "@tauri-apps" prototype/src | grep -vE "prototype/src/data/(backend|shell)[.]ts$"); [ -z "$bad" ] || { echo "seam-lint: only data/backend.ts (engine) and data/shell.ts (app shell) may import @tauri-apps: $bad"; exit 1; }'
     # What Usage reports may send (ADR 0018): reads never become events and free text never leaves.
     scripts/cached analytics-events --in prototype/src/analytics --in prototype/scripts/analytics-events.test.mjs -- node --test prototype/scripts/analytics-events.test.mjs
-    # Settings' "When heavy AI runs": each answer reads back as itself from any settings.
     # Moments are named by capture time: the clock parser and its fallback.
     scripts/cached moment-time --in prototype/src/data/momentTime.ts --in prototype/scripts/moment-time.test.mjs -- node --test prototype/scripts/moment-time.test.mjs
     scripts/cached meter-share --in prototype/src/data/meterShare.ts --in prototype/scripts/meter-share.test.mjs -- node --test prototype/scripts/meter-share.test.mjs
+    # Same-named Shoots keep their places in the sidebar whichever one is open.
+    scripts/cached shoot-order --in prototype/src/domain/shootOrder.ts --in prototype/scripts/shoot-order.test.mjs -- node --test prototype/scripts/shoot-order.test.mjs
+    scripts/cached loupe-back --in prototype/src/domain/loupeBack.ts --in prototype/scripts/loupe-back.test.mjs -- node --test prototype/scripts/loupe-back.test.mjs
+    # Settings' "When heavy AI runs": each answer reads back as itself from any settings.
     scripts/cached when-ai --in prototype/src/settings/whenAi.ts --in prototype/scripts/when-ai.test.mjs -- node --test prototype/scripts/when-ai.test.mjs
     scripts/cached design-lint --in prototype/src --in prototype/scripts/design-lint.mjs --in prototype/scripts/design-lint-baseline.json -- node prototype/scripts/design-lint.mjs
     @scripts/progress slower
@@ -161,7 +164,7 @@ app-e2e-setup:
 release-local version *mode:
     scripts/progress release --stall 3600 -- scripts/release/local.sh {{version}} {{mode}}
 
-# Everything before publishing, as one unattended job on the Mac: `just check`, then `just mac-e2e` and the release build side by side (they share no build folder; the UI's npm install and Vite build run first so neither repeats them). Saves the agent round trip (up to a 5 min poll) between steps and the e2e's minute. Publish afterwards with `just release-local X.Y.Z --publish-only`, or use `just ship`.
+# Everything before publishing, as one unattended job on the Mac: `just check`, then `just mac-e2e`, then the release build (one after the other since 2026-11-30: side by side, the build starved the e2e; the UI's npm install and Vite build run first so neither repeats them). Saves the agent round trip (up to a 5 min poll) between steps and the e2e's minute. Publish afterwards with `just release-local X.Y.Z --publish-only`, or use `just ship`.
 release-candidate version:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -172,11 +175,11 @@ release-candidate version:
     # Same command as app/tauri.conf.json's beforeBuildCommand, so the release build then skips it.
     (cd prototype && ../scripts/cached prototype-build --in prototype --out prototype/dist/index.html -- sh -c 'npm install --no-audit --no-fund && npm run build')
     mkdir -p out/logs
-    just mac-e2e > out/logs/rc-mac-e2e.out 2>&1 & e2e=$!
-    trap 'kill $e2e 2>/dev/null || true' EXIT
+    # mac-e2e first, then the release build: side by side, the cold release build's CPU and SSD
+    # writes failed six 0.1.28 runs (2026-11-30) on races that 19 runs without it never showed.
+    # mac-e2e builds its fast CLI before it starts, so it never serves a half-built binary.
+    if just mac-e2e > out/logs/rc-mac-e2e.out 2>&1; then echo "mac-e2e passed"; else tail -n 30 out/logs/rc-mac-e2e.out; echo "release-candidate: mac-e2e failed (out/logs/rc-mac-e2e.out), so don't publish {{version}}" >&2; exit 1; fi
     just release-local {{version}} --build-only
-    if wait $e2e; then echo "mac-e2e passed"; else tail -n 30 out/logs/rc-mac-e2e.out; echo "release-candidate: mac-e2e failed (out/logs/mac-e2e.log), so don't publish {{version}}" >&2; exit 1; fi
-    trap - EXIT
     scripts/progress slower
     echo "release-candidate: {{version}} is built and checked; publish with just release-local {{version}} --publish-only"
 

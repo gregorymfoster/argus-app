@@ -22,6 +22,8 @@ import { Seg } from '../ui/kit';
 import { LibrarySection } from './LibrarySection';
 import { StorageSection } from './StorageSection';
 import { Row } from './Row';
+import { openAiGuide } from '../ui/AiGuide';
+import { resetHints } from '../ui/Hint';
 import { MeaningRow } from './MeaningRow';
 import { GeneralSection } from './GeneralSection';
 import { ImportSection } from './ImportSection';
@@ -107,6 +109,24 @@ function AiSection() {
   const [advanced, setAdvanced] = useState(false);
   return (
     <div className="set-page" data-testid="settings-ai-page">
+      <div className="set-card">
+        <Row title="What the AI does" note="The cull, stars, Suggestions and Keywords: what each does, where it shows and how far it got">
+          <Button variant="ghost" size="sm" onClick={openAiGuide} data-testid="settings-ai-guide">
+            How the AI helps
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              resetHints();
+              toast('Tips will show again', { id: 'argus' });
+            }}
+            data-testid="settings-reset-hints"
+          >
+            Show tips again
+          </Button>
+        </Row>
+      </div>
       <h3>Model</h3>
       <div className="set-card">
         <label className={`set-choice ${provider === 'ollama' ? 'on' : ''}`}>
@@ -347,6 +367,7 @@ const KEYS: [string, [string, string][]][] = [
     ['⇧⌘C  ⇧⌘V', 'Copy, paste settings'],
     ['⌥⌘V', 'Paste the previous Photo’s settings'],
     ['⇧⌘S', 'Sync settings to the selection'],
+    ['⌘[  ⌘]', 'Rotate left, right (the selection in the grid)'],
   ]],
 ];
 

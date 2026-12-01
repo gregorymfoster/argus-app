@@ -99,7 +99,18 @@ pub fn shoot_name(date: &str, title: &str) -> String {
     let title = title.trim_start();
     let title = match capture_date(title) {
         Some(d) => title[d.len()..].trim_start_matches(|c: char| !c.is_alphanumeric()),
-        None => title,
+        // A title that starts with this date's year and month (`2026-11-Thanksgiving` for a
+        // Shoot of 2026-11-27) isn't dated twice either (Greg, 2026-11-30, got
+        // `2026-11-27_2026-11-thanksgiving`).
+        None => match title.get(..7) {
+            Some(ym)
+                if ym == &date[..7.min(date.len())]
+                    && !title[7..].starts_with(|c: char| c.is_ascii_digit()) =>
+            {
+                title[7..].trim_start_matches(|c: char| !c.is_alphanumeric())
+            }
+            _ => title,
+        },
     };
     match slug(title) {
         s if s.is_empty() => date.to_string(),
@@ -438,6 +449,20 @@ mod tests {
     fn ids_are_lowercase_words_joined_by_hyphens() {
         assert_eq!(id_slug("Warm Film #2", "look"), "warm-film-2");
         assert_eq!(id_slug("  ", "preset"), "preset");
+    }
+
+    #[test]
+    fn a_title_starting_with_the_shoots_month_is_not_dated_twice() {
+        assert_eq!(
+            shoot_name("2026-11-27", "2026-11-thanksgiving"),
+            "2026-11-27_thanksgiving"
+        );
+        assert_eq!(
+            shoot_name("2026-11-27", "2025-11 trip"),
+            "2026-11-27_2025-11-trip"
+        );
+        assert_eq!(shoot_name("2026-11-27", "2026-11"), "2026-11-27");
+        assert_eq!(shoot_name("2026-11-27", "2026-115"), "2026-11-27_2026-115");
     }
 
     #[test]

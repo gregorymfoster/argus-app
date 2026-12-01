@@ -8,7 +8,7 @@
 // re-renders the screen; components that show it (Navigator, readout) subscribe.
 
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
-import { useHotkeys } from "react-hotkeys-hook";
+import { useHotkeys } from '@/ui/hotkeys';
 import { routeZoom } from "./zoom";
 
 export interface View {

@@ -9,7 +9,7 @@
 // X cutting; Round 3 runs over Round 2's keepers, and so on. A cut never takes the Pick away.
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useHotkeys } from 'react-hotkeys-hook';
+import { useHotkeys } from '@/ui/hotkeys';
 import { ChevronLeft, ChevronRight, Flag, Layers, Merge, Repeat, Sparkles, X } from 'lucide-react';
 import { PHOTOS, PHOTO_BY_ID } from '../data/dummy';
 import type { Photo, Verdict } from '../domain/types';

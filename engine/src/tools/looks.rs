@@ -94,6 +94,13 @@ pub(super) fn specs() -> Vec<ToolSpec> {
             read_only: false,
         },
         ToolSpec {
+            name: "rotate_photos",
+            description: "Lightroom's Rotate Left / Right (⌘[ ⌘]): turn Photos a quarter at a time, as one undoable batch. by: quarter turns, positive clockwise (1 = Rotate Right, -1 = Rotate Left, 2 = upside down). Each Photo's crop and straighten turn with it; nothing else changes. Non-destructive: it is crop.turns in the Recipe, so export and every preview follow it.",
+            input_schema: json!({ "type": "object", "required": ["photo_ids", "by"], "properties": { "photo_ids": ids,
+                "by": { "type": "integer", "description": "Quarter turns, positive clockwise" } } }),
+            read_only: false,
+        },
+        ToolSpec {
             name: "paste_settings",
             description: "Lightroom's Copy and Paste settings, and Sync settings: put groups of one Photo's settings on other Photos as one undoable batch, leaving their other settings as they are. A slider the source never moved is reset in a pasted group. Groups: wb, light, color, effects, detail, optics, calibration, retouch, masks, spots, crop; by default all but masks, spots and crop. When the source is under a different Look than a target, the target gets the settings as they render (Look included) and leaves its Look.",
             input_schema: json!({ "type": "object", "required": ["from", "photo_ids"], "properties": {
@@ -192,6 +199,16 @@ impl Tools {
                 let mut done = crate::framing::apply(&mut lib, &items, batch)?;
                 done.skipped.extend(kept);
                 one(done)
+            }
+            "rotate_photos" => {
+                let a: Rotate = parse(args)?;
+                let label = if a.by.rem_euclid(4) == 3 {
+                    "Rotate left"
+                } else {
+                    "Rotate right"
+                };
+                let batch = batch_or(&mut lib, batch, label)?;
+                one(crate::framing::rotate(&mut lib, &a.photo_ids, a.by, batch)?)
             }
             "paste_settings" => paste_settings(&mut lib, parse(args)?, batch),
             other => Err(unknown_tool(other)),
@@ -579,6 +596,13 @@ struct PasteSettings {
 struct RemoveLook {
     shoot_id: ShootId,
     look_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Rotate {
+    photo_ids: Vec<PhotoId>,
+    by: i32,
 }
 
 #[derive(Deserialize)]

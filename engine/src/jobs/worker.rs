@@ -19,6 +19,16 @@ pub fn queue_due_backups(lib: &mut Library) -> Result<usize> {
     Ok(due.len())
 }
 
+/// Queue the daily pass that compresses the Library's own RAW originals, when one is due
+/// and there is a RAW to compress. Only macOS can.
+pub fn queue_due_compression(lib: &mut Library) -> Result<bool> {
+    if !cfg!(target_os = "macos") || !lib.compression_due()? || !lib.has_compressible(None)? {
+        return Ok(false);
+    }
+    enqueue(lib, "compress_originals", &json!({}), None, None)?;
+    Ok(true)
+}
+
 /// What one round of the queue did ([`Rounds::tick`]).
 #[derive(Debug)]
 pub enum Tick {
@@ -77,6 +87,10 @@ impl Rounds {
             self.last_due = Some(std::time::Instant::now());
             if let Err(e) = queue_due_backups(&mut lib) {
                 crate::logs::note(&format!("argus backups: {e}"));
+            }
+            // Old RAWs get compressed on disk in the background, a pass a day (ADR 0021).
+            if let Err(e) = queue_due_compression(&mut lib) {
+                crate::logs::note(&format!("argus compress: {e}"));
             }
             // A job another Argus process left running when it died (`argus work` killed
             // while the app goes on): queued again, not stuck as running.

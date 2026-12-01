@@ -7,7 +7,7 @@
 
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { toast } from 'sonner';
-import { useHotkeys } from 'react-hotkeys-hook';
+import { useHotkeys } from '@/ui/hotkeys';
 import { FolderOpen, Layers, Plus, X } from 'lucide-react';
 import { LIVE } from '../data/live';
 import { call, pickFolder } from '../data/backend';

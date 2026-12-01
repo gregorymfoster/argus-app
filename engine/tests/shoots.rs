@@ -431,3 +431,179 @@ fn merging_shoots_keeps_every_photo_flag_edit_keyword_and_look() {
         .unwrap_err();
     assert!(err.0.contains("no Shoot"), "{}", err.0);
 }
+
+/// An Import paused part way (a quit, a closed lid, its card gone) resumes into its Shoot.
+/// Combined into another Shoot meanwhile, it must carry on there, in its own copy folder
+/// (where its half-copied files wait to be adopted), not start a new Shoot (2026-11-30
+/// stress test: the rest came in as "<card>-2", with 4 copied files left behind).
+#[test]
+fn an_import_paused_in_a_combined_shoot_resumes_into_the_combined_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Library");
+    let mut lib = Library::open(&root).unwrap();
+    let walk = import(&mut lib, dir.path(), "2026-10-25_Walk", &[3, 5], true);
+    let card = import(&mut lib, dir.path(), "2026-10-26_Card", &[9], true);
+    let tool = json!({ "folder": "/Volumes/CARD", "copy": true });
+    let paused = lib
+        .start_run(
+            "import",
+            "Importing CARD",
+            &json!({ "tool": tool, "shoot_id": card, "copy_dir": "originals/2026-10-26_Card" }),
+            0,
+        )
+        .unwrap();
+    // An "Add to Shoot" Import names its Shoot in the request too.
+    let added = lib
+        .start_run(
+            "import",
+            "Importing CARD",
+            &json!({ "tool": { "folder": "/Volumes/CARD", "shoot_id": card }, "shoot_id": card }),
+            0,
+        )
+        .unwrap();
+    drop(lib);
+    let tools = Tools::new(&root);
+    call(
+        &tools,
+        "merge_shoots",
+        json!({ "shoot_id": walk, "shoot_ids": [card] }),
+    );
+    let lib = Library::open(&root).unwrap();
+    let args = lib.run(paused).unwrap().args;
+    assert_eq!(args["shoot_id"], json!(walk), "{args}");
+    assert_eq!(args["copy_dir"], json!("originals/2026-10-26_Card"));
+    assert_eq!(args["tool"], tool);
+    let args = lib.run(added).unwrap().args;
+    assert_eq!(args["shoot_id"], json!(walk), "{args}");
+    assert_eq!(args["tool"]["shoot_id"], json!(walk), "{args}");
+}
+
+/// A Shoot combined right after its Import still gets its own previews and Facts: the
+/// Import's queued work follows its Photos into the merged Shoot instead of being dropped
+/// (2026-11-30 stress test: they kept the camera's previews and no Facts for good).
+#[test]
+fn work_queued_for_a_combined_shoot_follows_its_photos() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Library");
+    let mut lib = Library::open(&root).unwrap();
+    let walk = import(&mut lib, dir.path(), "2026-10-25_Walk", &[3, 5], true);
+    let card = import(&mut lib, dir.path(), "2026-10-26_Card", &[9], true);
+    for kind in ["render_previews", "analyze", "cull_shoot"] {
+        argus_engine::jobs::enqueue(&mut lib, kind, &json!({ "shoot_id": card }), None, None)
+            .unwrap();
+    }
+    drop(lib);
+    let tools = Tools::new(&root);
+    call(
+        &tools,
+        "merge_shoots",
+        json!({ "shoot_id": walk, "shoot_ids": [card] }),
+    );
+    let lib = Library::open(&root).unwrap();
+    let queued: Vec<(String, Value)> = lib
+        .jobs(Some(argus_engine::library::JobStatus::Queued), None, 100)
+        .unwrap()
+        .into_iter()
+        .map(|j| (j.kind, j.args["shoot_id"].clone()))
+        .collect();
+    for kind in ["render_previews", "analyze"] {
+        assert!(
+            queued.contains(&(kind.to_string(), json!(walk))),
+            "{kind} not queued for the merged Shoot: {queued:?}"
+        );
+    }
+    // A whole-Shoot cull is the person's call on the merged Shoot, not carried over.
+    assert!(!queued.iter().any(|(k, _)| k == "cull_shoot"), "{queued:?}");
+    assert!(!queued.iter().any(|(_, s)| s == &json!(card)), "{queued:?}");
+}
+
+/// Photos moved out of a Shoot whose previews and Facts are still queued get them in
+/// their new Shoot: the queued work for the old one no longer covers them.
+#[test]
+fn work_queued_for_moved_photos_follows_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Library");
+    let mut lib = Library::open(&root).unwrap();
+    let walk = import(&mut lib, dir.path(), "2026-10-25_Walk", &[3, 5], true);
+    let card = import(&mut lib, dir.path(), "2026-10-26_Card", &[9, 11], true);
+    for kind in ["render_previews", "analyze"] {
+        argus_engine::jobs::enqueue(&mut lib, kind, &json!({ "shoot_id": card }), None, None)
+            .unwrap();
+    }
+    let moved = ids(&lib, card)[0];
+    drop(lib);
+    let tools = Tools::new(&root);
+    call(
+        &tools,
+        "move_photos",
+        json!({ "photo_ids": [moved], "shoot_id": walk }),
+    );
+    let lib = Library::open(&root).unwrap();
+    let queued: Vec<(String, Value)> = lib
+        .jobs(Some(argus_engine::library::JobStatus::Queued), None, 100)
+        .unwrap()
+        .into_iter()
+        .map(|j| (j.kind, j.args["shoot_id"].clone()))
+        .collect();
+    for kind in ["render_previews", "analyze"] {
+        for shoot in [walk, card] {
+            assert!(
+                queued.contains(&(kind.to_string(), json!(shoot))),
+                "{kind} not queued for Shoot {shoot}: {queued:?}"
+            );
+        }
+    }
+}
+
+/// A Shoot of `n` distinct small JPEGs (`first` makes them differ from other Shoots').
+fn import_n(lib: &mut Library, dir: &Path, name: &str, first: u32, n: u32) -> i64 {
+    let src = dir.join(format!("card-{name}-{first}"));
+    for k in first..first + n {
+        let path = src.join(format!("DSC{k:05}.JPG"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let data: Vec<u8> = (0..32u32 * 24 * 3)
+            .map(|i| (i.wrapping_mul(k + 3) ^ (k >> 8)) as u8)
+            .collect();
+        jpeg_encoder::Encoder::new_file(&path, 90)
+            .unwrap()
+            .encode(&data, 32, 24, jpeg_encoder::ColorType::Rgb)
+            .unwrap();
+    }
+    let report = lib
+        .import(
+            &src,
+            &ImportOptions {
+                shoot_name: Some(name.into()),
+                copy: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    report.shoot_id.unwrap()
+}
+
+#[test]
+fn merging_real_sized_shoots_with_the_same_name_is_quick() {
+    // Greg's Library on 2026-11-30: Shoots of 4 to 280 Photos, two both named
+    // 2026-11-27_Afternoon.
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Library");
+    let mut lib = Library::open(&root).unwrap();
+    let a = import_n(&mut lib, dir.path(), "2026-11-27_Afternoon", 0, 280);
+    let b = import_n(&mut lib, dir.path(), "2026-11-27_Afternoon", 1000, 4);
+    let n = ids(&lib, a).len() + ids(&lib, b).len();
+    drop(lib);
+    let tools = Tools::new(&root);
+    let t0 = std::time::Instant::now();
+    let r = call(
+        &tools,
+        "merge_shoots",
+        json!({ "shoot_id": a, "shoot_ids": [b] }),
+    );
+    let took = t0.elapsed();
+    assert_eq!(r["photos"].as_u64().unwrap() as usize, n, "{r}");
+    assert!(took.as_secs_f64() < 2.0, "merging {n} Photos took {took:?}");
+    let lib = Library::open(&root).unwrap();
+    assert_eq!(lib.shoots().unwrap().len(), 1);
+    assert!(lib.missing_originals().unwrap().is_empty());
+}

@@ -109,7 +109,7 @@ A whole copy of a Library's database (Verdicts, Recipes, Looks), kept in the Lib
 _Avoid_: Snapshot, archive
 
 **Disk compression**:
-macOS's own transparent file compression, which Argus applies to the RAW originals copied into a Library (ADR 0021, `compress_originals`). Each file stays byte for byte the same ARW in every app and takes about 20% less disk when it was an uncompressed RAW. Files read from elsewhere are never touched.
+macOS's own transparent file compression, which Argus applies to the RAW originals copied into a Library (ADR 0021, `compress_originals`). Each file stays byte for byte the same ARW in every app and takes about 20% less disk when it was an uncompressed RAW. It runs after each Import and once a day in the background. Files read from elsewhere are never touched.
 _Avoid_: Archive, shrink, convert
 
 **Backup place**:
@@ -167,7 +167,7 @@ The cull's first stage: it says only whether a frame is technically broken (miss
 _Avoid_: QC, quality check
 
 **Taste**:
-The cull's second stage, how likely the person is to keep a frame that passed the Technical check. It comes from Facts, not the model (the main faces: smiles, and anyone who looks off; plus the Taste head once the person has flagged enough), and sets the stars, the best frame of each Stack and the Best Photos (`engine::taste`).
+The cull's second stage, how likely the person is to keep a frame that passed the Technical check. It comes from Facts, not the model (the main faces: smiles, and anyone who looks off; plus the Taste head, the built-in one until the person has flagged enough; a frame without a face takes the head's score in the faces' place), and sets the stars, the best frame of each Stack and the Best Photos (`engine::taste`).
 _Avoid_: Aesthetics, quality score
 
 **Doubtful frame**:
@@ -175,7 +175,7 @@ A frame the Technical check keeps but isn't sure of: soft, streaky as if shaken,
 _Avoid_: Borderline, uncertain
 
 **Taste head**:
-What the person's own Picks and Rejects teach Taste: the direction in the image embedding from the frames they reject to the frames they pick, learned afresh at every cull from their flags on other Shoots and on the Shoot itself, and from their edits on other Shoots (an edited frame counts as kept, an unedited one they didn't pick as dropped). It speaks once there are five Picks and five Rejects; the AI's own flags never count (`engine::taste::Head`). As the person flags, `rerate_shoot` refreshes the AI's stars from it (learn as you cull).
+What the person's own Picks and Rejects teach Taste: the direction in the image embedding from the frames they reject to the frames they pick, learned afresh at every cull from their flags on other Shoots and on the Shoot itself, and from their edits on other Shoots (an edited frame counts as kept, an unedited one they didn't pick as dropped). It speaks once there are five Picks and five Rejects; the AI's own flags never count (`engine::taste::Head`). Until then the built-in Taste head, the same direction learnt from Greg's own culls, stands in (`Head::built_in`, docs/research/scene-taste.md). As the person flags, `rerate_shoot` refreshes the AI's stars from it (learn as you cull).
 _Avoid_: Taste model, aesthetic model, classifier
 
 **Taste judge**:
@@ -235,6 +235,10 @@ _Avoid_: batch dialog, review queue, Accept all
 **Crop & straighten**:
 The AI's straighten and crop for the frames of a Shoot, reviewed in one Edit popover (⌥⌘R) laid out like Apply look: only frames with something to fix show, each as it would look; untick to leave one out, and Apply writes the rest as one Undo that changes only the crop. A straighten (0.7° to 3.5°) only where a horizon over water or architecture shows the lean; "Straighten + crop" also punches in where the people sit loose, off by default. Frames already cropped are never touched (`engine/src/framing/`).
 _Avoid_: auto crop, recompose, framing (in the UI)
+
+**Rotate**:
+Lightroom's Rotate Left and Right (⌘[ ⌘], Photo › Rotate in the menu bar, the grid's right-click menu, and the Crop panel): turns Photos a quarter at a time, the whole selection in the grid as one Undo. Non-destructive, it is `crop.turns` in the Recipe (quarter turns clockwise), applied before straighten and crop, which turn with it; every preview and export follows. A Rotate alone isn't a crop, so Crop & straighten and Crop offers still treat the Photo as uncropped (Greg's friend, 2026-11-30: "no way to rotate a photo 90deg").
+_Avoid_: orientation (that's the camera's EXIF tag, applied at decode)
 
 **Crop offer**:
 "Crop like this": after the person crops a Photo by hand, the same crop offered as a Suggestion to the frames of its Shoot with the same shape shot within 2 minutes of it (or folded into a Shoot match already waiting there). Accepting one changes only the crop.

@@ -38,6 +38,9 @@ try {
   await api('edit', { photo_id: cropped, recipe: { crop: hand } });
 
   const p = await (await browser.newContext({ viewport: { width: 1500, height: 900 }, deviceScaleFactor: 2 })).newPage();
+  // The dev build's first load can pass 30 s while ui-gate runs every check side by side (as in
+  // live.mjs): load, not a stall (framing-check, 2026-12-01, twice).
+  p.setDefaultNavigationTimeout(90_000);
   p.on('pageerror', (e) => failures.push(`page error: ${e.message}`));
   await p.goto(`http://localhost:5201/?library=live#/edit/${id('A4_park.jpg')}`);
   await p.getByTestId('framing-open').waitFor({ timeout: 30000 });
@@ -86,7 +89,9 @@ try {
   await p.waitForTimeout(500);
   await p.getByTestId('framing-reading').waitFor({ state: 'detached', timeout: 180000 }).catch(() => {});
   await p.waitForTimeout(500);
-  const withCrop = await tiles.count();
+  // The tiles redraw for the new mode: count until they've all come back (up to 3 s).
+  let withCrop = 0;
+  for (const t0 = Date.now(); (withCrop = await tiles.count()) < names.length && Date.now() - t0 < 3000; ) await p.waitForTimeout(100);
   check(withCrop >= names.length, `Straighten + crop shows at least as many (${withCrop})`);
   await p.screenshot({ path: `${out}framing-crop.png` });
 } catch (e) {

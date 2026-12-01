@@ -29,7 +29,7 @@ if (!source) {
   process.exit(2);
 }
 // --only flags,zoom runs just those steps (each one navigates for itself), for a fast loop.
-const STEPS = ['grid', 'flags', 'zoom', 'cancel', 'cull', 'auto', 'export', 'sliders', 'suggest', 'masks', 'rename', 'remove', 'switch', 'views', 'keywords', 'search', 'backup', 'merge'];
+const STEPS = ['grid', 'flags', 'rotate', 'zoom', 'cancel', 'cull', 'auto', 'export', 'sliders', 'suggest', 'masks', 'rename', 'remove', 'switch', 'views', 'keywords', 'search', 'backup', 'merge'];
 const onlyArg = process.argv.indexOf('--only');
 const only = onlyArg > 0 ? process.argv[onlyArg + 1]?.split(',').filter(Boolean) ?? [] : (process.env.LIVE_ONLY?.split(',').filter(Boolean) ?? []);
 const unknown = only.filter((s) => !STEPS.includes(s));
@@ -37,7 +37,10 @@ if (unknown.length) {
   console.error(`live: unknown step(s) ${unknown.join(', ')}; steps are ${STEPS.join(', ')}`);
   process.exit(2);
 }
-const run = (step) => !only.length || only.includes(step);
+// The step running now and its page, for the failure report at the end.
+let current = 'setup';
+let page = null;
+const run = (step) => (!only.length || only.includes(step)) && ((current = step), true);
 const bin = process.env.ARGUS_BIN ?? new URL('../../target/fast/argus', import.meta.url).pathname;
 const out = new URL('../out/shots/', import.meta.url).pathname;
 mkdirSync(out, { recursive: true });
@@ -48,6 +51,8 @@ cpSync(source, library, { recursive: true });
 // A stand-in for the model (Ollama's /api/chat, or the Messages API): picks photo 1,
 // stacks 1 and 2, rejects the rest.
 let mockCalls = 0;
+// When the mock heard each cull request and finished answering it, for a failure dump.
+const mockLog = [];
 let suggestCalls = 0;
 const mock = httpServer((req, res) => {
   let body = '';
@@ -72,6 +77,10 @@ const mock = httpServer((req, res) => {
       return res.end(JSON.stringify({ message: { content: JSON.stringify(takes) }, done: true }));
     }
     mockCalls++;
+    const t0 = Date.now();
+    const stamp = (what) => mockLog.push(`${what} +${Date.now() - t0} ms`);
+    stamp('cull request');
+    res.on('finish', () => stamp('cull reply sent'));
     const ollama = !Array.isArray(req.messages[0].content);
     const n = ollama ? req.messages.filter((m) => m.images).length : req.messages[0].content.filter((b) => b.type === 'image').length;
     const photos = Array.from({ length: n }, (_, i) => ({
@@ -131,7 +140,13 @@ await server.listen();
 // PW_BROWSER=webkit drives WebKit, the engine behind the Mac app's webview.
 const browser = await (process.env.PW_BROWSER === 'webkit' ? webkit.launch() : chromium.launch(process.env.PW_CHROMIUM ? { executablePath: process.env.PW_CHROMIUM } : {}));
 const failures = [];
-const check = (ok, msg) => (ok ? console.log(`ok   ${msg}`) : (failures.push(msg), console.log(`FAIL ${msg}`)));
+const check = (ok, msg) => {
+  if (ok) return console.log(`ok   ${msg}`);
+  failures.push(msg);
+  console.log(`FAIL ${msg}`);
+  // What the screen showed, kept beside the thrown-step dump (live-fail-<step>-<n>.png).
+  void page?.screenshot({ path: `${out}live-fail-${current}-${failures.length}.png` }).catch(() => {});
+};
 
 try {
   const shoots = await api('/api/list_shoots');
@@ -147,12 +162,21 @@ try {
   const photos = await api(`/api/photos?shoot_id=${shoot.id}`);
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const p = await ctx.newPage();
+  page = p;
   // Loading the dev build can take over 30 s when the ui-gate runs every check side by side; that is load, not a stall.
   p.setDefaultNavigationTimeout(90_000);
   // WebKit rejects a fetch that a navigation (p.goto) cancels with "… due to access control checks"
   // or "Load failed": the screen was being left, not broken, so only other page errors fail the run.
   const aborted = /due to access control checks|^TypeError: Load failed$/;
   p.on('pageerror', (e) => aborted.test(e.message) || failures.push(`page error: ${e.message}`));
+  // A failed wait: a screenshot, the cull row's text and the engine's tasks and jobs, then stop.
+  const dump = async (step, why) => {
+    await p.screenshot({ path: `${out}live-fail-${step}.png` }).catch(() => {});
+    const row = await p.getByTestId('cull-progress').innerText({ timeout: 1000 }).catch(() => 'not on screen');
+    const tasks = JSON.stringify((await api('/api/progress')).tasks ?? []);
+    const jobs = JSON.stringify(((await api('/api/list_jobs', { method: 'POST', body: JSON.stringify({ limit: 20 }) })) ?? []).filter((j) => j.status === 'running' || j.status === 'queued').map((j) => [j.kind, j.status]));
+    throw new Error(`${step}: ${why}. Row: ${row}. Tasks: ${tasks}. Jobs: ${jobs}. Shot: out/shots/live-fail-${step}.png`);
+  };
   const state = async (id) => (await api(`/api/photos?shoot_id=${shoot.id}`)).find((x) => x.id === id);
   // After a key or click: the pause a person would take, then keep asking until `ok` holds or
   // 10 s pass, instead of reading once after a fixed pause (those lost races under ui-gate's
@@ -160,6 +184,14 @@ try {
   const settle = async (ms, ok) => {
     await p.waitForTimeout(ms);
     for (const t0 = Date.now(); !(await ok().catch(() => false)) && Date.now() - t0 < 10000; ) await p.waitForTimeout(150);
+  };
+  // A screen read right after an action: ask again for up to `ms` until it holds, so a close
+  // animation or a redraw still in flight isn't read as the end state (Mac release runs,
+  // 2026-11-30: three one-shot reads lost races in a row). The check reads what it ends on.
+  const soon = async (f, ms = 3000) => {
+    let v;
+    for (const t0 = Date.now(); !(v = await f().catch(() => false)) && Date.now() - t0 < ms; ) await p.waitForTimeout(100);
+    return v;
   };
   const recipeOf = async (id) => (await api('/api/read_recipe', { method: 'POST', body: JSON.stringify({ photo_id: id }) }))?.recipe?.global ?? {};
   const target = photos[photos.length - 1].id;
@@ -227,6 +259,56 @@ try {
     check(undone.stars === first.stars, `Edit › Undo put the stars back (got ${undone.stars} stars, ${undone.verdict}, focus on ${focus})`);
     const shown = await p.locator(`[data-testid="tile-${first.id}"]`).getAttribute('data-verdict');
     check(shown === want, `the tile shows what the Library has (${shown})`);
+    // A ⌘ or Ctrl pressed on its own after ⌘Z flags nothing. The hotkey library keeps Z
+    // "held" after ⌘Z (macOS sends no keyup for a key pressed with ⌘), and a bare modifier
+    // then fired the Z (Pick) hotkey with no Verdict: an error and a Photo set to Unflagged
+    // (2026-11-30, found as "⌘Z after Remove lost the Photo's flag").
+    const verdicts = async () => JSON.stringify((await api(`/api/photos?shoot_id=${shoot.id}`)).map((x) => [x.id, x.verdict]));
+    const before = await verdicts();
+    const errors = failures.length;
+    await p.keyboard.press('ControlOrMeta');
+    await p.keyboard.press('Shift');
+    await p.waitForTimeout(800);
+    check((await verdicts()) === before && failures.length === errors, 'a bare ⌘ or Shift after ⌘Z flags nothing');
+  }
+
+  if (run('rotate')) {
+    // Rotate Left / Right (src/ui/rotate.ts): ⌘] turns the grid's selection as one Undo, the
+    // tiles show the turned render, Photo › Rotate Left in the app menu takes the same path,
+    // and Edit's Crop shows the turned frame.
+    await gotoGrid();
+    const [a, b] = photos;
+    const turns = async (id) => (await api('/api/read_recipe', { method: 'POST', body: JSON.stringify({ photo_id: id }) }))?.recipe?.crop?.turns ?? 0;
+    const tileShape = (id) => p.locator(`[data-testid="tile-${id}"] img`).first().evaluate((i) => (i.naturalWidth > i.naturalHeight ? 'landscape' : 'portrait'));
+    const was = await tileShape(a.id);
+    await p.locator(`[data-testid="tile-${a.id}"]`).click();
+    await p.locator(`[data-testid="tile-${b.id}"]`).click({ modifiers: ['Shift'] });
+    await p.keyboard.press('ControlOrMeta+BracketRight');
+    await settle(500, async () => (await turns(a.id)) === 1 && (await turns(b.id)) === 1);
+    check((await turns(a.id)) === 1 && (await turns(b.id)) === 1, `⌘] rotated both selected Photos right (turns ${await turns(a.id)}, ${await turns(b.id)})`);
+    const turned = was === 'landscape' ? 'portrait' : 'landscape';
+    await settle(500, async () => (await tileShape(a.id)) === turned);
+    check((await tileShape(a.id)) === turned, `the tile shows the turned Photo (${await tileShape(a.id)}, was ${was})`);
+    await p.screenshot({ path: `${out}live-rotated.png` });
+    await p.keyboard.press('ControlOrMeta+z');
+    await settle(500, async () => (await turns(a.id)) === 0 && (await turns(b.id)) === 0);
+    check((await turns(a.id)) === 0 && (await turns(b.id)) === 0, '⌘Z put both back upright in one step');
+    await p.locator(`[data-testid="tile-${a.id}"]`).click();
+    await p.evaluate(() => window.dispatchEvent(new CustomEvent('argus:edit-menu', { detail: 'rotate-left' })));
+    await settle(500, async () => (await turns(a.id)) === 3);
+    check((await turns(a.id)) === 3 && (await turns(b.id)) === 0, `Photo › Rotate Left turned just that Photo (turns ${await turns(a.id)}, ${await turns(b.id)})`);
+    await p.goto(`http://localhost:5198/?library=live#/edit/${a.id}`);
+    await p.waitForSelector('.stage .photo img');
+    await p.keyboard.press('c');
+    await p.waitForSelector('[data-testid="crop-panel"]');
+    await settle(800, async () => (await p.locator('.stage .photo img').first().evaluate((i) => (i.naturalWidth > i.naturalHeight ? 'landscape' : 'portrait'))) === turned);
+    const cropShape = await p.locator('.stage .photo img').first().evaluate((i) => (i.naturalWidth > i.naturalHeight ? 'landscape' : 'portrait'));
+    check(cropShape === turned, `Crop shows the turned frame (${cropShape})`);
+    await p.screenshot({ path: `${out}live-rotated-crop.png` });
+    await p.locator('[data-testid="crop-rotate-right"]').click();
+    await settle(500, async () => (await turns(a.id)) === 0);
+    check((await turns(a.id)) === 0, `Crop's Rotate right turned it back upright (turns ${await turns(a.id)})`);
+    await p.keyboard.press('Escape');
   }
 
   if (run('zoom')) {
@@ -279,7 +361,15 @@ try {
     // Cancel in the cull's progress row stops it mid-reply, and the cull changes nothing.
     const before = JSON.stringify((await api(`/api/photos?shoot_id=${shoot.id}`)).map((x) => [x.verdict, x.verdict_by, x.stars, x.stack]));
     await p.getByTestId('ai-cull').click();
-    await p.getByTestId('cull-progress').getByText(/[1-9]\d* of \d+/).waitFor({ timeout: 10000 });
+    // Mid-reply means the engine has heard back about at least one Photo. Wait on its own state,
+    // not a fixed 10 s for the row's text: on 2026-11-30 the Mac's release run (a release build
+    // beside it, 32 min against 1:25) sat 10 s after "cull: 3 Photos in 1 request(s)" with
+    // nothing to show for it. A failure now says how far the engine and the mock got.
+    const midReply = async () => ((await api('/api/progress')).tasks ?? []).find((t) => t.kind === 'cull' && t.done >= 1);
+    let heard;
+    for (const t0 = Date.now(); !heard && Date.now() - t0 < 60_000; await new Promise((r) => setTimeout(r, 200))) heard = await midReply();
+    if (!heard) await dump('cancel', `the AI cull never got past its first Photo (mock: ${mockLog.slice(-4).join('; ') || 'no request'})`);
+    await p.getByTestId('cull-progress').getByText(/[1-9]\d* of \d+/).waitFor({ timeout: 10000 }).catch(() => dump('cancel', 'the engine heard back but the progress row shows no "N of M"'));
     await p.screenshot({ path: `${out}live-cull-cancel.png` });
     await p.getByTestId('cull-progress-cancel').click();
     await p.getByText('Cull stopped').waitFor({ timeout: 5000 });
@@ -386,7 +476,10 @@ try {
     const isIn = (i) => ticked.includes(photos[i].file_name);
     const wrong = photos.filter((x, i) => (JSON.stringify(after[i]) !== JSON.stringify(before[i])) !== isIn(i)).map((x) => x.file_name);
     check(ticked.length > 0 && !wrong.length, `Auto all changed every ticked Photo and nothing else (ticked: ${ticked.join(', ')}; wrong: ${wrong.join(', ') || 'none'})`);
-    await p.locator('[data-sonner-toast]', { hasText: /Auto applied/ }).getByRole('button', { name: 'Undo' }).click();
+    // Click it where it is: Sonner moves and re-renders its stack (hover expands it, a progress
+    // toast leaves), so on a starved Mac a pointer click waited 30 s for it to hold still
+    // (2026-11-30). The click is the same; only the wait for a steady pointer target goes.
+    await p.locator('[data-sonner-toast]', { hasText: /Auto applied/ }).getByRole('button', { name: 'Undo' }).dispatchEvent('click');
     await settle(1500, async () => { const undone = await Promise.all(photos.map((x) => recipeOf(x.id))); return undone.every((g, i) => JSON.stringify(g) === JSON.stringify(before[i])); });
     const undone = await Promise.all(photos.map((x) => recipeOf(x.id)));
     check(undone.every((g, i) => JSON.stringify(g) === JSON.stringify(before[i])), 'Undo in the toast put every Recipe back');
@@ -455,7 +548,10 @@ try {
     check((await exposure()) === 0, `⌘Z again undid the first drag (exposure ${await exposure()})`);
     await p.keyboard.press('ControlOrMeta+Shift+z');
     await until(async () => (await exposure()) === dragged);
-    check((await exposure()) === dragged, `⇧⌘Z redid it (exposure ${await exposure()})`);
+    const redid = (await exposure()) === dragged;
+    // If not: what the app said (an Undo or save error shows as a toast) and the Versions since.
+    const why = redid ? '' : `; toasts ${JSON.stringify(await p.locator('[data-sonner-toast]').allInnerTexts().catch(() => []))}, Versions ${(await api('/api/list_versions', { method: 'POST', body: JSON.stringify({ photo_id: target }) })).slice(versionsBefore).map((v) => `${v.author}:${v.label}`).join(' | ')}, focus ${await p.evaluate(() => document.activeElement?.className || document.activeElement?.tagName)}`;
+    check(redid, `⇧⌘Z redid it (exposure ${await exposure()}${why})`);
     const exposureSlider = p.locator('.slider').filter({ has: p.locator('.slider-label', { hasText: /^Exposure$/ }) });
     await until(async () => !!(await exposureSlider.textContent())?.includes(dragged.toFixed(2)));
     const label = await exposureSlider.textContent();
@@ -502,9 +598,21 @@ try {
     const cropW = (await api('/api/read_recipe', { method: 'POST', body: JSON.stringify({ photo_id: target }) }))?.recipe?.crop?.w;
     // Auto: the engine measures the Photo and saves Lightroom's Auto sliders as one batch.
     await p.getByRole('tab', { name: 'Edit', exact: true }).click(); // History may still be open
+    // Wait for Auto's own save, not just a new picture: the accepted take's late render also
+    // changes the src, and on the Mac (2026-12-01) `autoed` was then read as the take's Recipe.
+    const versions = () => api('/api/list_versions', { method: 'POST', body: JSON.stringify({ photo_id: target }) });
+    const preAuto = await api('/api/read_recipe', { method: 'POST', body: JSON.stringify({ photo_id: target }) });
+    const versionsBeforeAuto = (await versions()).length;
     await p.getByTestId('auto').click();
     await p.waitForFunction((b) => document.querySelector('.stage .photo img')?.getAttribute('src') !== b, before, { timeout: 20000 });
+    let autoVersion = null;
+    for (const t0 = Date.now(); !autoVersion && Date.now() - t0 < 20000; await p.waitForTimeout(200)) {
+      const vs = await versions();
+      if (vs.length > versionsBeforeAuto) autoVersion = vs.slice(versionsBeforeAuto).find((v) => /Auto/.test(v.label ?? '')) ?? null;
+    }
+    check(!!autoVersion, `Auto saved its own Version (${autoVersion?.label ?? 'none in 20 s'})`);
     const autoed = await api('/api/read_recipe', { method: 'POST', body: JSON.stringify({ photo_id: target }) });
+    check(JSON.stringify(autoed?.recipe?.global) !== JSON.stringify(preAuto?.recipe?.global), 'Auto changed the Recipe it started from');
     const autoKeys = ['exposure', 'contrast', 'highlights', 'shadows', 'whites', 'blacks', 'temp', 'tint', 'vibrance'].filter((k) => autoed?.recipe?.global?.[k]);
     check(autoKeys.length >= 3 && autoed?.recipe?.crop?.w === cropW, `Auto set ${autoKeys.join(', ')} and kept the crop`);
     const afterAuto = await p.locator('.stage .photo img').first().getAttribute('src');
@@ -517,7 +625,9 @@ try {
     await settle(1500, async () => { const preset = await api('/api/read_recipe', { method: 'POST', body: JSON.stringify({ photo_id: target }) }); const warmed = (preset?.recipe?.global?.temp ?? 0) - (autoed?.recipe?.global?.temp ?? 0); return warmed === 12 && preset?.recipe?.presets?.some((x) => x.id === 'warm-film') && preset?.recipe?.crop?.w === cropW; });
     const preset = await api('/api/read_recipe', { method: 'POST', body: JSON.stringify({ photo_id: target }) });
     const warmed = (preset?.recipe?.global?.temp ?? 0) - (autoed?.recipe?.global?.temp ?? 0);
-    check(warmed === 12 && preset?.recipe?.presets?.some((x) => x.id === 'warm-film') && preset?.recipe?.crop?.w === cropW, `the Warm film preset was saved on top of Auto (temp +${warmed}, remembered: ${(preset?.recipe?.presets ?? []).map((x) => x.id).join(', ')})`);
+    // Every slider the preset moved, so a failure shows whether it started from Auto's Recipe.
+    const moved = [...new Set([...Object.keys(autoed?.recipe?.global ?? {}), ...Object.keys(preset?.recipe?.global ?? {})])].filter((k) => typeof (preset?.recipe?.global?.[k] ?? 0) === 'number' && (preset?.recipe?.global?.[k] ?? 0) !== (autoed?.recipe?.global?.[k] ?? 0)).map((k) => `${k} ${autoed?.recipe?.global?.[k] ?? 0}→${preset?.recipe?.global?.[k] ?? 0}`);
+    check(warmed === 12 && preset?.recipe?.presets?.some((x) => x.id === 'warm-film') && preset?.recipe?.crop?.w === cropW, `the Warm film preset was saved on top of Auto (temp ${autoed?.recipe?.global?.temp ?? 0}→${preset?.recipe?.global?.temp ?? 0}, +${warmed}; moved ${moved.join(', ')}; remembered: ${(preset?.recipe?.presets ?? []).map((x) => x.id).join(', ')})`);
     // The first look at the Presets asks the engine to rank them for the Shoot in the background.
     const ranking = await api('/api/list_jobs', { method: 'POST', body: JSON.stringify({ kind: 'rank_presets', limit: 5 }) });
     check(ranking?.some((j) => j.args?.shoot_id === shoot.id), 'opening Presets queued rank_presets for the Shoot');
@@ -603,13 +713,13 @@ try {
     const without = await api(`/api/photos?shoot_id=${shoot.id}`);
     check(without.length === inShoot.length - 1 && !without.some((x) => x.id === victim.id), `Remove took ${victim.file_name} out of the Library (${without.length} left)`);
     check(existsSync(victim.path), 'its original is still on disk');
-    check((await p.locator(`[data-testid="tile-${victim.id}"]`).count()) === 0, 'the grid dropped it');
+    check(await soon(async () => (await p.locator(`[data-testid="tile-${victim.id}"]`).count()) === 0), 'the grid dropped it');
     await p.screenshot({ path: `${out}live-removed.png` });
     await p.keyboard.press('ControlOrMeta+z');
     await settle(800, async () => { const back = (await api(`/api/photos?shoot_id=${shoot.id}`)).find((x) => x.id === victim.id); return back && back.verdict === victim.verdict; });
     const back = (await api(`/api/photos?shoot_id=${shoot.id}`)).find((x) => x.id === victim.id);
     check(back && back.verdict === victim.verdict, `⌘Z put it back with its Verdict (${back?.verdict})`);
-    check((await p.locator(`[data-testid="tile-${victim.id}"]`).count()) === 1, 'the grid shows it again');
+    check(await soon(async () => (await p.locator(`[data-testid="tile-${victim.id}"]`).count()) === 1), 'the grid shows it again');
   }
 
   if (run('keywords')) {
@@ -630,7 +740,7 @@ try {
     const tags = (await api('/api/read_tags', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ photo_ids: [Number(id)] }) }))[0];
     check(tags?.keywords?.some((k) => k.keyword === 'Places|Portugal|Lisbon' && !k.suggested), `K adds a kept Keyword in the engine (${JSON.stringify(tags?.keywords)})`);
     check(tags?.caption?.text === 'Lunch in Alfama.' && !tags.caption.suggested, `the caption is saved as the person's (${JSON.stringify(tags?.caption)})`);
-    check((await p.getByText('Portugal › Lisbon').count()) > 0, 'the new Keyword shows as a chip');
+    check(await soon(async () => (await p.getByText('Portugal › Lisbon').count()) > 0), 'the new Keyword shows as a chip');
     await p.screenshot({ path: `${out}live-keywords.png` });
   }
   if (run('lensblur')) {
@@ -679,7 +789,7 @@ try {
     await p.keyboard.press('ControlOrMeta+k');
     await p.keyboard.type('pickle');
     await p.waitForSelector('[data-testid="palette-show-all"]', { timeout: 5000 }).catch(() => {});
-    check((await p.locator('.found-thumb').count()) >= 2, `⌘K shows the Photos it found (${await p.locator('.found-thumb').count()})`);
+    check(await soon(async () => (await p.locator('.found-thumb').count()) >= 2), `⌘K shows the Photos it found (${await p.locator('.found-thumb').count()})`);
     await p.screenshot({ path: `${out}live-search-palette.png` });
     await p.keyboard.press('ControlOrMeta+Enter');
     await p.waitForURL(/#\/cull/).catch(() => {});
@@ -693,7 +803,7 @@ try {
     check(/in 1 Shoot/.test(await p.locator('.found-line').innerText().catch(() => '')), 'the header says how many it found');
     await p.getByTestId('save-album').click();
     await p.waitForSelector('[data-testid="nav-album"]', { timeout: 15000 }).catch(() => {});
-    check((await p.getByTestId('nav-album').innerText().catch(() => '')).includes('Pickle'), 'Save as Album adds it to the sidebar');
+    check(await soon(async () => (await p.getByTestId('nav-album').innerText().catch(() => '')).includes('Pickle')), 'Save as Album adds it to the sidebar');
     await p.screenshot({ path: `${out}live-search-album.png` });
   }
   if (run('switch')) {
@@ -730,7 +840,7 @@ try {
     check(seen.same, 'switching to All photos and back to the Shoot did not reload the page');
     check(seen.blank === 0, `the sidebar and grid stayed on screen through both switches (${seen.blank} blank frames)`);
     check(seen.fading === 0, `back in the Shoot, its photos show at once with no fade from black (${seen.fading} fading frames; ${away} opening All photos)`);
-    check((await p.locator('h1').first().textContent()) !== 'All photos', 'the Shoot is open again');
+    check(await soon(async () => (await p.locator('h1').first().textContent()) !== 'All photos'), 'the Shoot is open again');
   }
 
   if (run('views')) {
@@ -740,7 +850,7 @@ try {
     await p.getByTestId('nav-all').click();
     await p.waitForSelector('.tile');
     await settle(600, async () => (await p.locator('h1').first().textContent()) === 'All photos');
-    check((await p.locator('h1').first().textContent()) === 'All photos', 'All photos opens a Library-wide grid');
+    check(await soon(async () => (await p.locator('h1').first().textContent()) === 'All photos'), 'All photos opens a Library-wide grid');
     check((await p.locator('[data-testid="ai-cull"]').count()) === 0, 'the Library-wide grid hides the Shoot-only AI cull');
     await p.getByTestId('nav-picks').click();
     await p.waitForSelector('[data-testid="nav-picks"].active');
@@ -760,7 +870,7 @@ try {
     await p.keyboard.press('Control+Comma');
     await p.getByTestId('settings-storage').click();
     await p.getByTestId('storage-settings').waitFor();
-    check((await p.getByTestId('part-db').innerText()).includes('library.db'), 'Storage lists the Library database');
+    check(await soon(async () => (await p.getByTestId('part-db').innerText()).includes('library.db')), 'Storage lists the Library database');
     await p.getByTestId('add-backup').click();
     await p.getByTestId('add-backup-place').waitFor();
     await p.getByText('Another folder…').click();
@@ -780,7 +890,7 @@ try {
     await p.getByTestId('backup-detail').waitFor();
     // The page asks again every 3 s.
     await p.getByTestId('backup-detail').getByText('First backup').waitFor({ timeout: 8000 }).catch(() => {});
-    check((await p.getByTestId('backup-detail').innerText()).includes('First backup'), "the place's history shows the first backup");
+    check(await soon(async () => (await p.getByTestId('backup-detail').innerText()).includes('First backup')), "the place's history shows the first backup");
     await p.screenshot({ path: `${out}live-backup.png` });
   }
 
@@ -808,11 +918,11 @@ try {
     await p.locator(`[data-testid="shoot-${shoot.id}"][aria-current]`).waitFor();
     await p.waitForSelector('.tile');
     await rowB.click({ modifiers: ['ControlOrMeta'] });
-    check((await p.locator('.nav-item.shoot.selected').count()) === 2, '⌘-click selected both Shoots in the sidebar');
+    check(await soon(async () => (await p.locator('.nav-item.shoot.selected').count()) === 2), '⌘-click selected both Shoots in the sidebar');
     await rowB.click({ button: 'right' });
     await p.getByTestId('shoot-combine').click();
     await p.getByTestId('merge-dialog').waitFor();
-    check((await p.getByTestId('merge-list').locator('li').count()) === 2, 'the Combine dialog lists both Shoots');
+    check(await soon(async () => (await p.getByTestId('merge-list').locator('li').count()) === 2), 'the Combine dialog lists both Shoots');
     await p.screenshot({ path: `${out}live-merge-ask.png` });
     await p.getByTestId('merge-confirm').click();
     await settle(500, async () => (await api('/api/list_shoots')).length === shoots.length);
@@ -829,12 +939,34 @@ try {
     check((missing.missing ?? missing).length === 0, 'no original went missing');
     await p.waitForSelector('.tile');
     await p.getByText(/Combined 2 Shoots into/).waitFor({ timeout: 10000 }).catch(() => {});
-    check((await p.getByText(/Combined 2 Shoots into/).count()) > 0, 'a toast says the Shoots were combined');
-    check((await p.locator('.nav-item.shoot').count()) === after.length, 'the sidebar shows the combined Shoot once');
+    check(await soon(async () => (await p.getByText(/Combined 2 Shoots into/).count()) > 0), 'a toast says the Shoots were combined');
+    check(await soon(async () => (await p.locator('.nav-item.shoot').count()) === after.length), 'the sidebar shows the combined Shoot once');
+    // The app takes clicks again (2026-11-30: 0.1.26 froze after Combine).
+    // Radix holds pointer-events: none on body through the dialog's close animation, so wait it
+    // out; then make sure it stays off (0.1.26 left it on for good).
+    const pointer = () => p.evaluate(() => getComputedStyle(document.body).pointerEvents);
+    await soon(async () => (await pointer()) !== 'none');
+    await p.waitForTimeout(2000);
+    const body = await pointer();
+    check(body !== 'none', `the app takes clicks again after Combine and stays so (body pointer-events ${body})`);
+    check((await p.locator('[role="dialog"]').count()) === 0, 'no dialog is left open');
     await p.screenshot({ path: `${out}live-merged.png` });
+    // A real click: All photos opens.
+    await p.getByTestId('nav-all').click({ timeout: 5000 }).catch(() => {});
+    await p.waitForFunction(() => document.querySelector('h1')?.textContent === 'All photos', null, { timeout: 10000 }).catch(() => {});
+    check(await soon(async () => (await p.locator('h1').first().textContent()) === 'All photos'), 'a click in the sidebar works after Combine (All photos opened)');
   }
 
   await ctx.close();
+} catch (e) {
+  // Any step that throws: what was on screen and what the engine was doing, in the log (the
+  // release watcher keeps its log, not out/), plus a screenshot in out/shots/.
+  const toasts = page ? await page.locator('[data-sonner-toast]').allInnerTexts().catch(() => []) : [];
+  const tasks = await api('/api/progress').then((r) => JSON.stringify(r.tasks ?? []), () => 'unreadable');
+  if (page) await page.screenshot({ path: `${out}live-fail-${current}.png` }).catch(() => {});
+  const text = page ? (await page.locator('body').innerText({ timeout: 2000 }).catch(() => '')).replace(/\s+/g, ' ').slice(0, 600) : '';
+  console.error(`live: step '${current}' failed: ${e?.message ?? e}\n  toasts: ${JSON.stringify(toasts)}\n  engine tasks: ${tasks}\n  mock: ${mockLog.slice(-4).join('; ') || 'no cull request'}\n  screen: ${text}\n  shot: out/shots/live-fail-${current}.png`);
+  throw e;
 } finally {
   await browser.close();
   await server.close();

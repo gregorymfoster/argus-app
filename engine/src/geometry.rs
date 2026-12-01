@@ -5,6 +5,10 @@
 //! Photo's own aspect ratio, that fits inside the straightened image. So any crop in
 //! range is valid and a straightened Photo never shows empty corners: the same promise
 //! as Lightroom's "Constrain to image".
+//!
+//! Rotate (Lightroom's Rotate Left / Right, ⌘[ ⌘]) turns the Photo a quarter at a time
+//! before any of that, so the straighten and the crop rectangle are measured on the
+//! turned frame. A quarter turn is an exact pixel shuffle, never a resample.
 
 use crate::RgbImage;
 use serde::{Deserialize, Serialize};
@@ -13,6 +17,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Crop {
+    /// Rotate: quarter turns clockwise, 0..3, applied first.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub turns: u8,
     /// Straighten, in degrees, -45..45; positive turns the picture clockwise.
     pub angle: f64,
     /// Left, top, width and height, 0..1 of the straightened frame.
@@ -25,6 +32,7 @@ pub struct Crop {
 impl Default for Crop {
     fn default() -> Self {
         Crop {
+            turns: 0,
             angle: 0.0,
             x: 0.0,
             y: 0.0,
@@ -47,8 +55,63 @@ impl Crop {
         let h = f(self.h, 1.0).clamp(0.05, 1.0);
         let x = f(self.x, 0.0).clamp(0.0, 1.0 - w);
         let y = f(self.y, 0.0).clamp(0.0, 1.0 - h);
-        Crop { angle, x, y, w, h }
+        Crop {
+            turns: self.turns % 4,
+            angle,
+            x,
+            y,
+            w,
+            h,
+        }
     }
+
+    /// True when there is a straighten or a crop; a Rotate alone is neither.
+    pub fn is_framed(&self) -> bool {
+        Crop { turns: 0, ..*self } != Crop::default()
+    }
+
+    /// Rotate by `by` quarter turns (positive clockwise, as Rotate Right). The crop
+    /// rectangle turns with the picture, so the same part of the Photo stays in it, and
+    /// the straighten is unchanged (turns in the plane commute).
+    pub fn rotated(self, by: i32) -> Crop {
+        let mut c = self;
+        for _ in 0..by.rem_euclid(4) {
+            // Clockwise: a point (u, v) moves to (1 - v, u). Rounded, so turning round and
+            // back gives the same crop rather than one off by a float's last bit.
+            let round = |v: f64| (v * 1e6).round() / 1e6;
+            c = Crop {
+                turns: (c.turns + 1) % 4,
+                x: round(1.0 - (c.y + c.h)),
+                y: c.x,
+                w: c.h,
+                h: c.w,
+                ..c
+            };
+        }
+        c
+    }
+
+    /// This crop measured on the frame turned by `turns` instead of on the upright one: how
+    /// a proposal made on the unturned Photo lands on a Photo that has been rotated.
+    pub fn on_turned(self, turns: u8) -> Crop {
+        Crop { turns: 0, ..self }.rotated(turns as i32)
+    }
+}
+
+fn is_zero(v: &u8) -> bool {
+    *v == 0
+}
+
+/// Turn `img` by `turns` quarter turns clockwise.
+pub fn turn(img: RgbImage, turns: u8) -> RgbImage {
+    use crate::Orientation::*;
+    let o = match turns % 4 {
+        0 => return img,
+        1 => Rotate90,
+        2 => Rotate180,
+        _ => Rotate270,
+    };
+    crate::pipeline::orient(img.data, img.width, img.height, o)
 }
 
 /// Scale of the largest upright rectangle with the image's aspect ratio that fits inside
@@ -58,10 +121,11 @@ pub fn inscribed_scale(w: f64, h: f64, angle: f64) -> f64 {
     (w / (w * c + h * s)).min(h / (w * s + h * c))
 }
 
-/// Straighten and crop `img`. The identity Crop returns it unchanged.
+/// Rotate, straighten and crop `img`. The identity Crop returns it unchanged.
 pub fn apply(img: RgbImage, crop: &Crop) -> RgbImage {
     let crop = crop.clamped();
-    if crop.is_identity() {
+    let img = turn(img, crop.turns);
+    if !crop.is_framed() {
         return img;
     }
     let (w, h) = (img.width as f64, img.height as f64);
@@ -179,6 +243,7 @@ mod tests {
     #[test]
     fn clamping_keeps_crops_in_range() {
         let c = Crop {
+            turns: 5,
             angle: 90.0,
             x: 0.9,
             y: -1.0,
@@ -189,6 +254,7 @@ mod tests {
         assert_eq!(
             c,
             Crop {
+                turns: 1,
                 angle: 45.0,
                 x: 0.5,
                 y: 0.0,
@@ -196,5 +262,53 @@ mod tests {
                 h: 1.0
             }
         );
+    }
+
+    #[test]
+    fn a_quarter_turn_is_exact_and_the_crop_turns_with_it() {
+        let img = gradient(4, 2);
+        let right = apply(
+            img.clone(),
+            &Crop {
+                turns: 1,
+                ..Default::default()
+            },
+        );
+        assert_eq!((right.width, right.height), (2, 4));
+        // The top-left pixel ends at the top right after a turn clockwise.
+        assert_eq!(&right.data[3..6], &img.data[0..3]);
+        let c = Crop {
+            x: 0.1,
+            y: 0.2,
+            w: 0.3,
+            h: 0.4,
+            ..Default::default()
+        };
+        let r = c.rotated(1);
+        assert_eq!((r.turns, r.w, r.h), (1, 0.4, 0.3));
+        assert!(
+            (r.x - 0.4).abs() < 1e-9 && (r.y - 0.1).abs() < 1e-9,
+            "{r:?}"
+        );
+        assert_eq!(c.rotated(-1).rotated(1), c);
+        let back = c.rotated(4);
+        assert!((back.x - c.x).abs() < 1e-9 && back.turns == 0);
+        assert!(!Crop {
+            turns: 3,
+            ..Default::default()
+        }
+        .is_framed());
+        // The same part of the picture stays in the crop.
+        let img = gradient(40, 20);
+        let a = apply(
+            apply(img.clone(), &c),
+            &Crop {
+                turns: 1,
+                ..Default::default()
+            },
+        );
+        let b = apply(img, &r);
+        assert_eq!((a.width, a.height), (b.width, b.height));
+        assert_eq!(a.data, b.data);
     }
 }

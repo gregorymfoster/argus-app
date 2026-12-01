@@ -310,3 +310,82 @@ fn paste_settings_across_looks_pastes_what_the_source_looks_like() {
         .unwrap_err();
     assert!(e.to_string().contains("unknown settings group"), "{e}");
 }
+
+#[test]
+fn rotate_photos_turns_many_as_one_undo_and_export_follows() {
+    let (t, tools, ids) = library(2);
+    let shape = |id: i64| {
+        let parts = tools
+            .call("render_photo", json!({ "photo_id": id, "long_edge": 160 }))
+            .unwrap();
+        let Part::Jpeg(b) = &parts[1] else { panic!() };
+        let img = image::load_from_memory(b).unwrap();
+        (img.width(), img.height())
+    };
+    assert_eq!(shape(ids[0]), (160, 120));
+    let crop =
+        |id| json1(&tools, "read_recipe", json!({ "photo_id": id }))["recipe"]["crop"].clone();
+    // A crop on the left half turns with the picture.
+    json1(
+        &tools,
+        "edit_recipe",
+        json!({ "photo_ids": [ids[0]], "set": { "crop.w": 0.5 } }),
+    );
+    let r = json1(
+        &tools,
+        "rotate_photos",
+        json!({ "photo_ids": ids, "by": 1 }),
+    );
+    assert_eq!(r["rotated"], json!(ids));
+    assert_eq!(
+        shape(ids[1]),
+        (120, 160),
+        "Rotate Right makes the landscape a portrait"
+    );
+    assert_eq!(crop(ids[1])["turns"], 1);
+    let c = crop(ids[0]);
+    assert_eq!(
+        (c["turns"].clone(), c["y"].clone(), c["h"].clone()),
+        (json!(1), json!(0.0), json!(0.5)),
+        "{c}"
+    );
+    assert_eq!(c["w"], 1.0, "the left half is now the top half");
+
+    // Rotate Left undoes it; four Rights are the identity and leave no crop behind.
+    json1(
+        &tools,
+        "rotate_photos",
+        json!({ "photo_ids": [ids[1]], "by": -1 }),
+    );
+    assert_eq!(crop(ids[1]), Value::Null);
+    json1(
+        &tools,
+        "rotate_photos",
+        json!({ "photo_ids": [ids[1]], "by": 2 }),
+    );
+    assert_eq!(shape(ids[1]), (160, 120), "upside down keeps the shape");
+
+    let out = t.path().join("2026-11-30_export");
+    let e = json1(
+        &tools,
+        "export_photos",
+        json!({ "photo_ids": [ids[0]], "folder": out, "long_edge": 100 }),
+    );
+    let img = image::open(e["exported"][0]["path"].as_str().unwrap()).unwrap();
+    // The half-width portrait crop, turned: a 3:2 landscape.
+    assert_eq!(
+        img.width() * 2,
+        img.height() * 3,
+        "export is turned and cropped: {}x{}",
+        img.width(),
+        img.height()
+    );
+
+    json1(&tools, "undo_batch", json!({ "batch_id": r["batch_id"] }));
+    assert_eq!(
+        crop(ids[0])["turns"],
+        Value::Null,
+        "one Undo puts both back"
+    );
+    assert_eq!(shape(ids[1]), (160, 120));
+}

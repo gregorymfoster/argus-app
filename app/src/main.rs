@@ -26,7 +26,8 @@ use tauri::{Emitter, Manager};
 
 /// The standard Mac menus (⌘Q, ⌘W, Edit, Window) plus Argus › Check for Updates… and
 /// Settings… on ⌘,, which tells the UI to open its Settings sheet, and View › Zoom In / Zoom Out / Actual Size
-/// (⌘+ ⌘− ⌘0), which the UI applies to the webview and remembers (prototype/src/ui/zoom.ts).
+/// (⌘+ ⌘− ⌘0), which the UI applies to the webview and remembers (prototype/src/ui/zoom.ts),
+/// and Photo › Rotate Left / Right (⌘[ ⌘], Lightroom's), which the UI turns like its keys.
 fn app_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let menu = Menu::default(app)?;
     let settings = MenuItem::with_id(app, "settings", "Settings…", true, Some("CmdOrCtrl+,"))?;
@@ -105,6 +106,22 @@ fn app_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         }
         None => menu.insert(&edit, 1)?,
     }
+    // Photo, after Edit as in Lightroom. Its items go to the UI as `edit-menu` events too.
+    let photo = Submenu::with_items(
+        app,
+        "Photo",
+        true,
+        &[
+            &MenuItem::with_id(app, "edit:rotate-left", "Rotate Left", true, Some("CmdOrCtrl+["))?,
+            &MenuItem::with_id(app, "edit:rotate-right", "Rotate Right", true, Some("CmdOrCtrl+]"))?,
+        ],
+    )?;
+    let at = menu
+        .items()?
+        .iter()
+        .position(|i| i.as_submenu().is_some_and(|m| m.text().is_ok_and(|t| t == "Edit")))
+        .map_or(2, |i| i + 1);
+    menu.insert(&photo, at)?;
     Ok(menu)
 }
 

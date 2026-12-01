@@ -2,12 +2,14 @@
 // the crop box on the uncropped photo, dragged to move it. Crops are fractions of the
 // straightened frame, as the engine's Recipe has them. The Straighten tool (or ⌘-drag on
 // the photo) is Lightroom's: draw along something that should be level or plumb, a
-// horizon or a wall, and the photo turns to match.
+// horizon or a wall, and the photo turns to match. Rotate Left / Right (⌘[ ⌘]) turn it a
+// quarter; the aspect, Straighten and Reset keep that turn.
 
 import { useRef, useState, useSyncExternalStore } from 'react';
-import { Ruler, RotateCcw } from 'lucide-react';
+import { Ruler, RotateCcw, RotateCcwSquare, RotateCwSquare } from 'lucide-react';
 import type { Crop, Recipe } from '../domain/types';
 import { useLibrary } from '../store/library';
+import { rotatePhotos } from './rotate';
 import { Slider, Tip } from './kit';
 import { Button } from '@/components/ui/button';
 
@@ -61,9 +63,10 @@ function ratioOf(c: Crop, frame: number): string | null {
 }
 
 export function CropPanel({ photoId, recipe, frame }: { photoId: string; recipe: Recipe; frame: number }) {
-  const { dispatch } = useLibrary();
+  const { state, dispatch } = useLibrary();
   const crop = recipe.crop ?? FULL;
-  const set = (c: Crop, label: string, key?: string) => dispatch({ type: 'recipe/set', id: photoId, recipe: { ...recipe, crop: c }, label, by: 'you', key });
+  // Every change here keeps the Photo's Rotate.
+  const set = (c: Crop, label: string, key?: string) => dispatch({ type: 'recipe/set', id: photoId, recipe: { ...recipe, crop: crop.turns ? { ...c, turns: crop.turns } : c }, label, by: 'you', key });
   const current = ratioOf(crop, frame);
   const straighten = useRuler();
   return (
@@ -87,6 +90,16 @@ export function CropPanel({ photoId, recipe, frame }: { photoId: string; recipe:
         <Slider label="Straighten" min={-45} max={45} step={0.1} value={crop.angle} display={`${crop.angle.toFixed(1)}°`} onChange={(v) => set({ ...crop, angle: Math.round(v * 10) / 10 }, 'Straighten', 'angle')} />
       </div>
       <div className="crop-tools">
+        <Tip label="Rotate left" keys="⌘[">
+          <Button size="sm" variant="outline" aria-label="Rotate left" onClick={() => rotatePhotos(state, dispatch, [photoId], -1)} data-testid="crop-rotate-left">
+            <RotateCcwSquare size={12} />
+          </Button>
+        </Tip>
+        <Tip label="Rotate right" keys="⌘]">
+          <Button size="sm" variant="outline" aria-label="Rotate right" onClick={() => rotatePhotos(state, dispatch, [photoId], 1)} data-testid="crop-rotate-right">
+            <RotateCwSquare size={12} />
+          </Button>
+        </Tip>
         <Tip label="Draw along a horizon or a wall to level the photo" keys="⌘ drag">
           <Button size="sm" variant={straighten ? 'default' : 'outline'} aria-pressed={straighten} onClick={() => setRuler(!straighten)} data-testid="crop-straighten">
             <Ruler size={12} /> Straighten tool

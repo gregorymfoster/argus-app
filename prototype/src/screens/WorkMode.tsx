@@ -4,7 +4,7 @@
 // Run it all (⇧⌘R) is always here while anything is held; Finish lives in Export.
 
 import { useEffect, useState } from "react";
-import { useHotkeys } from "react-hotkeys-hook";
+import { useHotkeys } from '@/ui/hotkeys';
 import {
   BatteryMedium,
   Check,

@@ -486,6 +486,8 @@ pub fn long_edge(item: &Item, opts: &Options) -> Option<usize> {
         return opts.long_edge;
     }
     let c = &item.recipe.crop;
+    // A Rotate by a quarter swaps the frame the crop is measured on.
+    let (w, h) = if c.turns % 2 == 1 { (h, w) } else { (w, h) };
     let (w, h) = (w * c.w.clamp(0.01, 1.0), h * c.h.clamp(0.01, 1.0));
     let ratio = w.max(h) / w.min(h);
     let full = w.max(h);

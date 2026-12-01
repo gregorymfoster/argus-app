@@ -1643,6 +1643,23 @@ await check('smoke-next-step-after-cull', async () => {
   await ctx.close();
 });
 
+// How the AI helps (2026-11-30): ⌘K opens the sheet, one row per AI feature, and the cull's row
+// knows the demo Shoot is already culled.
+await check('smoke-ai-guide', async () => {
+  const { p, ctx } = await page('#/cull');
+  await p.locator('.tile').first().waitFor();
+  await p.keyboard.press('ControlOrMeta+k');
+  await p.keyboard.type('How the AI helps');
+  await p.keyboard.press('Enter');
+  await p.getByTestId('ai-guide').waitFor();
+  const rows = await p.locator('.guide-row').count();
+  if (rows !== 6) throw new Error(`the sheet lists ${rows} AI features, not 6`);
+  const cull = await p.getByTestId('guide-ai-cull').innerText();
+  if (!/Done for this Shoot/.test(cull)) throw new Error(`the cull row reads "${cull}"`);
+  await p.screenshot({ path: `${out}19-ai-guide.png` });
+  await ctx.close();
+});
+
 await check('smoke-tiles-compact-by-default-j-cycles', async () => {
   const { p, ctx } = await page('#/cull');
   await p.locator('.tile').first().waitFor();

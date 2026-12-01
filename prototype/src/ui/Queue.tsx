@@ -60,7 +60,7 @@ export function queueLine(q: QueueStatus): string {
   if (q.battery_paused) return 'Paused on battery';
   if (q.thermal_paused) return 'Paused while the Mac is hot';
   if (q.model_needed) return modelNeededCopy(q.model_needed).short;
-  if (q.waiting_for_idle && q.queued > 0) return 'AI waits for you to step away';
+  if (q.waiting_for_idle && q.queued > 0) return `${q.queued} AI job${q.queued === 1 ? ' waits' : 's wait'} for you to step away`;
   if (q.denoise_waiting) return 'Denoise waits for a calmer Mac';
   // Between jobs: Gentle and Balanced rest a few seconds so the Mac stays yours.
   return q.compute === 'full' ? 'Starting the next job' : `Resting between jobs · ${COMPUTE_LABEL[q.compute]}`;
@@ -105,7 +105,7 @@ const listJobs = (status: 'queued' | 'done', limit: number): Promise<Job[]> =>
   LIVE ? call<Job[]>('list_jobs', { status, limit }).catch(() => []) : Promise.resolve(DEMO_JOBS[status]);
 
 /** The Ollama model and whether it's in memory, for the panel's last line. */
-function useModelLine(open: boolean): string | null {
+export function useModelLine(open: boolean): string | null {
   const [line, setLine] = useState<string | null>(null);
   useEffect(() => {
     if (!open) return;
