@@ -178,8 +178,17 @@ fn denoise_amount_queues_the_base_and_renders_blend_it() {
     let denoised = export("out");
     assert!(
         denoise::ready(&photo).is_none(),
-        "the export's own base was dropped"
+        "the export's own base stays out of the cache"
     );
+    // Held in memory, it renders exactly like the cached base would.
+    denoise::compute(&photo, &|_, _| {}).unwrap();
+    assert_eq!(
+        export("out-cached"),
+        denoised,
+        "a held base and a cached one export the same pixels"
+    );
+    assert!(denoise::ready(&photo).is_some(), "an existing base is kept");
+    json1(&tools, "clear_cache", json!({}));
     json1(
         &tools,
         "edit_recipe",

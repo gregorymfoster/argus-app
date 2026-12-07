@@ -29,8 +29,12 @@ use std::path::{Path, PathBuf};
 pub const VERSION: u32 = 1;
 
 /// Tile size the model was exported at, and how far tiles overlap so their seams blend.
-const TILE: usize = 256;
-const OVERLAP: usize = 32;
+/// 16 px, not 32: a 61 MP frame takes 1,080 tiles instead of 1,247 (13% less model time),
+/// and on two A7R V crops the result moved at most 1.9 8-bit steps (p99.9 0.7) from a 64 px
+/// overlap, as close as 32 px came (1.5, p99.9 0.8) and under Core ML's own drift from the
+/// CPU (2026-12-01). Bases made at 32 px stay valid, so VERSION is unchanged.
+pub const TILE: usize = 256;
+pub const OVERLAP: usize = 16;
 
 static MODEL: Lazy = Lazy::new(
     include_bytes!("../models/scunet_color_real_f16.onnx"),
@@ -88,14 +92,27 @@ impl Backend {
     /// Core ML when it loads (macOS only), else the CPU. `ARGUS_DENOISE_BACKEND=cpu` forces
     /// the CPU.
     pub fn best() -> Backend {
+        Self::pick().0
+    }
+
+    /// [`Backend::best`], and why Core ML was passed over when it should have run: it
+    /// failed to load, or has a batch out past its limit. Never quietly the CPU on a Mac.
+    fn pick() -> (Backend, Option<String>) {
         if std::env::var("ARGUS_DENOISE_BACKEND").as_deref() == Ok("cpu") {
-            return Backend::Cpu;
+            return (Backend::Cpu, None);
         }
         #[cfg(target_os = "macos")]
-        if COREML.get().is_ok_and(|m| m.usable()) {
-            return Backend::CoreMl;
+        {
+            match COREML.get() {
+                Ok(m) if m.usable() => (Backend::CoreMl, None),
+                Ok(_) => (Backend::Cpu, Some("Core ML is busy".into())),
+                Err(e) => (Backend::Cpu, Some(e.0)),
+            }
         }
-        Backend::Cpu
+        #[cfg(not(target_os = "macos"))]
+        {
+            (Backend::Cpu, None)
+        }
     }
 
     /// Make sure the model loads here, so a failure shows before the first tile.
@@ -532,7 +549,8 @@ pub struct Made {
     pub size: &'static str,
     /// The runtime that made the base ([`Backend::name`]).
     pub backend: &'static str,
-    /// Core ML failed part way and the CPU redid the frame.
+    /// Core ML should have made the base but the CPU did: it failed part way, failed to
+    /// load or was busy.
     pub fell_back: bool,
     pub tiles: usize,
     /// Reading the RAW and demosaicing it.
@@ -559,15 +577,16 @@ pub struct GaveUp(pub String);
 /// A base, or why it was left unmade.
 pub type OrGaveUp<T> = std::result::Result<T, GaveUp>;
 
-/// True while Core ML has a batch out past its limit ([`crate::watchdog`]), so Denoise
-/// would run on the CPU. Never loads the model. `ARGUS_COREML_OUT=1|0` fakes it.
+/// True while Core ML has a batch out past its limit ([`crate::watchdog`]) or has failed
+/// to load, so Denoise would run on the CPU. Never loads the model. `ARGUS_COREML_OUT=1|0`
+/// fakes it.
 pub fn coreml_out() -> bool {
     if let Ok(v) = std::env::var("ARGUS_COREML_OUT") {
         return v == "1";
     }
     #[cfg(target_os = "macos")]
     {
-        COREML.loaded().is_some_and(|m| !m.usable())
+        COREML.loaded().is_some_and(|m| !m.usable()) || COREML.failed().is_some()
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -607,11 +626,91 @@ pub fn compute_or(
     if file.is_file() {
         return Ok(Ok((file, None)));
     }
+    // One maker per base: an Export and the Queue asking for the same Photo's base used to
+    // run the model twice side by side, each at half speed (2026-12-04).
+    let Some(_making) = Making::claim(&file) else {
+        return Ok(Ok((file, None)));
+    };
+    let (held, mut made) = match make(photo, size, or, progress)? {
+        Ok(done) => done,
+        Err(gave_up) => return Ok(Err(gave_up)),
+    };
+    let t = std::time::Instant::now();
+    save(&file, &held.rgb, held.w, held.h)?;
+    made.save_s = secs(t);
+    crate::debug_log::event(
+        "denoise",
+        serde_json::json!({ "photo_id": photo.id, "made": made }),
+    );
+    Ok(Ok((file, Some(made))))
+}
+
+/// A denoised base held in memory rather than in the cache: what an Export makes for a
+/// Photo whose base isn't there, rendered straight from memory. Writing ~300 MB only to
+/// read it back and delete it cost about 6.5 s a Photo on Greg's Mac (2026-12-05).
+pub struct Held {
+    rgb: Vec<f32>,
+    w: usize,
+    h: usize,
+}
+
+impl Held {
+    /// The base on the `w` x `h` grid of the image it blends into, as [`base_for`].
+    pub fn fit(self, w: usize, h: usize) -> Result<Vec<f32>> {
+        fit(self.rgb, self.w, self.h, w, h, "held in memory")
+    }
+}
+
+/// Where an Export's full-size base comes from.
+pub enum ForExport {
+    /// The cache has it (or another maker just made it).
+    File(PathBuf),
+    /// Made for this Export only, never written.
+    Held(Held),
+}
+
+/// The full-size base for an Export: the cached one if it exists or another thread is
+/// making it, else made here and kept in memory.
+pub fn for_export(photo: &Photo) -> Result<ForExport> {
+    let file = file_of(photo, Size::Full).ok_or_else(|| {
+        Error(format!(
+            "Photo {} is not a RAW, so it can't be denoised",
+            photo.id
+        ))
+    })?;
+    if file.is_file() {
+        return Ok(ForExport::File(file));
+    }
+    let Some(_making) = Making::claim(&file) else {
+        return Ok(ForExport::File(file));
+    };
+    let (held, made) = make(photo, Size::Full, IfCoreMlFails::UseCpu, &|_, _| {})?
+        .map_err(|gave_up| Error(format!("denoise: {}", gave_up.0)))?;
+    crate::debug_log::event(
+        "denoise",
+        serde_json::json!({ "photo_id": photo.id, "made": made, "held": true }),
+    );
+    Ok(ForExport::Held(held))
+}
+
+/// Seconds since `t`, to the hundredth: an uncompressed 61 MP RAW reads and demosaics in
+/// under 0.05 s on an M4 Max, which tenths logged as 0.0 (2026-12-06).
+fn secs(t: std::time::Instant) -> f64 {
+    (t.elapsed().as_secs_f64() * 100.0).round() / 100.0
+}
+
+/// Decode, demosaic and denoise `photo` at `size`, quantized the way [`save`] stores it so a
+/// held base renders exactly like a saved one. `save_s` is left 0.
+fn make(
+    photo: &Photo,
+    size: Size,
+    or: IfCoreMlFails,
+    progress: &dyn Fn(usize, usize),
+) -> Result<OrGaveUp<(Held, Made)>> {
     // Before the RAW is read: nothing to do while Core ML is out.
     if or == IfCoreMlFails::GiveUp && coreml_out() {
         return Ok(Err(GaveUp("Core ML is busy".into())));
     }
-    let secs = |t: std::time::Instant| (t.elapsed().as_secs_f64() * 10.0).round() / 10.0;
     let t = std::time::Instant::now();
     let raw = crate::decode(Path::new(&photo.path))?;
     let (rgb, w, h) = match size {
@@ -626,14 +725,14 @@ pub fn compute_or(
     drop(raw);
     let decode_s = secs(t);
     let t = std::time::Instant::now();
-    let (out, backend, fell_back) = match denoise_saying(&rgb, w, h, or, progress)? {
+    let (mut out, backend, fell_back) = match denoise_saying(&rgb, w, h, or, progress)? {
         Ok(done) => done,
         Err(gave_up) => return Ok(Err(gave_up)),
     };
     drop(rgb);
     let model_s = secs(t);
-    let t = std::time::Instant::now();
-    save(&file, &out, w, h)?;
+    out.par_iter_mut()
+        .for_each(|v| *v = dequantize(quantize(*v)));
     let made = Made {
         size: size.name(),
         backend: backend.name(),
@@ -641,13 +740,52 @@ pub fn compute_or(
         tiles: tiles(w, h),
         decode_s,
         model_s,
-        save_s: secs(t),
+        save_s: 0.0,
     };
-    crate::debug_log::event(
-        "denoise",
-        serde_json::json!({ "photo_id": photo.id, "made": made }),
-    );
-    Ok(Ok((file, Some(made))))
+    Ok(Ok((Held { rgb: out, w, h }, made)))
+}
+
+fn quantize(v: f32) -> u16 {
+    (v.clamp(0.0, 1.0) * 65535.0).round() as u16
+}
+
+fn dequantize(q: u16) -> f32 {
+    q as f32 / 65535.0
+}
+
+/// The bases being made in this process now ([`Making`]).
+static MAKING: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+static MADE: std::sync::Condvar = std::sync::Condvar::new();
+
+/// This thread is making the base at `file`; dropped when done, made or not.
+struct Making(PathBuf);
+
+impl Making {
+    /// Claim `file`. When another thread is making it, wait for that one and return None if
+    /// it left the base made; claim it if that one failed. The lock is held only to look at
+    /// the list, never across the model.
+    fn claim(file: &Path) -> Option<Making> {
+        let mut making = MAKING.lock().unwrap_or_else(|e| e.into_inner());
+        let mut waited = false;
+        while making.iter().any(|f| f == file) {
+            waited = true;
+            making = MADE.wait(making).unwrap_or_else(|e| e.into_inner());
+        }
+        if waited && file.is_file() {
+            return None;
+        }
+        making.push(file.to_path_buf());
+        Some(Making(file.to_path_buf()))
+    }
+}
+
+impl Drop for Making {
+    fn drop(&mut self) {
+        let mut making = MAKING.lock().unwrap_or_else(|e| e.into_inner());
+        making.retain(|f| f != &self.0);
+        drop(making);
+        MADE.notify_all();
+    }
 }
 
 const MAGIC: &[u8; 8] = b"ARGUSDN1";
@@ -667,7 +805,7 @@ fn save(file: &Path, rgb: &[f32], w: usize, h: usize) -> Result<()> {
     for row in rgb.chunks(w * 3) {
         let bytes: Vec<u8> = row
             .iter()
-            .flat_map(|v| ((v.clamp(0.0, 1.0) * 65535.0).round() as u16).to_le_bytes())
+            .flat_map(|v| quantize(*v).to_le_bytes())
             .collect();
         z.write_all(&bytes).map_err(io)?;
     }
@@ -692,7 +830,7 @@ fn load(file: &Path) -> Result<(Vec<f32>, usize, usize)> {
     for out in rgb.chunks_mut(w * 3) {
         z.read_exact(&mut row).map_err(io)?;
         for (o, b) in out.iter_mut().zip(row.as_chunks::<2>().0) {
-            *o = u16::from_le_bytes(*b) as f32 / 65535.0;
+            *o = dequantize(u16::from_le_bytes(*b));
         }
     }
     Ok((rgb, w, h))
@@ -708,6 +846,12 @@ pub fn base_for(file: &Path, w: usize, h: usize) -> Result<Vec<f32>> {
     if let Ok(f) = std::fs::File::options().write(true).open(file) {
         let _ = f.set_modified(std::time::SystemTime::now());
     }
+    fit(rgb, bw, bh, w, h, &file.display().to_string())
+}
+
+/// A base of `bw` x `bh` brought to the `w` x `h` grid ([`base_for`]); `what` names it in
+/// an error.
+fn fit(rgb: Vec<f32>, bw: usize, bh: usize, w: usize, h: usize, what: &str) -> Result<Vec<f32>> {
     if (bw, bh) == (w, h) {
         return Ok(rgb);
     }
@@ -727,8 +871,7 @@ pub fn base_for(file: &Path, w: usize, h: usize) -> Result<Vec<f32>> {
     };
     if (bw, bh) != (w, h) {
         return Err(Error(format!(
-            "denoised base {} comes to {bw}x{bh}, the image is {w}x{h}",
-            file.display()
+            "denoised base {what} comes to {bw}x{bh}, the image is {w}x{h}"
         )));
     }
     Ok(rgb)
@@ -820,7 +963,21 @@ fn denoise_saying(
     if or == IfCoreMlFails::GiveUp && coreml_out() {
         return Ok(Err(GaveUp("Core ML is busy".into())));
     }
-    let backend = Backend::best();
+    let (backend, passed_over) = Backend::pick();
+    if let Some(why) = &passed_over {
+        if or == IfCoreMlFails::GiveUp {
+            crate::debug_log::event(
+                "denoise_gave_up",
+                serde_json::json!({ "backend": Backend::CoreMl.name(), "error": why }),
+            );
+            return Ok(Err(GaveUp(why.clone())));
+        }
+        crate::debug_log::event(
+            "denoise_fallback",
+            serde_json::json!({ "backend": Backend::CoreMl.name(), "error": why }),
+        );
+        eprintln!("denoise: Core ML passed over ({why}), using the CPU");
+    }
     match denoise_on(backend, rgb, w, h, progress) {
         Err(e) if backend != Backend::Cpu && or == IfCoreMlFails::GiveUp => {
             crate::debug_log::event(
@@ -845,7 +1002,7 @@ fn denoise_saying(
                 true,
             )))
         }
-        done => Ok(Ok((done?, backend, false))),
+        done => Ok(Ok((done?, backend, passed_over.is_some()))),
     }
 }
 
@@ -1016,6 +1173,27 @@ fn tile_input(rgb: &[f32], w: usize, h: usize, x0: usize, y0: usize, gain: f32) 
 mod tests {
     use super::*;
 
+    /// A second asker for a base being made waits for it instead of running the model again
+    /// beside it, and gets the made base.
+    #[test]
+    fn one_maker_per_base() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("x.v1.bin");
+        let first = Making::claim(&file).expect("free");
+        let f = file.clone();
+        let second = std::thread::spawn(move || Making::claim(&f).is_none());
+        // The second one can't pass while the first holds the claim.
+        std::thread::sleep(std::time::Duration::from_millis(100)); // sleep-ok: gives the waiter time to block
+        assert!(!second.is_finished());
+        std::fs::write(&file, b"base").unwrap();
+        drop(first);
+        assert!(second.join().unwrap(), "the waiter used the made base");
+        // A maker that failed leaves no base: the next asker makes it.
+        std::fs::remove_file(&file).unwrap();
+        let again = Making::claim(&file);
+        assert!(again.is_some());
+    }
+
     #[test]
     fn evict_drops_the_coldest_bases_past_the_cap() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1041,6 +1219,12 @@ mod tests {
         let left: Vec<bool> = files.iter().map(|f| f.is_file()).collect();
         assert_eq!(left, [true, false, false, true]);
         assert_eq!(evict(tmp.path(), 1000, &[]).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_61_mp_frame_takes_1080_tiles() {
+        // The model's whole cost; a bigger overlap or smaller tile shows up here first.
+        assert_eq!(tiles(9504, 6336), 1080);
     }
 
     #[test]

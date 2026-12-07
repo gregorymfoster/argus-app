@@ -39,7 +39,7 @@ use std::path::{Path, PathBuf};
 pub use backup::Backup;
 pub(crate) use facts::FactRow;
 pub(crate) use import::read_jpeg_upright;
-pub use import::{ImportOptions, ImportReport, ImportResume};
+pub use import::{ImportOptions, ImportReport, ImportResume, DISK_FULL};
 
 /// Shutter, aperture, ISO, focal length and lens from a file's EXIF (the whole file's bytes),
 /// as Import reads them.
@@ -48,7 +48,7 @@ pub fn exposure_of(data: &[u8]) -> Exposure {
 }
 pub use jobs::{Claim, Job, JobId, JobStatus, QueueSummary, ShootJobs};
 pub use keywords::{Caption, KeywordCount, PhotoKeyword, TagReport, Tags};
-pub use looks::Look;
+pub use looks::{Look, SyncPlan};
 pub use migrate::LATEST as SCHEMA_VERSION;
 pub use passes::{round_of, Round, MAX_PASS};
 pub use people::{FaceName, FaceRef, Person, PersonId};

@@ -11,18 +11,17 @@ import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } 
 import { Kbd, Seg } from '../ui/kit';
 import { go } from '../router';
 import { LIVE, openShoot } from '../data/live';
-import { call, libraryUrl } from '../data/backend';
 import { PHOTO_BY_ID } from '../data/dummy';
 import { previewUrl } from '../data/painter';
 import { useLibrary } from '../store/library';
 import { StatusFoot } from '../ui/StatusBar';
-import { newestShootFirst } from '../domain/shootOrder';
 import {
   demoFace,
   faceKey,
   hideFaces,
   nameFaces,
   notPerson,
+  personShoots,
   readFaces,
   renamePerson,
   useFaceCrop,
@@ -31,6 +30,7 @@ import {
   type Face,
   type FaceGroup,
   type PersonRow,
+  type ShootPhotos,
 } from '../data/people';
 
 export function PeopleScreen({ id }: { id?: string }) {
@@ -303,12 +303,6 @@ function NameField({ names, maybe, onName }: { names: string[]; maybe?: string; 
   );
 }
 
-interface ShootPhotos {
-  id: string;
-  name: string;
-  photos: { id: string; url: string }[];
-}
-
 function PersonPage({ id }: { id: string }) {
   const page = usePerson(id);
   const { dispatch } = useLibrary();
@@ -323,24 +317,7 @@ function PersonPage({ id }: { id: string }) {
   useEffect(() => {
     if (!page) return;
     let live = true;
-    void (async () => {
-      if (!LIVE) {
-        const photos = page.photos.map((p) => PHOTO_BY_ID[p]).filter(Boolean);
-        setShoots(photos.length ? [{ id: 'demo', name: 'Tahoe, Oct 12', photos: photos.map((p) => ({ id: p.id, url: previewUrl(p, 'thumb') })) }] : []);
-        return;
-      }
-      const [all, list] = await Promise.all([
-        call<{ id: number; shoot_id: number; preview: string }[]>('photos', { person_id: Number(id) }),
-        call<{ id: number; name: string }[]>('list_shoots'),
-      ]);
-      const by = new Map<number, ShootPhotos>();
-      for (const p of all) {
-        const s = by.get(p.shoot_id) ?? { id: String(p.shoot_id), name: list.find((x) => x.id === p.shoot_id)?.name ?? '', photos: [] };
-        s.photos.push({ id: String(p.id), url: libraryUrl(p.preview) });
-        by.set(p.shoot_id, s);
-      }
-      if (live) setShoots([...by.values()].sort(newestShootFirst));
-    })();
+    void personShoots(id, page.photos).then((list) => live && setShoots(list), () => {});
     return () => {
       live = false;
     };

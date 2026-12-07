@@ -116,10 +116,10 @@ pub fn tag(
             progress(i + 1, photos.len());
             continue;
         }
-        let img = crate::tools::open_preview(&photo)?
+        let img = crate::render::open_preview(&photo)?
             .thumbnail(EDGE, EDGE)
             .to_rgb8();
-        let jpeg = crate::tools::encode_jpeg(&img)?;
+        let jpeg = crate::render::encode_preview_jpeg(&img)?;
         let text = ask(&lib, &photo)?;
         drop(lib);
         let reply = match chat.next(
@@ -131,7 +131,7 @@ pub fn tag(
             }],
         ) {
             // A reply cut off at the length cap is one unreadable reply, not a dead model.
-            Err(e) if e.0.contains("output tokens without finishing") => {
+            Err(e) if e.kind() == crate::ErrorKind::ReplyCutShort => {
                 eprintln!("argus tag: Photo {id}: {e}");
                 progress(i + 1, photos.len());
                 continue;

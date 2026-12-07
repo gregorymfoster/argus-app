@@ -7,9 +7,9 @@
 import { createServer } from 'vite';
 import { chromium } from 'playwright';
 import { spawn } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { createServer as httpServer } from 'node:http';
-import { tmpdir } from 'node:os';
+import { scratchDir } from './scratch.mjs';
 import { WIDTHS, barProblems } from './layout-lib.mjs';
 import { join } from 'node:path';
 
@@ -19,7 +19,7 @@ const bin = process.env.ARGUS_BIN ?? join(root, 'target/fast/argus');
 const out = new URL('../out/shots/', import.meta.url).pathname;
 mkdirSync(out, { recursive: true });
 
-const tmp = mkdtempSync(join(tmpdir(), 'argus-import-'));
+const tmp = scratchDir('import');
 const volumes = join(tmp, 'Volumes');
 const dcim = join(volumes, 'Untitled', 'DCIM', '100MSDCF');
 mkdirSync(dcim, { recursive: true });
@@ -47,8 +47,8 @@ const failures = [];
 const check = (ok, msg) => (ok ? console.log(`ok   ${msg}`) : (failures.push(msg), console.log(`FAIL ${msg}`)));
 // The mock model needs no turn at the real one: a private model lock and Foreground markers,
 // so a cull Greg's app is running neither stalls this check nor holds its Queue (2026-10-20).
-const modelLockDir = mkdtempSync(join(tmpdir(), 'argus-model-'));
-const foregroundDir = mkdtempSync(join(tmpdir(), 'argus-foreground-'));
+const modelLockDir = scratchDir('model');
+const foregroundDir = scratchDir('foreground');
 const serve = spawn(bin, ['serve', '--library', library, '--port', '7878'], {
   env: { ...process.env, ARGUS_VOLUMES: volumes, OLLAMA_HOST: `127.0.0.1:${mock.address().port}`, ARGUS_PROVIDER: 'ollama', ARGUS_CULL_CHECK: 'model', ARGUS_CULL_ASK: 'all', ARGUS_COMPUTE: 'full', ARGUS_MODEL_LOCK_DIR: modelLockDir, ARGUS_FOREGROUND_DIR: foregroundDir },
   stdio: ['ignore', 'inherit', 'inherit'],

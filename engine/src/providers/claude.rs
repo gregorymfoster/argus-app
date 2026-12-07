@@ -80,29 +80,41 @@ impl Claude {
     }
 }
 
-impl Provider for Claude {
-    fn cull(&self, sheet: &ContactSheet) -> Result<CullResult> {
-        let body = self.request_body(sheet)?;
+impl Claude {
+    /// Send one Messages API request and return the response: the one place the cull and
+    /// [`crate::chat::Chat`] reach the API. `beta` names an `anthropic-beta` feature the
+    /// body uses.
+    pub(crate) fn send(&self, body: Value, beta: Option<&str>) -> Result<Value> {
         let agent = ureq::AgentBuilder::new()
             .timeout(Duration::from_secs(600))
             .build();
-        let resp = agent
+        let mut req = agent
             .post(&format!("{}/v1/messages", self.base_url))
             .set("x-api-key", &self.api_key)
             .set("anthropic-version", "2023-06-01")
-            .set("anthropic-beta", "server-side-fallback-2026-07-01")
-            .set("content-type", "application/json")
-            .send_json(body);
-        let resp: Value = match resp {
+            .set("content-type", "application/json");
+        if let Some(b) = beta {
+            req = req.set("anthropic-beta", b);
+        }
+        match req.send_json(body) {
             Ok(r) => r
                 .into_json()
-                .map_err(|e| Error(format!("Claude response: {e}")))?,
-            Err(ureq::Error::Status(code, r)) => {
-                let text = r.into_string().unwrap_or_default();
-                return Err(Error(format!("Claude API {code}: {text}")));
-            }
-            Err(e) => return Err(Error(format!("Claude API: {e}"))),
-        };
+                .map_err(|e| Error(format!("Claude response: {e}"))),
+            Err(ureq::Error::Status(code, r)) => Err(Error(format!(
+                "Claude API {code}: {}",
+                r.into_string().unwrap_or_default()
+            ))),
+            Err(e) => Err(Error(format!("Claude API: {e}"))),
+        }
+    }
+}
+
+impl Provider for Claude {
+    fn cull(&self, sheet: &ContactSheet) -> Result<CullResult> {
+        let resp = self.send(
+            self.request_body(sheet)?,
+            Some("server-side-fallback-2026-07-01"),
+        )?;
         parse_response(&resp)
     }
 }

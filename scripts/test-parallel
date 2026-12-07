@@ -10,7 +10,7 @@ failures don't interleave. Exit code 1 if any failed. Used by `just check`: the 
 tests (~7 s, mostly the denoise model) overlap its integration tests (~27 s) instead of
 adding to them. See docs/agents/build-speed.md. Python 3.9+ stdlib only.
 """
-import json, os, subprocess, sys, threading, time
+import atexit, json, os, shutil, subprocess, sys, threading, time
 
 
 def main(args):
@@ -24,8 +24,12 @@ def main(args):
     # Nor do they see the running app's model work: its Foreground markers live in the per-user
     # temp folder, and the Queue gate read them as "the model is busy" (just land on Greg's Mac
     # while the app made Suggestions, 2026-11-07). Each run gets its own empty folder.
+    # The folder is removed when this script ends, if this script made it.
     import tempfile
-    os.environ.setdefault("ARGUS_FOREGROUND_DIR", tempfile.mkdtemp(prefix="argus-test-fg-"))
+    if "ARGUS_FOREGROUND_DIR" not in os.environ:
+        fg_dir = tempfile.mkdtemp(prefix="argus-test-fg-")
+        atexit.register(shutil.rmtree, fg_dir, ignore_errors=True)
+        os.environ["ARGUS_FOREGROUND_DIR"] = fg_dir
     build = subprocess.run(
         ["cargo", "test", *args, "--no-run", "--message-format=json-render-diagnostics"],
         stdout=subprocess.PIPE, text=True)

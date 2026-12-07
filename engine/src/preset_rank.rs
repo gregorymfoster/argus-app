@@ -209,7 +209,7 @@ fn sheet(
         let (cx, cy) = ((i as u32 % COLUMNS) * TILE, (i as u32 / COLUMNS) * TILE);
         let (x, y) = (cx + (TILE - t.width()) / 2, cy + (TILE - t.height()) / 2);
         image::imageops::replace(&mut out, *t, x as i64, y as i64);
-        crate::tools::draw_number(&mut out, cx + 4, cy + 4, i);
+        crate::render::draw_number(&mut out, cx + 4, cy + 4, i);
     }
     let img = crate::RgbImage {
         width: out.width() as usize,

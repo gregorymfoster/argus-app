@@ -3,8 +3,6 @@ import { useHotkeys } from '@/ui/hotkeys';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { Award, Check, ChevronDown, CircleHelp, Columns2, Copy, Download, Flag, FileWarning, Folder, FolderInput, FolderPlus, Grid2x2, Grid3x3, Layers, RotateCcwSquare, RotateCwSquare, Scissors, SlidersHorizontal, Sparkles, Square, Star, Trash2, Upload, Wand2, X } from 'lucide-react';
 import { toast } from 'sonner';
-import { acceptMany } from '../data/suggestions';
-import { undoBatch } from '../data/batches';
 import { LIVE, importingBytes, inCollection, movePhotos, revealInFinder } from '../data/live';
 import { call } from '../data/backend';
 import { type AiState } from '../data/aiStatus';
@@ -46,6 +44,7 @@ import { Slider } from '@/components/ui/slider';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuSub, ContextMenuSubContent, ContextMenuSubTrigger, ContextMenuTrigger, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/menu';
 import { StatusFoot } from '../ui/StatusBar';
 import { newestShootFirst } from '../domain/shootOrder';
+import { errorText } from '../data/errors';
 
 
 // Thumbnail width in CSS pixels, before tiles stretch to fill the row.
@@ -361,7 +360,7 @@ function TileMenuItems({ p, stars, onStars, onSet, menu: menuOf }: Pick<TileProp
         <Scissors size={13} /> Split Shoot here
       </ContextMenuItem>
       <ContextMenuSeparator />
-      <ContextMenuItem disabled={!LIVE} onSelect={() => revealInFinder({ photo_id: Number(p.id) }).catch((e) => toast(String(e).replace(/^Error: /, ''), { id: 'argus' }))}>
+      <ContextMenuItem disabled={!LIVE} onSelect={() => revealInFinder({ photo_id: Number(p.id) }).catch((e) => toast(errorText(e), { id: 'argus' }))}>
         <Folder size={13} /> Show original in Finder <MenuKeys keys={['⌘', 'R']} />
       </ContextMenuItem>
       <ContextMenuItem onSelect={menu.onExport}>
@@ -501,19 +500,7 @@ export function CullScreen({ onExport, onCull }: { onExport: (ids?: string[]) =>
     if (firsts.length > 1) return openApply({ kind: 'takes', takes: firsts, apply: (keep) => acceptNow(firsts.filter((t) => keep.includes(t.photoId))) });
     acceptNow(firsts);
   };
-  const acceptNow = (firsts: Suggestion[]) => {
-    if (!LIVE) {
-      return dispatch({ type: 'batch', label: `Suggestions on ${firsts.length} Photo${firsts.length > 1 ? 's' : ''}`, actions: firsts.map((t) => ({ type: 'recipe/set', id: t.photoId, recipe: t.recipe, label: `Suggestion: ${t.title}`, by: 'ai' })) });
-    }
-    acceptMany(firsts)
-      .then(({ batch }) =>
-        toast(`Accepted the first Suggestion on ${firsts.length} Photo${firsts.length > 1 ? 's' : ''}`, {
-          id: 'argus',
-          action: batch == null ? undefined : { label: 'Undo', onClick: () => void undoBatch(batch).then(() => window.dispatchEvent(new Event('argus:suggestions'))) },
-        }),
-      )
-      .catch((e) => dispatch({ type: 'toast', text: `Accept failed: ${String(e).replace(/^Error: /, '')}` }));
-  };
+  const acceptNow = (firsts: Suggestion[]) => firsts.length && dispatch({ type: 'suggestion/accept', takes: firsts, label: `Suggestions on ${firsts.length} Photo${firsts.length > 1 ? 's' : ''}` });
   const setStars = (ids: string[], n: number) => {
     if (ids.length === 1) dispatch({ type: 'stars/set', id: ids[0], stars: n, by: 'you' });
     else dispatch({ type: 'batch', label: `${ids.length} to ${n} stars`, actions: ids.map((id) => ({ type: 'stars/set', id, stars: n, by: 'you' })) });
@@ -774,7 +761,7 @@ export function CullScreen({ onExport, onCull }: { onExport: (ids?: string[]) =>
     };
   };
   const moveTo = (ids: string[], to: Parameters<typeof movePhotos>[1]) =>
-    void movePhotos(ids, to).catch((e) => toast(String(e).replace(/^Error: /, ''), { id: 'argus' }));
+    void movePhotos(ids, to).catch((e) => toast(errorText(e), { id: 'argus' }));
   // "Apply this edit": the whole edit onto the others, as one batch (⇧⌘S asks which groups).
   const copyEdit = (from: string, to: string[]) => pasteSettings(state, dispatch, from, to, ALL_GROUPS, 'copy');
   const pasteCopied = (to: string[]) => pasteClip(state, dispatch, to);
@@ -957,11 +944,11 @@ export function CullScreen({ onExport, onCull }: { onExport: (ids?: string[]) =>
                       takes: crops.ready,
                       onHand: true,
                       words: { title: 'Crop like this', note: `Each frame shot around ${crops.hero ?? 'the Photo you cropped'} with your crop.`, foot: 'take the crop, nothing else' },
-                      apply: (keep) => acceptCropOffers(crops.ready.filter((s) => keep.includes(s.photoId))),
+                      apply: (keep) => acceptCropOffers(crops.ready.filter((s) => keep.includes(s.photoId)), dispatch),
                     },
                     at,
                   )
-                : acceptCropOffers(crops.ready)
+                : acceptCropOffers(crops.ready, dispatch)
             }
             onShow={() => {
               setAiFilter('ready');

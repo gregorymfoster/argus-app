@@ -6,8 +6,8 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowUpToLine, BatteryMedium, Check, Coffee, GripVertical, PackageOpen, Pause, Play, RotateCcw, ScanEye, X } from 'lucide-react';
 import { call } from '../data/backend';
 import { whileShown } from '../data/poll';
-import { toastFailure } from '@/lib/utils';
 import { LIVE } from '../data/live';
+import { PRIORITY_FOCUS, cancelJob, listJobs, reorderJobs, retryFailed, setQueue, type Job } from '../data/queue';
 import { modelNeededCopy, plain, useQueue, type QueueStatus } from '../data/suggestions';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Button } from '@/components/ui/button';
@@ -17,17 +17,6 @@ import { Kbd, Seg } from './kit';
 import { eta, etaLeft } from './Progress';
 import { runningIcon, useRunning } from './Running';
 
-/** A job as `list_jobs` returns it. */
-interface Job {
-  id: number;
-  kind: string;
-  label: string;
-  priority: number;
-  done: number;
-  total: number;
-  started_at: string | null;
-  finished_at: string | null;
-}
 
 /** The queue as the panel reads it: `progress` plus the settings `set_queue` keeps. */
 export type Queue = QueueStatus & { boost?: 'idle' | 'overnight' | null; overnight?: boolean; idle_boost_min?: number; running: (QueueStatus['running'] & Partial<Job>) | null };
@@ -39,8 +28,6 @@ export const COMPUTE_NOTE = {
   full: 'Full runs as fast as the Mac allows. Best when you step away.',
 } as const;
 
-// engine/src/jobs.rs: the open Photo's Suggestions run at PRIORITY_FOCUS.
-const PRIORITY_FOCUS = 100;
 
 /** Time taken: "6 s", "3 min 48 s", "38 min", "1 h 4 min", in the units `eta` uses for time left. */
 export function dur(s: number): string {
@@ -75,17 +62,6 @@ function levelNow(q: Queue): string {
 
 // The demo has no engine: a queue partway through a Shoot's Suggestions.
 const DEMO_QUEUE: Queue = { running: { id: 2, kind: 'suggest_shoot', label: 'Suggestions · Tahoe, Oct 12', done: 38, total: 100, priority: 20, started_at: null, finished_at: null }, queued: 2, failed: 0, done_today: 2, eta_s: 660, compute: 'gentle', paused: false, boost: null };
-const DEMO_JOBS: Record<string, Job[]> = {
-  queued: [
-    { id: 3, kind: 'cull_shoot', label: 'AI cull · Birthday dinner', priority: 50, done: 0, total: 0, started_at: null, finished_at: null },
-    { id: 4, kind: 'render_previews', label: 'Previews · Lisbon', priority: 60, done: 0, total: 0, started_at: null, finished_at: null },
-    { id: 5, kind: 'analyze', label: 'Analysing photos · Lisbon', priority: 55, done: 0, total: 0, started_at: null, finished_at: null },
-  ],
-  done: [
-    { id: 1, kind: 'import', label: 'Import · 112 photos', priority: 0, done: 0, total: 0, started_at: '2026-10-18T09:00:00Z', finished_at: '2026-10-18T09:03:48Z' },
-    { id: 0, kind: 'cull_shoot', label: 'AI cull · Tahoe, Oct 12', priority: 0, done: 0, total: 0, started_at: '2026-10-18T09:04:00Z', finished_at: '2026-10-18T09:10:12Z' },
-  ],
-};
 
 // `?queue=needs-model` shows the demo with Keywords waiting for a model that isn't installed.
 // `?queue=two-lanes`: a Denoise in the side lane beside the main lane's job, stepping aside for the model.
@@ -101,8 +77,6 @@ export function useQueueOrDemo(): Queue | null {
   return LIVE ? q : DEMO_PICK;
 }
 
-const listJobs = (status: 'queued' | 'done', limit: number): Promise<Job[]> =>
-  LIVE ? call<Job[]>('list_jobs', { status, limit }).catch(() => []) : Promise.resolve(DEMO_JOBS[status]);
 
 /** The Ollama model and whether it's in memory, for the panel's last line. */
 export function useModelLine(open: boolean): string | null {
@@ -211,14 +185,12 @@ export function QueuePopover({ q, children }: { q: QueueStatus; children: ReactN
     refresh();
     return whileShown(refresh, 3000);
   }, [open]);
-  const set = (args: Record<string, unknown>) => (LIVE ? call('set_queue', args).then(() => bump((n) => n + 1), toastFailure('Couldn’t change Background work')) : Promise.resolve());
-  const cancel = (id: number) => (LIVE ? call('cancel_job', { job_id: id }).then(refresh, toastFailure('Couldn’t cancel')) : undefined);
+  const set = (args: Record<string, unknown>) => setQueue(args).then(() => bump((n) => n + 1));
+  const cancel = (id: number) => cancelJob(id).then(refresh);
   const reorder = (ids: number[]) => {
     order.current++;
     setWaiting((cur) => ids.map((id) => cur.find((j) => j.id === id)!).filter(Boolean));
-    if (LIVE) void call('reorder_jobs', { job_ids: ids }).then(refresh, refresh);
-    // Dummy data: keep the new order, as the engine would.
-    else ids.forEach((id, i) => DEMO_JOBS.queued.forEach((j) => j.id === id && j.priority < PRIORITY_FOCUS && (j.priority = 90 - i)));
+    void reorderJobs(ids).then(refresh);
   };
   // The open Photo's work runs first whatever the order; the rest move below it.
   const firstMovable = waiting.find((j) => j.priority < PRIORITY_FOCUS);
@@ -228,13 +200,13 @@ export function QueuePopover({ q, children }: { q: QueueStatus; children: ReactN
     ids.splice(Math.max(pinned, ids.indexOf(before)), 0, id);
     reorder(ids);
   };
-  const retry = () => (LIVE ? call('retry_failed').then(() => (refresh(), bump((n) => n + 1)), toastFailure('Couldn’t retry')) : undefined);
+  const retry = () => retryFailed().then(() => (refresh(), bump((n) => n + 1)));
 
   // Seconds per job of each kind, from what finished lately: the honest basis for an ETA.
   const avg: Record<string, number> = {};
   const n: Record<string, number> = {};
   for (const j of done) {
-    const s = seconds(j.started_at, j.finished_at);
+    const s = seconds(j.started_at ?? null, j.finished_at ?? null);
     if (s == null) continue;
     avg[j.kind] = ((avg[j.kind] ?? 0) * (n[j.kind] ?? 0) + s) / ((n[j.kind] ?? 0) + 1);
     n[j.kind] = (n[j.kind] ?? 0) + 1;
@@ -407,7 +379,7 @@ export function QueuePopover({ q, children }: { q: QueueStatus; children: ReactN
             <div className="qp-label">Done today</div>
             <ul>
               {doneToday.map((j) => {
-                const s = seconds(j.started_at, j.finished_at);
+                const s = seconds(j.started_at ?? null, j.finished_at ?? null);
                 return (
                   <li key={j.id} className="job done">
                     <div className="job-head">

@@ -19,8 +19,8 @@
 import { createServer } from 'vite';
 import { chromium } from 'playwright';
 import { spawn, execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { scratchDir } from './scratch.mjs';
 import { join } from 'node:path';
 
 const argv = process.argv.slice(2);
@@ -37,9 +37,9 @@ const stamp = () => new Date().toISOString().slice(11, 19);
 const log = (s) => console.log(`[${stamp()}] ${s}`);
 
 // A Library of the first sample RAWs (A7R V first: Greg's camera).
-const library = join(mkdtempSync(join(tmpdir(), 'argus-drag-')), 'lib');
+const library = join(scratchDir('drag'), 'lib');
 const raws = ['raw-a7rv', 'raw'].map((d) => new URL(`../../fixtures/${d}`, import.meta.url).pathname).filter((d) => existsSync(d));
-const src = join(mkdtempSync(join(tmpdir(), 'argus-drag-src-')), 'in');
+const src = join(scratchDir('drag-src'), 'in');
 mkdirSync(src);
 for (const f of raws.flatMap((d) => readdirSync(d).filter((f) => /\.arw$/i.test(f)).map((f) => join(d, f))).slice(0, nPhotos)) {
   execFileSync('ln', ['-s', f, join(src, f.split('/').pop())]);

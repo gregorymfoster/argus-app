@@ -17,9 +17,8 @@ import {
 } from "lucide-react";
 import { modelNeededCopy } from "../data/suggestions";
 import { go } from "../router";
-import { call } from "../data/backend";
-import { LIVE } from "../data/live";
 import { whileShown } from "../data/poll";
+import { setQueue, useQueuedJobs, useRuns } from "../data/queue";
 import {
   clockIn,
   cullNow,
@@ -38,7 +37,6 @@ import { etaLeft } from "../ui/Progress";
 import { Button } from "@/components/ui/button";
 import { StatusFoot } from "../ui/StatusBar";
 import { RunningRow, useRunning } from "../ui/Running";
-import { toastFailure } from "@/lib/utils";
 
 /** What a job kind is, for the grouped list. */
 const KIND: Record<string, string> = {
@@ -66,75 +64,6 @@ const INTERRUPTED: Record<string, string> = {
   quit: "Paused when Argus quit",
   card: "Paused: card not connected",
 };
-
-interface Job {
-  id: number;
-  kind: string;
-  label: string;
-  priority: number;
-  done: number;
-  total: number;
-  /** Queued again part way: `asleep` or `quit`. It carries on from where it got to. */
-  interrupted?: string | null;
-}
-
-/** An Export or Import not finished (engine `list_runs`): paused ones wait to carry on. */
-interface Run {
-  id: number;
-  kind: string;
-  label: string;
-  status: string;
-  note: string | null;
-  done: number;
-  total: number;
-}
-
-function useRuns(): Run[] {
-  const [runs, setRuns] = useState<Run[]>([]);
-  useEffect(() => {
-    if (!LIVE) return;
-    const load = () => void call<Run[]>("list_runs").then(setRuns, () => {});
-    load();
-    return whileShown(load, 5000);
-  }, []);
-  return runs;
-}
-
-function useQueuedJobs(): Job[] {
-  const [jobs, setJobs] = useState<Job[]>([]);
-  useEffect(() => {
-    if (!LIVE) {
-      setJobs([
-        { id: 99, kind: "suggest", label: "Suggestions for DSC08005", priority: 10, done: 0, total: 0, interrupted: "asleep" },
-        ...Array.from({ length: 63 }, (_, i) => ({
-          id: 100 + i,
-          kind: "suggest",
-          label: "",
-          priority: 10,
-          done: 0,
-          total: 0,
-        })),
-        ...Array.from({ length: 37 }, (_, i) => ({
-          id: 200 + i,
-          kind: "denoise",
-          label: "",
-          priority: 2,
-          done: 0,
-          total: 0,
-        })),
-      ]);
-      return;
-    }
-    const load = () =>
-      void call<Job[]>("list_jobs", { status: "queued", limit: 1000 }).then(
-        setJobs,
-        () => {},
-      );
-    load();
-    return whileShown(load, 3000);
-  }, []);
-  return jobs;
-}
 
 /**
  * The Shoot's stages as one table (Greg, 2026-11-29: Work said the same five rows twice, as
@@ -236,13 +165,7 @@ export function WorkScreen() {
   const [, tick] = useState(0);
   // The ready time moves with the clock.
   useEffect(() => whileShown(() => tick((n) => n + 1), 30_000), []);
-  const set = (args: Record<string, unknown>) =>
-    LIVE
-      ? call("set_queue", args).then(
-          () => undefined,
-          toastFailure("Couldn’t change Background work"),
-        )
-      : Promise.resolve();
+  const set = setQueue;
 
   useHotkeys(
     "space",

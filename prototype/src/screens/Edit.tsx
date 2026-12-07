@@ -6,7 +6,7 @@ import type { Crop, LocalAdjust, NumKey, Recipe, Spot, Version } from '../domain
 import { fmt, recipeOf, useLibrary } from '../store/library';
 import { go, routeNow } from '../router';
 import { SidePanel } from '../ui/SidePanel';
-import { LIVE, focusPhoto, wrote } from '../data/live';
+import { LIVE, focusPhoto } from '../data/live';
 import { loadRecipe, pickSpotSource, useDetailRender, useEngineMasks, useLiveRender } from '../data/liveEdit';
 import { listVersions } from '../data/batches';
 import { PhotoView } from '../ui/PhotoView';
@@ -17,7 +17,7 @@ import { HeadLead, ModeSwitch } from '../ui/ViewBar';
 import { picksOf } from '../data/modes';
 import { ApplyLook, ApplyLookOffer, useOfferCount } from '../ui/ApplyLook';
 import { Framing } from '../ui/Framing';
-import { acceptSuggestion, cancelTakes, dismissSuggestion, requestSuggestions, useQueue, useSuggestionImage, useSuggestions, useTakesProgress } from '../data/suggestions';
+import { cancelTakes, dismissSuggestion, requestSuggestions, useQueue, useSuggestionImage, useSuggestions, useTakesProgress } from '../data/suggestions';
 import { Kbd, Tip, ESC_OUTSIDE_DIALOGS } from '../ui/kit';
 import { ToolStrip } from '../ui/Develop';
 import { autoAction, fixesLine } from '../data/auto';
@@ -35,6 +35,7 @@ import { useSettingsKeys } from '../ui/PasteSettings';
 import { sideways, useRotateKeys } from '../ui/rotate';
 import { useCreatePresetKey } from '../ui/CreatePreset';
 import { brushRadius, useDepth, type Refine } from '../ui/LensBlur';
+import { errorText } from '../data/errors';
 
 // Every slider's panel name, so a take's diff says "Clarity" and "Vignette midpoint", not the Recipe key.
 const SLIDERS = [...GLOBAL, ...EFFECTS, ...VIGNETTE, ...GRAIN, ...DENOISE, ...SHARPEN, ...NOISE, ...COLOR_NOISE, ...DEFRINGE, ...LENS];
@@ -239,7 +240,7 @@ export function EditScreen({ id }: { id: string }) {
       saveSpots([...spotsOf(latest.current), spot], mode === 'heal' ? 'Healed a spot' : 'Cloned a spot');
       setSelSpot(spot.id);
     } catch (e) {
-      dispatch({ type: 'toast', text: `Couldn't heal there: ${String(e).replace(/^Error: /, '')}` });
+      dispatch({ type: 'toast', text: `Couldn't heal there: ${errorText(e)}` });
     }
   };
   const repick = async (id: string) => {
@@ -280,17 +281,8 @@ export function EditScreen({ id }: { id: string }) {
   useHotkeys('mod+alt+r', (e) => (e.preventDefault(), setFramingOpen(true)), [p.id]);
   useHotkeys('g', back);
   useHotkeys('escape', () => (rulerOut() ? setRuler(false) : brush ? setBrush(false) : refine !== 'off' ? setRefine('off') : depthView ? setDepthView(false) : tab === 'heal' && selSpot ? setSelSpot(null) : back()), ESC_OUTSIDE_DIALOGS, [brush, state.look, tab, selSpot, refine, depthView]);
-  // Lightroom's Sync: fold this photo's sliders into the Shoot's Look.
-  const reload = async () => {
-    const r = await loadRecipe(p.id);
-    if (r) dispatch({ type: 'recipe/load', id: p.id, recipe: r });
-    window.dispatchEvent(new CustomEvent('argus:versions', { detail: p.id }));
-  };
-  const restore = (v: Version) => {
-    if (!LIVE) return dispatch({ type: 'version/restore', id: p.id, n: v.n });
-    // Saved by the store as one engine batch, so ⌘Z undoes it.
-    dispatch({ type: 'recipe/set', id: p.id, recipe: v.recipe, label: `Restored v${v.n}`, by: 'you' });
-  };
+  // Saved by the store as one batch (live: one engine batch), so ⌘Z undoes it.
+  const restore = (v: Version) => dispatch({ type: 'recipe/set', id: p.id, recipe: v.recipe, label: `Restored v${v.n}`, by: 'you' });
   useSettingsKeys(p.id, []);
   useRotateKeys(p.id, []);
   useCreatePresetKey(p.id, recipe);
@@ -307,27 +299,15 @@ export function EditScreen({ id }: { id: string }) {
   const accept = () => {
     if (!take) return;
     noteTakeAccepted();
-    const label = `Suggestion: ${take.title}`;
-    if (!LIVE) {
-      dispatch({ type: 'recipe/set', id: p.id, recipe: take.recipe, label, by: 'ai' });
-      setPick(-1);
-      return;
-    }
-    const done = acceptSuggestion(take, amount / 100);
-    dispatch({ type: 'engine/saved', label, batch: wrote(done.then((r) => r.batch)) });
-    done
-      .then(() => dispatch({ type: 'toast', text: `Accepted ${take.title}` }))
-      .then(reload)
-      .then(() => setPick(-1))
-      .catch((e) => dispatch({ type: 'toast', text: `Accept failed: ${String(e).replace(/^Error: /, '')}` }));
+    dispatch({ type: 'suggestion/accept', takes: [take], amount: amount / 100, label: `Suggestion: ${take.title}`, onSaved: () => setPick(-1) });
   };
   const dismiss = () => {
     if (!take) return;
-    dismissSuggestion(take).catch((e) => dispatch({ type: 'toast', text: `Dismiss failed: ${String(e).replace(/^Error: /, '')}` }));
+    dismissSuggestion(take).catch((e) => dispatch({ type: 'toast', text: `Dismiss failed: ${errorText(e)}` }));
   };
   // The panel shows the takes coming, so no toast.
   const more = () =>
-    requestSuggestions(p.id).catch((e) => dispatch({ type: 'toast', text: `Couldn't ask: ${String(e).replace(/^Error: /, '')}` }));
+    requestSuggestions(p.id).catch((e) => dispatch({ type: 'toast', text: `Couldn't ask: ${errorText(e)}` }));
   useHotkeys('tab', (e) => (e.preventDefault(), cycle(1)), [takes.list.length]);
   useHotkeys('shift+tab', (e) => (e.preventDefault(), cycle(-1)), [takes.list.length]);
   useHotkeys('enter', accept, { enabled: !applyOpen }, [take, p.id, amount]);

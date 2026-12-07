@@ -494,14 +494,14 @@ pub fn face_crops(
             if !path.is_file() {
                 let img = match &img {
                     Some(i) => i,
-                    None => img.insert(crate::tools::open_preview(photo)?.to_rgb8()),
+                    None => img.insert(crate::render::open_preview(photo)?.to_rgb8()),
                 };
                 let crop = crop_face(img, b, edge);
                 if let Some(dir) = path.parent() {
                     std::fs::create_dir_all(dir)
                         .map_err(|e| Error(format!("{}: {e}", dir.display())))?;
                 }
-                std::fs::write(&path, crate::tools::encode_jpeg(&crop)?)
+                std::fs::write(&path, crate::render::encode_preview_jpeg(&crop)?)
                     .map_err(|e| Error(format!("write {}: {e}", path.display())))?;
             }
             out.insert(key, Some(rel));

@@ -18,6 +18,7 @@ import { call } from '../data/backend';
 import { LIVE } from '../data/live';
 import { Button } from '@/components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/menu';
+import { errorText } from '../data/errors';
 
 export type { Def };
 
@@ -118,7 +119,7 @@ export function EditPanel({ photo: p, recipe, look, versions, shown, onShown, on
     const r = await call<{ photos: Record<string, { temp: number; tint: number }> }>('white_balance', { photo_ids: [Number(p.id)], dry_run: true, ...args });
     return r.photos[String(Number(p.id))];
   };
-  const fail = (e: unknown) => dispatch({ type: 'toast', text: String(e).replace(/^Error: /, '') });
+  const fail = (e: unknown) => dispatch({ type: 'toast', text: errorText(e) });
   const wbPreset = (w: (typeof WB_PRESETS)[number]) => {
     if (w.id === 'as_shot') return setWb(0, 0, w.name);
     if (LIVE) return engineWb({ preset: w.id }).then((r) => setWb(r.temp, r.tint, w.name), fail);

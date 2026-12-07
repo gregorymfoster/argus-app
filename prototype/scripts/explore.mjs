@@ -5,8 +5,8 @@
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
 import { spawn } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { cpSync, mkdirSync } from 'node:fs';
+import { scratchDir } from './scratch.mjs';
 import { join } from 'node:path';
 
 const source = process.argv[2];
@@ -17,7 +17,7 @@ if (!source) {
 const bin = process.env.ARGUS_BIN ?? new URL('../../target/fast/argus', import.meta.url).pathname;
 const out = new URL('../out/shots/', import.meta.url).pathname;
 mkdirSync(out, { recursive: true });
-const library = join(mkdtempSync(join(tmpdir(), 'argus-explore-')), 'lib');
+const library = join(scratchDir('explore'), 'lib');
 cpSync(source, library, { recursive: true });
 
 const bridge = spawn(bin, ['serve', '--library', library, '--port', '7868'], {
@@ -61,11 +61,12 @@ try {
   });
   const at = async (name, hash, then) => {
     step = name;
+    const t0 = Date.now();
     if (hash) await p.goto(`http://localhost:5188/?library=live${hash}`);
     await p.waitForTimeout(900);
     if (then) await then();
     await p.screenshot({ path: `${out}explore-${name}.png` });
-    console.log(`ok   ${name}`);
+    console.log(`ok   ${name} (${((Date.now() - t0) / 1000).toFixed(1)} s)`);
   };
 
   await at('cull', '#/cull');
@@ -101,7 +102,12 @@ try {
   await at('edit', `#/edit/${ids[0]}`);
   // Open every collapsed section of the Edit panel, then nudge a slider with the keyboard.
   await at('edit-sections', null, async () => {
-    for (const h of await p.locator('[data-testid="edit-panel"] [aria-expanded="false"]').all()) await h.click().catch(() => {});
+    // Open every collapsed section, one at a time from a fresh query (indexes shift as each
+    // opens). Only section toggles: matching every aria-expanded="false" also opened the white
+    // balance menu, whose overlay then blocked the rest for 30 s each (301 of 352 s, 2026-12-01).
+    const closed = p.locator('[data-testid="edit-panel"] .dev-section-toggle[aria-expanded="false"]');
+    for (let i = 0; i < 20 && (await closed.count()); i++) await closed.first().click();
+    if (await closed.count()) note(`${await closed.count()} Edit sections didn't open`);
     const slider = p.locator('[data-testid="edit-panel"] [role="slider"]').first();
     if (await slider.count()) {
       await slider.focus();

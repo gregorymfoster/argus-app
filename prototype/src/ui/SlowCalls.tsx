@@ -15,6 +15,7 @@ const NAMES: Record<string, string> = {
   render_photo: 'the render',
   suggest_edits: 'Suggestions',
   scan_folder: 'reading the folder',
+  save_queue: 'saving your changes',
 };
 
 export function clock(ms: number): string {

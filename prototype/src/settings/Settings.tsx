@@ -1,7 +1,7 @@
 // Settings: ⌘, (or Argus › Settings… in the app menu). A sheet with one page per section.
 // Sections are a list, so a new area of settings is one entry in SECTIONS and nothing else.
 
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { LIVE, PROVIDERS, chooseProvider, chosenProvider, loadProviders } from '../data/live';
 import { call } from '../data/backend';
@@ -464,6 +464,12 @@ export function SettingsDialog() {
     };
   }, []);
   const current = SECTIONS.find((s) => s.id === section) ?? SECTIONS[0];
+  // A jump to another section while open (⌘/, a link inside a section) takes focus to its
+  // item: left on the old item, that one kept a focus ring beside the selected one.
+  const nav = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (open) nav.current?.querySelector<HTMLElement>(`[data-testid="settings-${current.id}"]`)?.focus();
+  }, [open, current.id]);
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogContent
@@ -477,7 +483,7 @@ export function SettingsDialog() {
           (e.currentTarget as HTMLElement).querySelector<HTMLElement>(`[data-testid="settings-${current.id}"]`)?.focus();
         }}
       >
-        <nav aria-label="Settings sections" className="set-nav">
+        <nav ref={nav} aria-label="Settings sections" className="set-nav">
           {SECTIONS.map((s) => (
             <button
               key={s.id}

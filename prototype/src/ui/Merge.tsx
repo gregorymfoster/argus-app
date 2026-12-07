@@ -11,6 +11,7 @@ import type { Shoot } from '../domain/types';
 import { LIVE, mergeShoots, openShoot } from '../data/live';
 import { Kbd } from './kit';
 import { earliestShoot } from '../domain/shootOrder';
+import { errorText } from '../data/errors';
 
 /** Open the Combine confirm for these Shoots (two or more). */
 export function askMerge(shoots: Shoot[]) {
@@ -49,7 +50,7 @@ export function MergeDialog({ onMerged }: { onMerged: (text: string) => void }) 
       // Close first, then redraw for the combined Shoot (see openShoot's unblockPointer).
       else requestAnimationFrame(() => void openShoot(r.shoot_id));
     } catch (e) {
-      toast(`Not combined: ${String(e).replace(/^Error: /, '')}`, { id: 'argus' });
+      toast(`Not combined: ${errorText(e)}`, { id: 'argus' });
     } finally {
       setBusy(false);
     }

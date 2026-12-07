@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # source-check.sh against a throwaway remote: other projects' pushes pass, Argus's don't.
 set -euo pipefail
+# The release watcher exports RELEASE_COMMIT into the whole run (2026-12-05: 0.1.30 failed here);
+# only the cases below that set it should take the watcher branch.
+unset RELEASE_COMMIT
 CHECK="$(cd "$(dirname "$0")" && pwd)/source-check.sh"
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
@@ -39,4 +42,13 @@ expect refuse "the tsconfig base Argus extends changed on main"
 git merge -q --ff-only origin/main
 echo 3 >> apps/mac/argus/a && git commit -q -am local
 expect refuse "a commit that was never pushed"
+
+# The watcher: main moving on during the run is fine, as long as HEAD holds the request.
+git fetch -q origin main && git reset -q --hard origin/main
+request=$(git rev-parse HEAD)
+push_elsewhere apps/mac/argus/a
+RELEASE_COMMIT=$request expect ok "watcher run: Argus changed on main after its request"
+RELEASE_COMMIT=$(git rev-parse origin/main) expect refuse "watcher run: HEAD lacks the request"
+git checkout -q --detach HEAD && echo 4 >> apps/mac/argus/a && git commit -q -am unpushed
+RELEASE_COMMIT=$request expect refuse "watcher run: a commit that was never pushed"
 exit $fails

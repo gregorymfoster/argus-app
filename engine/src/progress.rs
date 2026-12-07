@@ -204,7 +204,7 @@ pub fn stopped_here() -> bool {
 /// [`stopped_here`] as an error to return, for `?`.
 pub fn check_stopped() -> crate::Result<()> {
     if stopped_here() {
-        Err(crate::Error(STOPPED.into()))
+        Err(crate::Error::stopped())
     } else {
         Ok(())
     }

@@ -874,11 +874,11 @@ fn denoise_time(
     }
     let (w, h) = raw.crop_size();
     let full = pipeline::demosaic_bilinear(&pipeline::normalize_white_balance(&raw), w, h, raw.cfa);
-    // A centre crop about `tiles` tiles big (224 px apart), or the whole frame.
+    // A centre crop about `tiles` tiles big (TILE - OVERLAP apart), or the whole frame.
     let side = if tiles == 0 {
         w.max(h)
     } else {
-        ((tiles as f64).sqrt() * 224.0) as usize
+        ((tiles as f64).sqrt() * (denoise::TILE - denoise::OVERLAP) as f64) as usize
     };
     let (cw, ch) = (side.min(w), side.min(h));
     let (fx, fy) = match center.map(|c| c.split_once(',')) {

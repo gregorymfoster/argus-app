@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from 'react';
 import { call } from './backend';
 import { LIVE } from './live';
 import type { Crop } from '../domain/types';
+import { errorText } from './errors';
 
 export interface FramingFrame {
   photo_id: number;
@@ -97,7 +98,7 @@ export function useFraming(ids: string[], withCrop: boolean, on: boolean): Frami
         }));
       } catch (e) {
         failed = true;
-        if (st.mounted) setOut((o) => ({ ...o, reading: null, error: String(e).replace(/^Error: /, '') }));
+        if (st.mounted) setOut((o) => ({ ...o, reading: null, error: errorText(e) }));
       } finally {
         st.running = false;
       }

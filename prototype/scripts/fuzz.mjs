@@ -7,8 +7,8 @@
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
 import { spawn } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { cpSync, mkdirSync } from 'node:fs';
+import { scratchDir } from './scratch.mjs';
 import { join } from 'node:path';
 
 const [source, seedArg = '1', stepsArg = '300'] = process.argv.slice(2);
@@ -22,7 +22,7 @@ const pick = (xs) => xs[Math.floor(rand() * xs.length)];
 const bin = process.env.ARGUS_BIN ?? new URL('../../target/fast/argus', import.meta.url).pathname;
 const out = new URL('../out/shots/', import.meta.url).pathname;
 mkdirSync(out, { recursive: true });
-const library = join(mkdtempSync(join(tmpdir(), 'argus-fuzz-')), 'lib');
+const library = join(scratchDir('fuzz'), 'lib');
 cpSync(source, library, { recursive: true });
 
 const PORT = 7869;
@@ -61,28 +61,34 @@ const state = async () => {
   return Object.fromEntries(photos.map((p) => [p.id, `${p.verdict}/${p.stars ?? 0}`]));
 };
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-// The page's Library writes (flags, stars, Undo, Redo) still on their way.
+// The page's Library writes (flags, stars, Undo, Redo) on the wire.
 const WRITES = /\/api\/(flag|rate|undo_batch|edit|as_person)$/;
 let writing = 0;
-let wroteAt = 0;
-// The UI saves in order behind the keys, so wait until no write is in flight and the
-// Library has stopped changing. A row of Undos of no-op batches changes nothing for a
-// while, so a quiet Library alone doesn't mean the queue is done.
+// Every engine call still open, for a settle that gives up.
+const onWire = new Map();
+let page;
+// Settled means the page's write queue is empty (live.ts counts it) and the Library has
+// stopped changing. Watching the wire alone read too early: on a starved box an Undo spent
+// 4 to 10 s between its engine calls with nothing on the wire, and the check read the
+// Library mid-way through Undo all (release gate, 2026-12-01: "3 Photos changed").
 const settled = async () => {
   let last = await state();
-  for (let i = 0; i < 120; i++) {
+  for (let i = 0; i < 600; i++) {
     await new Promise((r) => setTimeout(r, 500));
     const now = await state();
-    if (same(now, last) && !writing && Date.now() - wroteAt > 1000) return now;
+    const queued = await page.evaluate(() => window.__argusWrites?.() ?? 0);
+    if (!queued && !writing && same(now, last)) return now;
     last = now;
   }
+  const open = [...onWire.values()].map((r) => `${r.path} ${r.body} for ${Math.round((Date.now() - r.at) / 1000)} s`);
+  note(`the page still had ${await page.evaluate(() => window.__argusWrites?.())} Library writes queued after 5 minutes; on the wire: ${open.join('; ') || 'nothing'}`);
   return last;
 };
 const diff = (a, b) => Object.keys(a).filter((k) => a[k] !== b[k]).map((k) => `${k}: ${a[k]} vs ${b[k]}`).join(', ');
 
 try {
   const start = await state();
-  const p = await (await browser.newContext({ viewport: { width: 1280, height: 800 } })).newPage();
+  const p = (page = await (await browser.newContext({ viewport: { width: 1280, height: 800 } })).newPage());
   // The first full stack of each kind goes to the log: it names the component in a loop.
   const stacks = new Set();
   const stack = (kind, text) => !stacks.has(kind) && (stacks.add(kind), console.log(`--- first ${kind} in full:\n${text}\n---`));
@@ -95,13 +101,20 @@ try {
   // FUZZ_CPU=4 slows the page's CPU fourfold, to shake out timing-dependent bugs.
   if (process.env.FUZZ_CPU) await (await p.context().newCDPSession(p)).send('Emulation.setCPUThrottlingRate', { rate: Number(process.env.FUZZ_CPU) });
   p.on('request', (r) => WRITES.test(new URL(r.url()).pathname) && writing++);
-  const wrote = (r) => WRITES.test(new URL(r.url()).pathname) && (writing--, (wroteAt = Date.now()));
+  p.on('request', (r) => r.url().includes('/api/') && onWire.set(r, { path: new URL(r.url()).pathname, body: (r.postData() ?? '').slice(0, 80), at: Date.now() }));
+  const wrote = (r) => WRITES.test(new URL(r.url()).pathname) && writing--;
   p.on('requestfinished', wrote);
   p.on('requestfailed', wrote);
+  p.on('requestfinished', (r) => onWire.delete(r));
+  p.on('requestfailed', (r) => onWire.delete(r));
   p.on('response', async (r) => {
     if (!r.url().includes('/api/') || r.ok()) return;
     note(`${r.status()} ${new URL(r.url()).pathname} ${(r.request().postData() ?? '').slice(0, 120)}: ${(await r.text().catch(() => '')).slice(0, 160)}`);
   });
+  // FUZZ_SLOW_READS=ms holds each read-back after a write that long: the page's queue is busy
+  // with nothing on the wire, as on a starved box. A settle that watches only the wire reads
+  // the Library too early under it.
+  if (process.env.FUZZ_SLOW_READS) await p.route('**/api/photo_states', async (r) => (await new Promise((ok) => setTimeout(ok, Number(process.env.FUZZ_SLOW_READS))), r.continue()));
   await p.goto(`http://localhost:5189/?library=live#/cull`);
   await p.waitForSelector('.tile');
   await p.locator('.tile').first().click();
@@ -117,11 +130,14 @@ try {
   step = 'mash';
   // The last keys and where each was pressed, for a failure about where the run ended up.
   const recent = [];
+  // At most this many Redo steps can be left at the end.
+  let undos = 0;
   for (let i = 0; i < steps; i++) {
     const r = rand();
     const key = r < 0.55 ? pick(change) : r < 0.85 ? pick(move) : pick(screens);
     recent.push(`${key} at ${p.url().split('#')[1]}`);
     if (recent.length > 12) recent.shift();
+    if (key === 'ControlOrMeta+z') undos++;
     await p.keyboard.press(key);
     // Mostly no wait at all: a person mashing keys doesn't wait for the engine either.
     if (rand() < 0.1) await p.waitForTimeout(Math.floor(rand() * 200));
@@ -131,6 +147,10 @@ try {
   await p.keyboard.press('Escape');
   if (!p.url().includes('#/cull')) note(`Esc left the app on ${p.url().split('#')[1]}, not the grid; the last keys: ${recent.join(', ')}`);
   await p.screenshot({ path: `${out}fuzz-mashed.png` });
+  // A run that ends on ⌘Z leaves Redo steps, and redo-all below would redo them past the
+  // end of the run (2026-12-01: "9: unflagged/4 vs unflagged/0" was a 4-star Rating undone
+  // by the last key). Redo them first, so the end is where redo-all must land.
+  for (let i = 0; i < undos; i++) await p.keyboard.press('ControlOrMeta+Shift+z');
   const end = await settled();
   console.log(`mashed ${steps} keys: ${Object.values(end).filter((v) => v !== 'unflagged/0').length} Photos changed`);
 

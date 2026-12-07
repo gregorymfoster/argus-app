@@ -24,9 +24,10 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "estimate_backup",
-            description: "How big a first backup of the Library to a folder would be, whether it fits, and roughly how long writing it takes. Reads sizes only.",
-            input_schema: json!({ "type": "object", "required": ["folder"], "properties": {
+            description: "How big a first backup of the Library to a folder, or to a signed-in Google account's Drive, would be, whether it fits, and roughly how long writing or uploading it takes. Reads sizes only (and Drive's quota).",
+            input_schema: json!({ "type": "object", "properties": {
                 "folder": { "type": "string", "description": "Absolute path" },
+                "google_drive_account": { "type": "string", "description": "A signed-in Google account's email, in place of folder" },
                 "copies": copies.clone(),
                 "include_elsewhere": { "type": "boolean" } } }),
             read_only: true,
@@ -109,7 +110,8 @@ struct UpdatePlace {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EstimateBackup {
-    folder: String,
+    folder: Option<String>,
+    google_drive_account: Option<String>,
     copies: Option<Copies>,
     include_elsewhere: Option<bool>,
 }
@@ -206,11 +208,19 @@ impl Tools {
             }
             "estimate_backup" => {
                 let a: EstimateBackup = parse(args)?;
-                one(lib.estimate_backup(
-                    Path::new(&a.folder),
-                    a.copies.unwrap_or_default(),
-                    a.include_elsewhere.unwrap_or(false),
-                )?)
+                let copies = a.copies.unwrap_or_default();
+                let elsewhere = a.include_elsewhere.unwrap_or(false);
+                one(match (a.google_drive_account, a.folder) {
+                    (Some(account), _) => lib.estimate_drive_backup(&account, copies, elsewhere)?,
+                    (None, Some(folder)) => {
+                        lib.estimate_backup(Path::new(&folder), copies, elsewhere)?
+                    }
+                    (None, None) => {
+                        return Err(Error(
+                            "estimate_backup: give a folder or a google_drive_account".into(),
+                        ))
+                    }
+                })
             }
             "add_backup_place" => {
                 let a: AddPlace = parse(args)?;

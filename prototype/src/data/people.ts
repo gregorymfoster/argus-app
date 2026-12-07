@@ -7,6 +7,8 @@ import { useEffect, useState } from 'react';
 import { call, libraryUrl } from './backend';
 import { LIVE } from './live';
 import { PHOTOS, PHOTO_BY_ID } from './dummy';
+import { previewUrl } from './painter';
+import { newestShootFirst } from '../domain/shootOrder';
 
 /** One face: its Photo (as the UI keys Photos) and its number in that Photo, left to right. */
 export interface Face {
@@ -326,4 +328,30 @@ export function demoFace(face: Face): { url: string; x: number; y: number; r: nu
   const p = PHOTO_BY_ID[face.photo];
   const box = p?.faces[face.face];
   return p && box ? { url: '', x: box.x, y: box.y, r: box.r } : null;
+}
+
+/** Some of a person's Photos, grouped by Shoot. */
+export interface ShootPhotos {
+  id: string;
+  name: string;
+  photos: { id: string; url: string }[];
+}
+
+/** A person's Photos by Shoot, newest Shoot first. Demo: their painted Photos as one Shoot. */
+export async function personShoots(personId: string, photoIds: string[]): Promise<ShootPhotos[]> {
+  if (!LIVE) {
+    const photos = photoIds.map((p) => PHOTO_BY_ID[p]).filter(Boolean);
+    return photos.length ? [{ id: 'demo', name: 'Tahoe, Oct 12', photos: photos.map((p) => ({ id: p.id, url: previewUrl(p, 'thumb') })) }] : [];
+  }
+  const [all, list] = await Promise.all([
+    call<{ id: number; shoot_id: number; preview: string }[]>('photos', { person_id: Number(personId) }),
+    call<{ id: number; name: string }[]>('list_shoots'),
+  ]);
+  const by = new Map<number, ShootPhotos>();
+  for (const p of all) {
+    const s = by.get(p.shoot_id) ?? { id: String(p.shoot_id), name: list.find((x) => x.id === p.shoot_id)?.name ?? '', photos: [] };
+    s.photos.push({ id: String(p.id), url: libraryUrl(p.preview) });
+    by.set(p.shoot_id, s);
+  }
+  return [...by.values()].sort(newestShootFirst);
 }

@@ -16,8 +16,8 @@ import { createServer } from 'vite';
 import { chromium, webkit } from 'playwright';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { constants, copyFileSync, existsSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { scratchDir } from './scratch.mjs';
 import { join, relative, resolve } from 'node:path';
 
 const root = new URL('../../', import.meta.url).pathname;
@@ -38,7 +38,7 @@ if (!files.length) {
 
 // A fake memory card: the RAWs (copy-on-write clones on APFS, so instant and the originals are
 // never touched; Import refuses symlinks that lead off the card) with a camera JPEG beside each.
-const work = mkdtempSync(join(tmpdir(), 'argus-mac-e2e-'));
+const work = scratchDir('mac-e2e');
 const volumes = join(work, 'volumes');
 const dcim = join(volumes, 'Untitled', 'DCIM', '100MSDCF');
 mkdirSync(dcim, { recursive: true });
@@ -54,8 +54,8 @@ const library = join(work, 'library');
 
 // The mock model needs no turn at the real one: a private model lock and Foreground markers,
 // so a cull Greg's app is running neither stalls this check nor holds its Queue (2026-10-20).
-const modelLockDir = mkdtempSync(join(tmpdir(), 'argus-model-'));
-const foregroundDir = mkdtempSync(join(tmpdir(), 'argus-foreground-'));
+const modelLockDir = scratchDir('model');
+const foregroundDir = scratchDir('foreground');
 const bridge = spawn(bin, ['serve', '--library', library, '--port', '7878'], {
   stdio: ['ignore', 'inherit', 'inherit'],
   // No model in part 1: point Ollama at a closed port so Shoot naming falls back to the date.
@@ -235,7 +235,6 @@ if (!failures.length) {
   const live = spawnSync('node', [new URL('./live.mjs', import.meta.url).pathname, library], { stdio: 'inherit', env: { ...process.env, ARGUS_BIN: bin, PW_BROWSER: engine } });
   if (live.status !== 0) failures.push('live.mjs failed (see above)');
 }
-rmSync(work, { recursive: true, force: true });
 if (failures.length) {
   console.error(`\n${failures.length} mac-e2e check(s) failed:\n${failures.join('\n')}`);
   process.exit(1);

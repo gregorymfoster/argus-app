@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { call } from '../data/backend';
 import { LIVE } from '../data/live';
 import { connect, disconnect, saveClient, useGooglePhotos } from '../data/googlePhotos';
+import { errorText } from '../data/errors';
 
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 
@@ -43,7 +44,7 @@ export function GoogleAccount() {
                 setId('');
                 setSecret('');
               },
-              (err) => toast.error(String((err as Error).message ?? err).replace(/^Error: /, '')),
+              (err) => toast.error(errorText(err)),
             );
           }}
         >

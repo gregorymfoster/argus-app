@@ -186,23 +186,6 @@ export function useShootTakes(): Record<string, Suggestion[]> {
   }, [rows, bump]);
 }
 
-/** Accept several takes (one per Photo) as one batch. Live returns the batch for Undo. */
-export async function acceptMany(list: Suggestion[]): Promise<{ batch: number | null }> {
-  if (!LIVE || !list.length) return { batch: null };
-  const r = await call<{ batch_id: number }>('accept_suggestion', { suggestion_ids: list.map((s) => Number(s.id)) });
-  for (const s of list) changed(s.photoId);
-  return { batch: r.batch_id };
-}
-
-/** Accept: the Suggestion, at its Amount (1 = as proposed), becomes the Photo's new Version
- * (one undo). Live returns its batch. */
-export async function acceptSuggestion(s: Suggestion, amount = 1): Promise<{ batch: number | null }> {
-  if (!LIVE) return { batch: null };
-  const r = await call<{ batch_id: number }>('accept_suggestion', { suggestion_id: Number(s.id), amount });
-  changed(s.photoId);
-  return { batch: r.batch_id };
-}
-
 export async function dismissSuggestion(s: Suggestion): Promise<void> {
   if (LIVE) await call('dismiss_suggestion', { suggestion_id: Number(s.id) });
   else dummyGone.add(s.id);

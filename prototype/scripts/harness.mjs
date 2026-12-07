@@ -6,8 +6,8 @@
 import { createServer } from 'vite';
 import { chromium, webkit } from 'playwright';
 import { execFileSync, spawn } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, utimesSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { copyFileSync, mkdirSync, utimesSync } from 'node:fs';
+import { scratchDir } from './scratch.mjs';
 import { join } from 'node:path';
 
 export const ROOT = new URL('../../', import.meta.url).pathname;
@@ -19,7 +19,7 @@ export const BIN = process.env.ARGUS_BIN ?? join(ROOT, 'target/fast/argus');
  * [bench file, name in the Shoot], 20 s apart in capture order. Returns its folder.
  */
 export function benchLibrary(prefix, shoot, frames) {
-  const tmp = mkdtempSync(join(tmpdir(), `argus-${prefix}-`));
+  const tmp = scratchDir(prefix);
   const src = join(tmp, shoot);
   mkdirSync(src);
   const t0 = 1_792_000_000;
@@ -39,7 +39,7 @@ export function benchLibrary(prefix, shoot, frames) {
  */
 export async function startBridge({ library, port, env = {} }) {
   const proc = spawn(BIN, ['serve', '--library', library, '--port', String(port)], {
-    env: { ...process.env, ARGUS_MODEL_LOCK_DIR: mkdtempSync(join(tmpdir(), 'argus-model-')), ARGUS_FOREGROUND_DIR: mkdtempSync(join(tmpdir(), 'argus-foreground-')), ...env },
+    env: { ...process.env, ARGUS_MODEL_LOCK_DIR: scratchDir('model'), ARGUS_FOREGROUND_DIR: scratchDir('foreground'), ...env },
     stdio: ['ignore', 'inherit', 'inherit'],
   });
   // A crash must not leave the engine holding its port for the next run ("Address already in use").

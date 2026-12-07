@@ -9,11 +9,12 @@
 // Nothing here keeps its own copy to sync back.
 
 import { createContext, useCallback, useContext, useMemo, useReducer, useRef, type ReactNode } from 'react';
-import { LIVE, asPerson, liveShootId, readCull, saveRecipe, undoBatch, writeCull, type CullState, type CullWrite, type Written } from '../data/live';
+import { LIVE, acceptTakes, asPerson, liveShootId, readCull, saveRecipe, undoBatch, writeCull, type CullState, type CullWrite, type Written } from '../data/live';
 import { PHOTOS, PHOTO_BY_ID } from '../data/dummy';
 import { addAdjust, emptyRecipe } from '../domain/render';
 import { roundOf, marksFrom, type Marks, type Round } from '../domain/rounds';
-import type { Actor, Adjust, Correction, NumKey, LocalAdjust, Look, Recipe, Verdict, Version } from '../domain/types';
+import type { Actor, Adjust, Correction, NumKey, LocalAdjust, Look, Recipe, Suggestion, Verdict, Version } from '../domain/types';
+import { errorText } from '../data/errors';
 
 interface Undoable {
   aiVerdicts: Record<string, Verdict>;
@@ -86,13 +87,16 @@ export type Action =
   | { type: 'recipe/local-upsert'; id: string; local: LocalAdjust; label: string; key?: string }
   | { type: 'recipe/local-adjust'; id: string; localId: string; key: NumKey; value: number; by: Actor }
   | { type: 'recipe/local-remove'; id: string; localId: string }
-  | { type: 'version/restore'; id: string; n: number }
   /** `quiet`: the caller shows its own result toast with Undo, so no generic one. */
   | { type: 'batch'; label: string; actions: Action[]; quiet?: boolean }
   | { type: 'undo'; batch?: Promise<Written> }
   | { type: 'redo'; batch?: Promise<Written> }
   | { type: 'engine/saving'; change: Action; batch: Promise<Written> }
-  | { type: 'engine/saved'; label: string; batch: Promise<Written> }
+  /** `undo`: show the label with an Undo button. */
+  | { type: 'engine/saved'; label: string; batch: Promise<Written>; undo?: boolean }
+  /** Accept takes as one Undo step: one at an Amount, or the first on several Photos.
+   * `onSaved` runs once the Photos have their new Recipes. */
+  | { type: 'suggestion/accept'; takes: Suggestion[]; label: string; amount?: number; onSaved?: () => void }
   | { type: 'look/load'; looks: Look[] }
   | { type: 'cull/states'; states: CullState[] }
   | { type: 'toast'; text: string }
@@ -243,11 +247,6 @@ function apply(s: State, a: Action): State {
       const name = r.local.find((l) => l.id === a.localId)?.name ?? 'Mask';
       return withVersion(s, a.id, { ...r, local: r.local.filter((l) => l.id !== a.localId) }, `Removed ${name}`, 'you');
     }
-    case 'version/restore': {
-      const v = s.versions[a.id]?.find((x) => x.n === a.n);
-      if (!v) return s;
-      return withVersion(s, a.id, v.recipe, `Restored v${a.n}`, 'you');
-    }
     case 'batch':
       return a.actions.reduce(apply, s);
     case 'cull/states': {
@@ -284,7 +283,7 @@ function apply(s: State, a: Action): State {
   }
 }
 
-const UNDOABLE = new Set<Action['type']>(['verdict/set', 'stars/set', 'pass/set', 'look/apply', 'look/adjust', 'look/clear', 'look/sync', 'correction/set', 'recipe/global', 'recipe/set', 'recipe/local-upsert', 'recipe/local-adjust', 'recipe/local-remove', 'version/restore', 'batch']);
+const UNDOABLE = new Set<Action['type']>(['verdict/set', 'stars/set', 'pass/set', 'look/apply', 'look/adjust', 'look/clear', 'look/sync', 'correction/set', 'recipe/global', 'recipe/set', 'recipe/local-upsert', 'recipe/local-adjust', 'recipe/local-remove', 'batch']);
 
 function undoLabel(a: Action): { label: string; key?: string } {
   switch (a.type) {
@@ -341,8 +340,15 @@ function reducer(s: State, a: Action): State {
   // Live: shown at once; the Library's answer follows as 'cull/states' or 'recipe/load'.
   if (a.type === 'engine/saving') return record(s, a.change, a.batch);
   // Live: a change the engine already made (Sync to Look, a Suggestion), as an Undo step.
-  if (a.type === 'engine/saved') return { ...s, past: [...s.past, { snap: snap(s), label: a.label, at: Date.now(), batch: a.batch }], future: [] };
+  if (a.type === 'engine/saved') return { ...s, past: [...s.past, { snap: snap(s), label: a.label, at: Date.now(), batch: a.batch }], future: [], toast: a.undo ? { text: a.label, at: Date.now(), undo: true } : s.toast };
+  if (a.type === 'suggestion/accept') return record(s, acceptedAsEdits(a));
   return record(s, a);
+}
+
+/** Demo: accepting takes sets each Photo's Recipe to its take's, as the AI. */
+function acceptedAsEdits(a: Extract<Action, { type: 'suggestion/accept' }>): Action {
+  const sets = a.takes.map((t): Action => ({ type: 'recipe/set', id: t.photoId, recipe: t.recipe, label: `Suggestion: ${t.title}`, by: 'ai' }));
+  return sets.length === 1 ? { ...sets[0], label: a.label } as Action : { type: 'batch', label: a.label, actions: sets };
 }
 
 /** Apply a change and add its Undo step (one per slider drag: steady changes to one key coalesce). */
@@ -354,7 +360,7 @@ function record(s: State, a: Action, batch?: Promise<Written>): State {
   if (key && prev?.key === key && prev.batch === batch && Date.now() - prev.at < 1500) {
     return { ...out, past: [...s.past.slice(0, -1), { ...prev, at: Date.now() }], future: [] };
   }
-  const big = a.type === 'batch' || (a.type === 'recipe/set' && !a.key) || a.type === 'look/sync' || a.type === 'look/clear' || a.type === 'version/restore';
+  const big = a.type === 'batch' || (a.type === 'recipe/set' && !a.key) || a.type === 'look/sync' || a.type === 'look/clear';
   return { ...out, past: [...s.past, { snap: snap(s), label, key, at: Date.now(), batch }], future: [], toast: big && !(a.type === 'batch' && a.quiet) ? { text: label, at: Date.now(), undo: true } : out.toast };
 }
 
@@ -431,7 +437,11 @@ export function LibraryProvider({ children, skipImport }: { children: ReactNode;
   const pending = useRef<Pending | null>(null);
   // Live, flags, stars, edits, Undo and Redo go to the Library; screens then show its answer.
   const dispatch = useCallback((a: Action) => {
-    if (!LIVE) return raw(a);
+    if (!LIVE) {
+      raw(a);
+      if (a.type === 'suggestion/accept') a.onSaved?.();
+      return;
+    }
     const send = (x: Action) => {
       now.current = reducer(now.current, x);
       raw(x);
@@ -447,7 +457,7 @@ export function LibraryProvider({ children, skipImport }: { children: ReactNode;
           if (w.looks) send({ type: 'look/load', looks: w.looks });
         },
         (e) => {
-          send({ type: 'toast', text: `Not saved: ${String(e).replace(/^Error: /, '')}` });
+          send({ type: 'toast', text: `Not saved: ${errorText(e)}` });
           if (ids.length) void readCull(ids).then((states) => send({ type: 'cull/states', states }), () => {});
         },
       );
@@ -512,6 +522,12 @@ export function LibraryProvider({ children, skipImport }: { children: ReactNode;
       const args = { shoot_id: liveShootId(), look_id: look.id };
       return save(a, undefined, () => asPerson('remove_look', args, `Removed ${look.name}`, (r) => r.removed_from as number[]));
     }
+    if (a.type === 'suggestion/accept') {
+      flush();
+      const batch = acceptTakes(a.takes, a.amount);
+      void settle(batch, []).then(() => batch.then(() => a.onSaved?.(), () => {}));
+      return send({ type: 'engine/saved', label: a.label, batch, undo: true });
+    }
     if (a.type === 'engine/saved') {
       void settle(a.batch, []);
       return send(a);
@@ -532,7 +548,8 @@ export function LibraryProvider({ children, skipImport }: { children: ReactNode;
             return done.batch;
           }),
         );
-        void settle(batch, []);
+        // An accepted Suggestion it undid is open again: the takes are read again.
+        void settle(batch, []).then(() => window.dispatchEvent(new Event('argus:suggestions')));
         return send({ ...a, batch });
       }
     }

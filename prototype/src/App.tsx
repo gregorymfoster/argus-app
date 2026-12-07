@@ -11,7 +11,8 @@ import { ApplyEditHost, askAuto } from './ui/ApplyEdit';
 import { CreatePresetDialog } from './ui/CreatePreset';
 import { AiGuideDialog, openAiGuide } from './ui/AiGuide';
 import { useDamagedWarning } from './data/damaged';
-import { LIVE, inCollection, exportAfterLoad, noteImportFinished, watchImportEnd, importFailureText, importDoneText, takeNoteAfterLoad, refreshLivePhotos, runningImport, takeCullAfterLoad, watchLiveStacks } from './data/live';
+import { LIVE, inCollection, exportAfterLoad, noteImportFinished, watchImportEnd, importFailureText, importDoneText, takeNoteAfterLoad, refreshLivePhotos, runningImport, takeCullAfterLoad, noteAnalyzeJobs, type AnalyzeJob } from './data/live';
+import { useJobs } from './data/jobs';
 import { zoom } from './ui/zoom';
 import { runDemoCull, runLiveCull } from './ui/CullRun';
 import { recipeOf, useLibrary } from './store/library';
@@ -93,7 +94,10 @@ export function App() {
   }, [dispatch]);
 
   // Live: bursts Stacked after the grid opened (the analyze job) show without a reload.
-  useEffect(() => (LIVE ? watchLiveStacks(() => dispatch({ type: 'stacks/changed' })) : undefined), [dispatch]);
+  const analyze = useJobs<AnalyzeJob[]>(LIVE, { kind: 'analyze', limit: 5 });
+  useEffect(() => {
+    if (analyze) void noteAnalyzeJobs(analyze, () => dispatch({ type: 'stacks/changed' }));
+  }, [analyze, dispatch]);
 
   // Live: an Import ended: say what came in, and keep saying what failed (say, a split Shoot's damaged files).
   useEffect(() => {

@@ -322,7 +322,7 @@ impl Tools {
                 let img = open_preview(&photo)?.thumbnail(edge, edge).to_rgb8();
                 Ok(vec![
                     Part::Json(to_json(PhotoView::from(&photo))?),
-                    Part::Jpeg(encode_jpeg(&img)?),
+                    Part::Jpeg(encode_preview_jpeg(&img)?),
                 ])
             }
             "get_contact_sheet" => {
@@ -521,7 +521,7 @@ fn set_rating(lib: &mut Library, a: SetRating, batch: Option<BatchId>) -> Result
 /// One page of a Shoot's Contact sheet: a grid JPEG with each cell numbered (1-based
 /// position in capture order across the whole Shoot) and a legend for those numbers.
 fn contact_sheet(lib: &Library, shoot: ShootId, page: usize) -> Result<Vec<Part>> {
-    let photos = shoot_photos(lib, shoot)?;
+    let photos = lib.shoot_photos(shoot)?;
     let pages = photos.len().div_ceil(SHEET_PER_PAGE).max(1);
     if page == 0 || page > pages {
         return Err(Error(format!("page {page} is out of range 1..={pages}")));
@@ -575,5 +575,8 @@ fn contact_sheet(lib: &Library, shoot: ShootId, page: usize) -> Result<Vec<Part>
         image::imageops::replace(&mut sheet, t, x as i64, y as i64);
         draw_number(&mut sheet, cx + 4, cy + 4, *n);
     }
-    Ok(vec![Part::Json(info), Part::Jpeg(encode_jpeg(&sheet)?)])
+    Ok(vec![
+        Part::Json(info),
+        Part::Jpeg(encode_preview_jpeg(&sheet)?),
+    ])
 }

@@ -4,6 +4,7 @@
 
 import { useMemo } from 'react';
 import { usePoll } from './poll';
+import { useJobs } from './jobs';
 import { LIVE, liveShootId } from './live';
 import { PHOTOS } from './dummy';
 
@@ -63,6 +64,6 @@ const none: AiStatus = { of: () => null, queued: 0 };
 export function useAiStatus(): AiStatus {
   // The running job comes with the Queue chip's poll; only the queued list is its own.
   const q = usePoll<{ running: JobLite | null }>(LIVE ? 'progress' : null, {}, 5000);
-  const jobs = usePoll<JobLite[]>(LIVE ? 'list_jobs' : null, { status: 'queued', limit: 1000 }, 5000);
+  const jobs = useJobs<JobLite[]>(LIVE, { status: 'queued', limit: 1000 });
   return useMemo(() => (!LIVE ? demo() : q && jobs ? status(q.running, jobs) : none), [q, jobs]);
 }

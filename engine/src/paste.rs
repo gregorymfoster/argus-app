@@ -11,6 +11,7 @@
 //! what Lightroom does. Keys no group knows (a setting from a newer Argus) stay as the
 //! target has them. The prototype's copy of this list is `prototype/src/domain/settings.ts`.
 
+use crate::library::{Library, PhotoId};
 use crate::recipe::Recipe;
 use crate::{Error, Result};
 use serde_json::{Map, Value};
@@ -192,6 +193,42 @@ pub fn paste(from: &Recipe, into: &Recipe, groups: &[&str]) -> Result<Recipe> {
         }
     }
     Recipe::from_value(&out)
+}
+
+/// What pasting `groups` of `from`'s settings writes on each of `ids` (the source left out):
+/// what `paste_settings` saves and the Apply popover draws.
+pub fn pasted(
+    lib: &Library,
+    from: PhotoId,
+    ids: &[PhotoId],
+    groups: &[&str],
+) -> Result<Vec<(PhotoId, Recipe)>> {
+    if groups.is_empty() {
+        return Err(Error("choose at least one settings group".into()));
+    }
+    let src_photo = lib.find_photo(from)?;
+    let src = lib.current_recipe(src_photo.id)?;
+    let mut next = Vec::new();
+    for &id in ids.iter().filter(|&&id| id != from) {
+        let photo = lib.find_photo(id)?;
+        let own = lib.current_recipe(id)?;
+        let same_look = src.look == own.look && src_photo.shoot_id == photo.shoot_id;
+        let mut r = if same_look || (src.look.is_none() && own.look.is_none()) {
+            crate::paste::paste(&src, &own, groups)?
+        } else {
+            let mut flat = lib.with_look(&photo, &own)?;
+            flat.look = None;
+            crate::paste::paste(&lib.with_look(&src_photo, &src)?, &flat, groups)?
+        };
+        r.global = r.global.clamped();
+        next.push((id, r));
+    }
+    if next.is_empty() {
+        return Err(Error(
+            "paste onto at least one Photo other than the source".into(),
+        ));
+    }
+    Ok(next)
 }
 
 #[cfg(test)]

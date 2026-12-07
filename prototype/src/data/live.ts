@@ -6,11 +6,12 @@
 // screen and Masks still run on prototype data.
 
 import { OTHER_SHOOTS, PHOTOS, PHOTO_BY_ID, SHOOT, STACKS, STACK_BY_ID } from './dummy';
-import { IN_APP, call, libraryUrl } from './backend';
+import { IN_APP, call, libraryUrl, type SlowCall } from './backend';
+import { writeQueue } from './writeQueue';
 import { loadRecipe } from './liveEdit';
 import { marksFrom } from '../domain/rounds';
-import { whileShown } from './poll';
-import type { Look, Photo, Recipe, Shoot, Verdict } from '../domain/types';
+import type { Look, Photo, Recipe, Shoot, Suggestion, Verdict } from '../domain/types';
+import { errorText } from './errors';
 
 export const LIVE = IN_APP || new URLSearchParams(location.search).get('library') === 'live';
 
@@ -402,7 +403,7 @@ export function importFailureText(failed: { file: string; error: string }[]): st
   }
   const n = failed.length;
   const more = n > 1 ? ` and ${n - 1} more` : '';
-  return `${n} photo${n > 1 ? 's' : ''} couldn't be imported: ${failed[0].error.replace(/^Error: /, '')} (${failed[0].file.split('/').pop()}${more})`;
+  return `${n} photo${n > 1 ? 's' : ''} couldn't be imported: ${errorText(failed[0].error)} (${failed[0].file.split('/').pop()}${more})`;
 }
 
 /**
@@ -495,25 +496,30 @@ function restack() {
 
 const stacksKey = () => STACKS.map((s) => `${s.id}:${s.photoIds.join(',')}`).join(';');
 
+/** An analyze job as the Stacks check reads it (`list_jobs {kind: 'analyze'}`). */
+export interface AnalyzeJob {
+  id: number;
+  status: string;
+  finished_at: string | null;
+}
+
+let analyzed: string | undefined;
+
 /**
- * Calls `changed` when the open Shoot's Stacks change under it: Import opens the grid at once and
- * the analyze job stacks the bursts a minute later, which the grid never showed until a reload
- * (2026-11-09: 8 Stacks in the Library, none on screen). Watches the analyze jobs finishing.
+ * Calls `changed` when the open Shoot's Stacks changed under it: Import opens the grid at once
+ * and the analyze job stacks the bursts a minute later, which the grid never showed until a
+ * reload (2026-11-09: 8 Stacks in the Library, none on screen). Called with the latest analyze
+ * jobs, which load only when the queue changes (`useJobs`).
  */
-export function watchLiveStacks(changed: () => void): () => void {
-  let last: string | undefined;
-  return whileShown(() => {
-    void call<{ id: number; status: string; finished_at: string | null }[]>('list_jobs', { kind: 'analyze', limit: 5 })
-      .then(async (jobs) => {
-        const done = jobs.filter((j) => j.status === 'done').map((j) => `${j.id}@${j.finished_at}`).join();
-        if (done === last) return;
-        last = done;
-        const before = stacksKey();
-        await refreshLivePhotos();
-        if (stacksKey() !== before) changed();
-      })
-      .catch(() => {});
-  }, 3000);
+export async function noteAnalyzeJobs(jobs: AnalyzeJob[], changed: () => void) {
+  const done = jobs.filter((j) => j.status === 'done').map((j) => `${j.id}@${j.finished_at}`).join();
+  if (done === analyzed) return;
+  const first = analyzed === undefined;
+  analyzed = done;
+  if (first) return;
+  const before = stacksKey();
+  await refreshLivePhotos();
+  if (stacksKey() !== before) changed();
 }
 
 /** A memory card: a mounted volume with a DCIM folder. */
@@ -712,12 +718,15 @@ export interface Written {
 // The Library is the only source of truth for Verdicts, stars and Recipes. Every write and every
 // Undo or Redo runs through one queue, in the order the person made them, so an Undo
 // never overtakes the flag it undoes.
-let queue: Promise<unknown> = Promise.resolve();
-function serial<T>(job: () => Promise<T>): Promise<T> {
-  const p = queue.then(job);
-  queue = p.catch(() => {});
-  return p;
-}
+// Writes that wait long say so in the same toast as a slow engine call (ui/SlowCalls.tsx).
+const writes = writeQueue((w) => {
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent<SlowCall>('argus:slow-call', { detail: { id: -w.id, command: 'save_queue', ms: w.ms, stalled: w.stalled, done: w.done } }));
+});
+const serial = <T>(what: string, job: () => Promise<T>): Promise<T> => writes.run(what, job);
+// Checks wait for 0 before reading the Library: from outside, a short gap between two writes
+// on a starved box looked like the end of the queue.
+const queued = () => writes.queued();
+if (typeof window !== 'undefined') (window as { __argusWrites?: () => number }).__argusWrites = queued;
 
 /** One change the person made: flags and stars on some Photos, saved as one batch. */
 export interface CullWrite {
@@ -730,7 +739,7 @@ export interface CullWrite {
 
 /** Save a change as one batch (`flag` and `rate`; later calls join the first one's batch). */
 export function writeCull(w: CullWrite): Promise<Written> {
-  return serial(async () => {
+  return serial('flags and stars', async () => {
     let batch: number | null = null;
     const photos = new Map<number, CullState>();
     const calls = [...w.flags.map((f) => ['flag', { ids: f.ids.map(Number), verdict: f.verdict }] as const), ...w.stars.map((r) => ['rate', { ids: r.ids.map(Number), stars: r.stars }] as const), ...(w.passes ?? []).map((r) => ['mark_pass', { ids: r.ids.map(Number), pass: r.pass, mark: r.mark }] as const)];
@@ -745,7 +754,7 @@ export function writeCull(w: CullWrite): Promise<Written> {
 
 /** Save the person's Recipe for a Photo as one batch (`edit`): one slider drag, one Mask. */
 export function saveRecipe(photoId: string, recipe: Recipe, label: string): Promise<Written> {
-  return serial(async () => {
+  return serial('edit', async () => {
     const r = await call<{ batch_id: number }>('edit', { photo_id: Number(photoId), recipe, label });
     return { batch: r.batch_id, photos: [] };
   });
@@ -757,7 +766,7 @@ export function saveRecipe(photoId: string, recipe: Recipe, label: string): Prom
  * the Photos whose Recipe it changed, read back afterwards.
  */
 export function asPerson(tool: string, args: Record<string, unknown>, label: string, recipes: (r: Record<string, unknown>) => number[] = () => []): Promise<Written> {
-  return serial(async () => {
+  return serial(tool.replace(/_/g, ' '), async () => {
     const r = await call<Record<string, unknown> & { batch_id: number }>('as_person', { tool, args, label });
     return { batch: r.batch_id, photos: [], recipes: await readRecipes(recipes(r)), looks: await listLooks() };
   });
@@ -776,9 +785,20 @@ export async function readRecipes(ids: (string | number)[]): Promise<Record<stri
   return out;
 }
 
+/** Accept Suggestions as one batch (`accept_suggestion`): one take at an Amount (1 = as
+ * proposed), or the first take on each of several Photos. Their new Recipes are read back. */
+export function acceptTakes(takes: Suggestion[], amount = 1): Promise<Written> {
+  return serial('accept', async () => {
+    const args = takes.length === 1 ? { suggestion_id: Number(takes[0].id), amount } : { suggestion_ids: takes.map((t) => Number(t.id)) };
+    const r = await call<{ batch_id: number }>('accept_suggestion', args);
+    window.dispatchEvent(new Event('argus:suggestions'));
+    return { batch: r.batch_id, photos: [], recipes: await readRecipes(takes.map((t) => t.photoId)) };
+  });
+}
+
 /** A write something else already started (Sync to Look, accepting a Suggestion), as an Undo step. */
 export function wrote(batch: Promise<number | null>): Promise<Written> {
-  return serial(() => batch.then((b) => ({ batch: b, photos: [] })));
+  return serial('change', () => batch.then((b) => ({ batch: b, photos: [] })));
 }
 
 /**
@@ -788,7 +808,7 @@ export function wrote(batch: Promise<number | null>): Promise<Written> {
  * order pressed, and waits there for the id, so a flag pressed after it can't overtake it.
  */
 export function undoBatch(batch: number | Promise<number>): Promise<Written> {
-  return serial(async () => {
+  return serial('Undo', async () => {
     const id = await batch;
     const r = await call<{ batch_id: number; verdicts: number[]; ratings?: number[]; passes?: number[]; recipes: number[]; looks: number }>('undo_batch', { batch_id: id });
     const ids = [...new Set([...r.verdicts, ...(r.ratings ?? []), ...(r.passes ?? [])])];
@@ -900,7 +920,7 @@ export function focusPhoto(id: string, nextIds: string[]) {
 
 /** An AI request's error in words a photographer can act on; the engine's own text otherwise. */
 export function aiError(e: unknown): string {
-  const s = String(e).replace(/^Error: /, '');
+  const s = errorText(e);
   if (/can't reach Ollama/.test(s)) return 'Ollama isn’t running on this Mac. Open the Ollama app and ask again, or choose your Claude plan in Settings › AI.';
   if (/no Claude API key/.test(s)) return 'There’s no Claude API key yet. Add one in Settings › AI, or choose another model there.';
   if (/claude auth login/.test(s)) return `${s.replace(/ \(run `claude auth login`.*\)$/, '')}. If you aren’t signed in, run \`claude auth login\` in Terminal.`;

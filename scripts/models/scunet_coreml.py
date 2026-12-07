@@ -2,6 +2,9 @@
 
     python scunet_coreml.py network_scunet.py scunet_color_real_psnr.pth out.mlpackage [ref.onnx]
 
+SCUNET_TILE=512 traces a bigger tile (a multiple of 64) for timing experiments; the engine
+reads 256 px tiles (engine/src/denoise.rs TILE), and the CPU check only runs at 256.
+
 Same network and weights as scunet_onnx.py (its `load_net`), traced at a fixed batch of
 BATCH 256 px tiles, converted to an ML Program that computes in float16 with float32 input and output.
 With the CPU model (`ref.onnx`) given, it checks every tile of the traced batch against it
@@ -14,6 +17,7 @@ import sys
 # One tile: the engine feeds Core ML several per call through predictionsFromBatch. A model
 # traced at a batch of 8 hung inside Metal on the Mac (2026-10-21).
 BATCH = 1
+TILE = int(os.environ.get("SCUNET_TILE", "256"))
 
 import numpy as np
 
@@ -47,18 +51,18 @@ ref = sys.argv[4] if len(sys.argv) > 4 else None
 # same zero weight without risking -inf - -inf = NaN on the Neural Engine.
 net = load_net(src, weights, mask_value=-1e4)
 rng = np.random.default_rng(7)
-y, x = np.mgrid[0:256, 0:256] / 256.0
+y, x = np.mgrid[0:TILE, 0:TILE] / TILE
 tiles = []
 for i in range(BATCH):
     clean = np.stack([0.2 + 0.6 * x, 0.3 + 0.4 * y, 0.5 + 0.3 * np.sin((6 + i) * x * y)])
     tiles.append(clean[:, ::-1] if i % 2 else clean)
-tile = np.clip(np.stack(tiles) + rng.normal(0, 0.08, (BATCH, 3, 256, 256)), 0, 1)
+tile = np.clip(np.stack(tiles) + rng.normal(0, 0.08, (BATCH, 3, TILE, TILE)), 0, 1)
 tile = tile.astype(np.float32)
 
 with torch.no_grad():
     traced = torch.jit.trace(net, torch.from_numpy(tile))
     want = traced(torch.from_numpy(tile)).numpy()
-if ref:
+if ref and TILE == 256:
     import onnxruntime as ort
 
     session = ort.InferenceSession(ref)
@@ -74,6 +78,6 @@ mlmodel = ct.convert(
     compute_precision=ct.precision.FLOAT16,
     minimum_deployment_target=ct.target.macOS14,
 )
-mlmodel.short_description = f"SCUNet real-noise denoiser (Apache-2.0), {BATCH} tiles of 256 px"
+mlmodel.short_description = f"SCUNet real-noise denoiser (Apache-2.0), {BATCH} tiles of {TILE} px"
 mlmodel.save(out)
 print("wrote", out)

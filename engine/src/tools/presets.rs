@@ -61,7 +61,7 @@ impl Tools {
             }
             "rank_presets" => {
                 let a: RankPresets = parse(args)?;
-                shoot_photos(&lib, a.shoot_id)?;
+                lib.shoot_photos(a.shoot_id)?;
                 if !a.refresh {
                     if let Some(r) = crate::preset_rank::cached(&lib, a.shoot_id)? {
                         return one(json!({ "status": "ready", "ranking": r }));

@@ -18,12 +18,12 @@ pub mod analyzers;
 pub mod apply_preview;
 pub mod auto;
 pub mod bursts;
-pub mod chat;
 pub mod color;
 pub mod commands;
 pub mod compute;
 #[cfg(target_os = "macos")]
 pub mod coreml;
+pub mod coreml_cache;
 pub mod crop_offer;
 pub mod cull;
 pub mod debug_log;
@@ -92,6 +92,8 @@ use std::path::Path;
 pub use preview::{
     embedded_preview, embedded_preview_at_least, embedded_preview_quick, jpeg_dimensions,
 };
+/// The chat seam lives with the model clients ([`providers::chat`]); `crate::chat` stays its path.
+pub use providers::chat;
 
 #[derive(Debug)]
 pub struct Error(pub String);
@@ -101,6 +103,52 @@ impl std::fmt::Display for Error {
     }
 }
 impl std::error::Error for Error {}
+
+/// The failures a caller recovers from rather than reports. Each kind's words live in one
+/// place, here: the constructor that makes it and [`Error::kind`] that recognises it, so
+/// rewording a message can't quietly break the code that retries, skips or stops on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorKind {
+    /// Anything else: shown to the person or the model as it is.
+    Other,
+    /// The person stopped the task ([`progress::check_stopped`]); what finished is kept.
+    Stopped,
+    /// The disk an Export or Import writes to is full: every later Photo would fail too.
+    DiskFull,
+    /// A model's reply hit its output cap before finishing: one unreadable reply, not a
+    /// dead model, so it is worth one more (shorter) try.
+    ReplyCutShort,
+}
+
+impl Error {
+    /// The person stopped the task.
+    pub fn stopped() -> Self {
+        Error(progress::STOPPED.into())
+    }
+
+    /// `model` ran past `cap` output tokens without finishing its answer.
+    pub fn reply_cut_short(model: &str, cap: impl std::fmt::Display) -> Self {
+        Error(format!(
+            "{model} ran past {cap} output tokens {CUT_SHORT} its answer"
+        ))
+    }
+
+    /// Which kind of failure this is (see [`ErrorKind`]).
+    pub fn kind(&self) -> ErrorKind {
+        let m = self.0.as_str();
+        if m == progress::STOPPED {
+            ErrorKind::Stopped
+        } else if m.starts_with(export::DISK_FULL) || m.starts_with(library::DISK_FULL) {
+            ErrorKind::DiskFull
+        } else if m.contains(CUT_SHORT) {
+            ErrorKind::ReplyCutShort
+        } else {
+            ErrorKind::Other
+        }
+    }
+}
+
+const CUT_SHORT: &str = "without finishing";
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// Colour index of a CFA site: 0 = R, 1 = G, 2 = B.
@@ -659,5 +707,35 @@ mod exif_orientation_tests {
         assert_eq!(orientation_from_exif(3), Orientation::Rotate180);
         assert_eq!(orientation_from_exif(6), Orientation::Rotate90);
         assert_eq!(orientation_from_exif(8), Orientation::Rotate270);
+    }
+}
+
+#[cfg(test)]
+mod error_kind_tests {
+    use super::{Error, ErrorKind};
+
+    #[test]
+    fn each_kind_is_recognised_from_what_makes_it() {
+        assert_eq!(Error::stopped().kind(), ErrorKind::Stopped);
+        assert_eq!(
+            Error::reply_cut_short("qwen", 2048).kind(),
+            ErrorKind::ReplyCutShort
+        );
+        let full = Error(format!(
+            "{} (/Volumes/x). Free up space",
+            crate::export::DISK_FULL
+        ));
+        assert_eq!(full.kind(), ErrorKind::DiskFull);
+        let full = Error(format!(
+            "{}: Import stopped after 3 of 9 photos",
+            crate::library::DISK_FULL
+        ));
+        assert_eq!(full.kind(), ErrorKind::DiskFull);
+        assert_eq!(Error("no Photo with id 4".into()).kind(), ErrorKind::Other);
+        // Only the bare word is a Stop; a sentence that mentions stopping isn't.
+        assert_eq!(
+            Error("Import stopped early".into()).kind(),
+            ErrorKind::Other
+        );
     }
 }

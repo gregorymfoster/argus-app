@@ -5,6 +5,7 @@ use super::parse_json_reply;
 use crate::cull::{schema, system, ContactSheet, CullResult, Provider};
 use crate::{Error, Result};
 use serde_json::Value;
+use std::path::Path;
 use std::time::Instant;
 
 /// Claude Code on this Mac (`claude -p`), so a cull runs on the person's Claude plan
@@ -21,6 +22,51 @@ impl ClaudeCode {
             bin: std::env::var("ARGUS_CLAUDE_BIN").unwrap_or_else(|_| "claude".into()),
             model: std::env::var("ARGUS_CLAUDE_MODEL").unwrap_or_else(|_| "opus".into()),
         }
+    }
+}
+
+impl ClaudeCode {
+    /// Run `claude -p` once in `dir` (Read allowed, so it can open images there) and return
+    /// its JSON output: the one place the cull and [`crate::chat::Chat`] start Claude Code.
+    /// `extra` are more arguments (a system prompt, a session to resume).
+    pub(crate) fn run(&self, prompt: &str, dir: &Path, extra: &[&str]) -> Result<Value> {
+        let t = Instant::now();
+        let out = std::process::Command::new(&self.bin)
+            .args([
+                "-p",
+                prompt,
+                "--output-format",
+                "json",
+                "--allowedTools",
+                "Read",
+                "--model",
+                &self.model,
+            ])
+            .args(extra)
+            .current_dir(dir)
+            .output()
+            .map_err(|e| {
+                Error(format!(
+                    "can't run `{}` (is Claude Code installed?): {e}",
+                    self.bin
+                ))
+            })?;
+        crate::chat::log_claude(&self.model, &out, t.elapsed());
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let v: Value = serde_json::from_str(&stdout).map_err(|_| {
+            Error(format!(
+                "Claude Code failed: {}{}",
+                String::from_utf8_lossy(&out.stderr).trim(),
+                stdout.trim()
+            ))
+        })?;
+        if v["is_error"] == true {
+            return Err(Error(format!(
+                "Claude Code: {} (run `claude auth login` if you aren't signed in)",
+                v["result"].as_str().unwrap_or("error")
+            )));
+        }
+        Ok(v)
     }
 }
 
@@ -46,42 +92,8 @@ impl Provider for ClaudeCode {
             sheet.intro(),
             schema()
         );
-        let t = Instant::now();
-        let out = std::process::Command::new(&self.bin)
-            .args([
-                "-p",
-                &prompt,
-                "--output-format",
-                "json",
-                "--allowedTools",
-                "Read",
-                "--model",
-                &self.model,
-            ])
-            .current_dir(&dir)
-            .output();
+        let v = self.run(&prompt, &dir, &[]);
         let _ = std::fs::remove_dir_all(&dir);
-        let out = out.map_err(|e| {
-            Error(format!(
-                "can't run `{}` (is Claude Code installed?): {e}",
-                self.bin
-            ))
-        })?;
-        crate::chat::log_claude(&self.model, &out, t.elapsed());
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let v: Value = serde_json::from_str(&stdout).map_err(|_| {
-            Error(format!(
-                "Claude Code failed: {}{}",
-                String::from_utf8_lossy(&out.stderr).trim(),
-                stdout.trim()
-            ))
-        })?;
-        if v["is_error"] == true {
-            return Err(Error(format!(
-                "Claude Code: {} (run `claude auth login` if you aren't signed in)",
-                v["result"].as_str().unwrap_or("error")
-            )));
-        }
-        parse_json_reply(v["result"].as_str().unwrap_or_default())
+        parse_json_reply(v?["result"].as_str().unwrap_or_default())
     }
 }

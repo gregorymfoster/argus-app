@@ -1,6 +1,6 @@
-//! The tool layer as data: every tool the Agent and the MCP server call, each with a JSON
-//! Schema, behind one entry point ([`Tools::call`]). Transports (MCP over stdio, the in-app
-//! Agent's loop, later the UI) stay thin: they list [`Tools::specs`] and forward calls.
+//! The tool layer as data: every tool the app, the CLI and MCP clients call, each with a JSON
+//! Schema, behind one entry point ([`Tools::call`]). Transports (MCP over stdio, `argus
+//! serve`, the app's commands) stay thin: they list [`Tools::specs`] and forward calls.
 //!
 //! Each call opens the Library afresh, so long calls (a cull) never block short ones and
 //! changes land in the same `library.db` the app and `argus serve` read (WAL mode).
@@ -19,7 +19,6 @@ pub use import::{import_files, ImportOutcome, ImportRequest};
 mod keywords;
 mod library;
 mod looks;
-pub(crate) use looks::{pasted, synced};
 mod masks;
 mod people;
 mod presets;
@@ -28,6 +27,7 @@ mod runs;
 mod suggestions;
 mod usage;
 
+pub(crate) use crate::auto::{auto_from, auto_input, AutoInput};
 use crate::chat::Chat;
 use crate::compute::Compute;
 use crate::cull::{self, Provider};
@@ -39,6 +39,7 @@ use crate::library::{
 use crate::masks::{Canvas, Mask, Shape};
 use crate::providers;
 use crate::recipe::{Local, Recipe};
+pub(crate) use crate::render::{draw_number, encode_preview_jpeg, open_preview};
 use crate::{export, heal, render, Error, Result};
 use rayon::prelude::*;
 use serde::de::DeserializeOwned;
@@ -342,7 +343,7 @@ fn auto_edit(lib: &mut Library, a: AutoEdit, batch: Option<BatchId>) -> Result<V
         jobs.par_iter()
             .map(|(p, _, input)| {
                 if stop.load(std::sync::atomic::Ordering::Relaxed) {
-                    return (p.id, Err(Error(crate::progress::STOPPED.into())));
+                    return (p.id, Err(Error::stopped()));
                 }
                 let r = auto_from(p, input);
                 task.tick();
@@ -374,92 +375,13 @@ fn auto_edit(lib: &mut Library, a: AutoEdit, batch: Option<BatchId>) -> Result<V
                     json!({ "version": version, "global": r.global, "fixes": added }),
                 );
             }
-            Err(e) if e.0 == crate::progress::STOPPED => stopped.push(id),
+            Err(e) if e.kind() == crate::ErrorKind::Stopped => stopped.push(id),
             Err(e) => {
                 failed.insert(id, e.to_string());
             }
         }
     }
     one(json!({ "batch_id": batch, "photos": out, "failed": failed, "stopped": stopped }))
-}
-
-/// What Auto needs to measure a Photo, read from the Library: its Recipe over its Look with
-/// Auto's sliders and Quick fixes cleared, its Masks and the Edit head's input.
-pub(crate) struct AutoInput {
-    /// The Photo's Recipe without its Quick fixes, and those fixes ([`crate::quick_fixes`]).
-    own: Recipe,
-    kept: Vec<(String, f64)>,
-    base: Recipe,
-    masks: Option<std::sync::Arc<crate::masks::Analysis>>,
-    head: Option<crate::auto::HeadInput>,
-    /// Faces and sky, for choosing Quick fixes.
-    scene: Option<std::sync::Arc<crate::masks::Analysis>>,
-    /// Add the Quick fixes the Photo needs (Greg, 2026-11-02). On by default.
-    pub fixes: bool,
-}
-
-pub(crate) fn auto_input(lib: &Library, p: &Photo, own: &Recipe) -> Result<AutoInput> {
-    let (own, kept) = crate::quick_fixes::strip(own)?;
-    let base = lib.with_look(p, &crate::auto::cleared(&own))?;
-    let masks = render::masks_for(lib, p, &base);
-    let head = crate::auto::head_input(lib, p);
-    let scene = match head.as_ref().and_then(|h| h.analysis.clone()) {
-        Some(a) => Some(a),
-        None => render::analysis(lib, p).ok(),
-    };
-    Ok(AutoInput {
-        own,
-        kept,
-        base,
-        masks,
-        head,
-        scene,
-        fixes: true,
-    })
-}
-
-/// Auto for a Photo: its sliders and the Quick fixes it needs on its Recipe, the sliders
-/// and fixes remembered per Photo and Recipe so the Apply popover's preview and the Apply
-/// after it measure each Photo once.
-pub(crate) fn auto_from(p: &Photo, input: &AutoInput) -> Result<Recipe> {
-    use crate::quick_fixes::Pick;
-    use std::collections::HashMap;
-    use std::sync::Mutex;
-    type Memo = HashMap<(PhotoId, String), (crate::recipe::Adjust, Vec<Pick>)>;
-    static MEMO: std::sync::OnceLock<Mutex<Memo>> = std::sync::OnceLock::new();
-    let memo = MEMO.get_or_init(Default::default);
-    // The preview path tells two Libraries' Photo 1 apart (the app can switch Libraries, and
-    // tests run many in one process).
-    let key = (
-        p.id,
-        format!("{}|{}", p.preview.display(), input.base.to_value()),
-    );
-    let hit = memo.lock().unwrap().get(&key).cloned();
-    // The Look's sliders sit under Auto's, as they do under the person's.
-    let render = |s: &crate::recipe::Adjust| {
-        let r = Recipe {
-            global: input.base.global.plus(s),
-            ..input.base.clone()
-        };
-        render::render_photo(p, &r, Some(crate::auto::MEASURE_EDGE), input.masks.clone())
-    };
-    let (auto, picks) = match hit {
-        Some(a) => a,
-        None => {
-            let a = crate::auto::auto_adjust_for(render, p.kind == "raw", input.head.as_ref())?;
-            // What the Photo needs, read off it as Auto left it.
-            let picks = crate::quick_fixes::pick(&render(&a)?, input.scene.as_deref(), &a);
-            let mut m = memo.lock().unwrap();
-            if m.len() > 4096 {
-                m.clear();
-            }
-            m.insert(key, (a.clone(), picks.clone()));
-            (a, picks)
-        }
-    };
-    let r = crate::auto::applied(&input.own, &auto);
-    let picks: &[Pick] = if input.fixes { &picks } else { &[] };
-    crate::quick_fixes::add(r, &input.kept, picks)
 }
 
 fn batch_or(lib: &mut Library, batch: Option<BatchId>, label: &str) -> Result<BatchId> {
@@ -696,73 +618,4 @@ fn newest_shoot(lib: &Library) -> Result<ShootId> {
         .last()
         .map(|s| s.id)
         .ok_or_else(|| Error("the Library has no Shoots yet; import a folder first".into()))
-}
-
-fn shoot_photos(lib: &Library, shoot: ShootId) -> Result<Vec<Photo>> {
-    if !lib.shoots()?.iter().any(|s| s.id == shoot) {
-        return Err(Error(format!("no Shoot with id {shoot}")));
-    }
-    lib.list_photos(&PhotoFilter {
-        shoot: Some(shoot),
-        verdict: None,
-    })
-}
-
-pub(crate) fn open_preview(p: &Photo) -> Result<image::DynamicImage> {
-    image::open(&p.preview).map_err(|e| Error(format!("preview {}: {e}", p.preview.display())))
-}
-
-pub(crate) fn encode_jpeg(img: &image::RgbImage) -> Result<Vec<u8>> {
-    let mut out = Vec::new();
-    jpeg_encoder::Encoder::new(&mut out, 82)
-        .encode(
-            img.as_raw(),
-            img.width() as u16,
-            img.height() as u16,
-            jpeg_encoder::ColorType::Rgb,
-        )
-        .map_err(|e| Error(format!("jpeg encode: {e}")))?;
-    Ok(out)
-}
-
-/// 3x5 bitmap digits, one row per entry, high bit on the left.
-const DIGITS: [[u8; 5]; 10] = [
-    [7, 5, 5, 5, 7],
-    [2, 6, 2, 2, 7],
-    [7, 1, 7, 4, 7],
-    [7, 1, 7, 1, 7],
-    [5, 5, 7, 1, 1],
-    [7, 4, 7, 1, 7],
-    [7, 4, 7, 5, 7],
-    [7, 1, 1, 1, 1],
-    [7, 5, 7, 5, 7],
-    [7, 5, 7, 1, 7],
-];
-
-/// Draw `n` as white digits on a black tag, so a model can read cell numbers.
-pub(crate) fn draw_number(img: &mut image::RgbImage, x: u32, y: u32, n: usize) {
-    const SCALE: u32 = 4;
-    let digits: Vec<usize> = n.to_string().bytes().map(|b| (b - b'0') as usize).collect();
-    let (w, h) = (digits.len() as u32 * 4 * SCALE + SCALE, 7 * SCALE);
-    for py in y..(y + h).min(img.height()) {
-        for px in x..(x + w).min(img.width()) {
-            img.put_pixel(px, py, image::Rgb([0, 0, 0]));
-        }
-    }
-    for (i, &d) in digits.iter().enumerate() {
-        for (row, bits) in DIGITS[d].iter().enumerate() {
-            for col in 0..3 {
-                if bits & (4 >> col) == 0 {
-                    continue;
-                }
-                let gx = x + SCALE + (i as u32 * 4 + col) * SCALE;
-                let gy = y + SCALE + row as u32 * SCALE;
-                for py in gy..(gy + SCALE).min(img.height()) {
-                    for px in gx..(gx + SCALE).min(img.width()) {
-                        img.put_pixel(px, py, image::Rgb([255, 255, 255]));
-                    }
-                }
-            }
-        }
-    }
 }

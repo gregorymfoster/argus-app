@@ -186,6 +186,10 @@ pub struct PlaceStatus {
     pub status: String,
 }
 
+/// Upload speed Argus assumes for its own Google Drive uploads, in bytes a second: about
+/// 50 Mbit/s, a typical home upload (**Proposed**; the estimate says "about").
+pub const DRIVE_UPLOAD: f64 = 6e6;
+
 /// What kind of place a folder is, for its icon and its speed estimate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -223,6 +227,8 @@ impl Kind {
 
     /// Bytes per second Argus can expect to write there (cloud folders are local disk; the
     /// app uploads afterwards).
+    /// Bytes a second written to a folder of this kind, for the first-backup estimate (an
+    /// app's cloud folder is a local write; the app uploads later at its own pace).
     fn write_rate(self) -> f64 {
         match self {
             Kind::NetworkDisk => 40e6,
@@ -707,6 +713,47 @@ impl Library {
         copies: Copies,
         include_elsewhere: bool,
     ) -> Result<Estimate> {
+        let (files, bytes) = self.backup_size(folder, copies, include_elsewhere)?;
+        let free = super::storage::free_bytes(folder);
+        Ok(Estimate {
+            files,
+            bytes,
+            free_bytes: free,
+            secs: bytes as f64 / Kind::of(folder).write_rate(),
+            fits: free.is_none_or(|f| f > bytes),
+        })
+    }
+
+    /// [`Library::estimate_backup`] for a signed-in Google account's Drive: free space from
+    /// its quota (None when Drive can't be asked now) and the time at [`DRIVE_UPLOAD`].
+    pub fn estimate_drive_backup(
+        &self,
+        account: &str,
+        copies: Copies,
+        include_elsewhere: bool,
+    ) -> Result<Estimate> {
+        let (files, bytes) = self.backup_size(Path::new(""), copies, include_elsewhere)?;
+        let free =
+            crate::google_drive::Drive::open(&crate::google_drive::Config::from_env(), account)
+                .and_then(|d| d.quota())
+                .ok()
+                .and_then(|q| q.free());
+        Ok(Estimate {
+            files,
+            bytes,
+            free_bytes: free,
+            secs: bytes as f64 / DRIVE_UPLOAD,
+            fits: free.is_none_or(|f| f > bytes),
+        })
+    }
+
+    /// Files and bytes a first backup would copy, the database included.
+    fn backup_size(
+        &self,
+        folder: &Path,
+        copies: Copies,
+        include_elsewhere: bool,
+    ) -> Result<(u64, u64)> {
         let place = Place {
             id: String::new(),
             name: String::new(),
@@ -724,14 +771,7 @@ impl Library {
             .map(|m| m.len())
             .unwrap_or(0);
         let bytes = items.iter().map(|i| i.bytes).sum::<u64>() + db;
-        let free = super::storage::free_bytes(folder);
-        Ok(Estimate {
-            files: items.len() as u64 + 1,
-            bytes,
-            free_bytes: free,
-            secs: bytes as f64 / Kind::of(folder).write_rate(),
-            fits: free.is_none_or(|f| f > bytes),
-        })
+        Ok((items.len() as u64 + 1, bytes))
     }
 
     /// Back the Library up to a place: a fresh copy of the database, then every original

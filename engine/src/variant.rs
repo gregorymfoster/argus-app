@@ -91,9 +91,9 @@ mod tests {
 
     #[test]
     fn unknown_fields_are_refused() {
-        let dir = std::env::temp_dir().join(format!("argus-variant-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("v.json");
+        // Removed when `tmp` drops, so the test leaves nothing in the per-user temp folder.
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("v.json");
         std::fs::write(&path, r#"{"name":"x","frsh":"typo"}"#).unwrap();
         assert!(load(path.to_str().unwrap()).is_err());
         std::fs::write(

@@ -54,13 +54,15 @@ claude mcp add argus -- /path/to/argus/target/release/argus mcp --library /Users
 | `compress_originals` | Keep the Library's RAW originals compressed on disk, byte for byte the same files (ADR 0021; Mac only, on the Queue) |
 | `backup_places` | The Library's Backup places (copies on another disk or in the Google Drive or iCloud Drive folder): connected, free space, Photos in each copy and waiting, history; plus how many Photos have two copies elsewhere |
 | `find_backup_places` | Folders on this Mac that would make good Backup places: cloud app folders, iCloud Drive and connected disks |
-| `estimate_backup` | How big a first backup to a folder would be, whether it fits, and roughly how long it takes to write |
+| `estimate_backup` | How big a first backup to a folder, or to a signed-in Google account's Drive (`google_drive_account`), would be, whether it fits, and roughly how long it takes to write or upload |
 | `add_backup_place` / `update_backup_place` / `remove_backup_place` | Set up, change or stop a Backup place (its copy is never deleted); `google_drive_account` makes it a Google Drive place (ADR 0020) |
 | `run_backup` | Queue a backup now (`id`, or every connected place; `shoot_id` for one Shoot; `verify` to re-read the copy) |
 | `library_settings` | Read or change the Library's settings: `preview_long_edge` and `preview_quality` for the previews Import makes |
 | `rebuild_previews` | Re-make every Photo's preview at the current `library_settings` (about a second per RAW) |
 | `clear_cache` | Delete what the Library can rebuild (its cache and unused previews); returns the bytes freed |
 | `find_missing_originals` / `relink_originals` | List Photos whose original can't be found, or find them under a folder (name, size, then content hash) and point the Library at them, changing nothing in that folder |
+| `check_raw` | Decode a RAW (on a Card, in a folder, or a Photo) and check its sensor data is one photo all the way down; `damage` says where a failing card's corruption starts |
+| `damaged_photos` | Photos whose RAW data turns to noise or another photo partway down (found while rendering previews, or by `check_raw`), usually a sign of a failing Card |
 | `get_preview` | One Photo's details plus a JPEG (1024 px by default, 1536 at most) |
 | `get_contact_sheet` | A numbered grid of up to 30 thumbnails per page plus a legend from number to Photo id |
 | `set_verdict` | One Verdict on many Photos. Recorded as the AI's by default, and the person's own flags are kept |
@@ -108,6 +110,8 @@ claude mcp add argus -- /path/to/argus/target/release/argus mcp --library /Users
 | `apply_shoot_look` | Edit's Apply look to Shoot: the hero's saved edit onto the ticked Photos of its Shoot, each a Shoot match to its own light (no model call), one batch; hand edits skipped, crops and spots kept |
 | `remove_look` | Take a Look off every Photo under it (the Look is kept, so undo puts it back) |
 | `export_photos` | Write edited JPEGs to a folder, never overwriting |
+| `send_to_photos` | Send exported files to the person's photo app in the background: Apple Photos on this Mac, or Google Photos once connected in Settings › Export, into an album named after the Shoot by default |
+| `add_to_apple_photos` | Import exported files into Apple Photos on this Mac, optionally into an album (macOS asks once to let Argus control Photos) |
 | `start_run` / `finish_run` / `list_runs` | Make an Export resumable: record it before it starts, pass its `run_id` to each `export_photos`, end it; a run left part way by a quit or crash finishes on the next start (`resume_run` job). `list_runs` shows the ones not finished |
 | `crop.*` settings | `edit_recipe` also straightens (`crop.angle`, degrees) and crops (`crop.x/y/w/h`, fractions of the straightened frame, never empty corners) |
 | `suggest_edits` | Queue Suggestions (2-3 whole edits each) for one Photo, a list, or a Shoot (rejects skipped, Picks first). With no `provider`, or `ollama`, no model is asked: takes start from Auto, the Edit head and each character's look (ADR 0019) |
@@ -119,7 +123,10 @@ claude mcp add argus -- /path/to/argus/target/release/argus mcp --library /Users
 | `accept_suggestion` / `dismiss_suggestion` | The person's call: accepting saves a new Version; `suggestion_ids` accepts one take on each of several Photos in one batch |
 | `enqueue_job` / `list_jobs` / `cancel_job` / `reorder_jobs` | The Queue directly: kinds `suggest`, `suggest_shoot`, `match_hero`, `cull_shoot` (alias `rate_shoot`), `check_shoot`, `tag_photos`, `analyze`, `rank_presets`, `learn_edits`, `denoise`, `render_previews` (`jobs::KINDS`); asking twice returns the queued job; `reorder_jobs` sets the waiting order (the open Photo's work stays first) |
 | `suggestions_progress` | A Photo's takes on their way: the queued or running `suggest` job, its stage (Queued, Model thinking, Review round k of n, Saving Suggestions), how many takes, what runs before it and `eta_s` until they land; the Edit strip's New Suggestions bar. A cancelled job stops at its next step and saves nothing |
-| `queue_status` / `set_queue` / `retry_failed` | What's running, queued, done today and failed, a rough ETA, and the Queue's Compute level, pause and idle boost. The UI also calls it `progress`. `retry_failed` re-queues failed jobs |
+| `queue_status` / `set_queue` / `retry_failed` | What's running, queued, done today and failed, a rough ETA, `jobs_rev` (moves whenever a job is added, starts, ends, is cancelled or retried; the UI loads `list_jobs` only then), and the Queue's Compute level, pause and idle boost. The UI also calls it `progress`. `retry_failed` re-queues failed jobs |
+| `prepare_shoot` | Prepare a Shoot (Import does this by itself): its heavy AI work runs now at Full, ahead of other Shoots, keeping the Mac awake; `stop` lifts it, `gentle` carries on at the Queue's pace |
+| `prepare_status` | How Prepare stands: the Shoots preparing, their keepers, state and ETA, and each stage (Previews, Faces, Stacks and AI flags, Edits, Denoise, Keywords) with its progress |
+| `finish_shoot` | Finish a Shoot: queue its captions and Keywords and a backup to every connected Backup place, run now at Full like Prepare (Exports are separate) |
 | `usage_log` | The usage log kept in this Library (ADR 0014): counts, one Photo's events with `photo_id`, `recording` on or off, `clear` |
 | `export_usage_bench` | Write the usage log as bench cases for `python3 bench/score.py --bench <folder>` |
 | `style_profile` | How the person usually corrects the AI's takes before exporting, learned from the usage log; fresh Suggestions add these moves |

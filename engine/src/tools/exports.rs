@@ -128,8 +128,9 @@ struct SendToPhotos {
 }
 
 fn export_photos(lib: &Library, a: ExportPhotos) -> Result<Vec<Part>> {
-    // The person is waiting on this: the Queue starts nothing new meanwhile.
-    crate::compute::hold_for_export(lib.root(), 30);
+    // The person is waiting on this: the Queue starts nothing new meanwhile, nor in the
+    // moment before the UI's next call.
+    let hold = crate::compute::hold_for_export(lib.root(), 10);
     let opts = export::Options {
         folder: export::expand_home(&a.folder),
         shoot_folder: a.shoot_folder.unwrap_or(true),
@@ -240,14 +241,14 @@ fn export_photos(lib: &Library, a: ExportPhotos) -> Result<Vec<Part>> {
                 exported.push(x)
             }
             // A full disk fails every Photo after it too: stop at the first.
-            Err(e) if e.0.starts_with(export::DISK_FULL) => {
+            Err(e) if e.kind() == crate::ErrorKind::DiskFull => {
                 failed.push(json!({ "photo_id": photo.id, "error": e.0, "disk_full": true }));
                 break;
             }
             Err(e) => failed.push(json!({ "photo_id": photo.id, "error": e.to_string() })),
         }
     }
-    crate::compute::hold_for_export(lib.root(), 10);
+    drop(hold);
     // Every finished edit teaches the Library's own Edit head (best-effort, in the Queue),
     // once per export: the UI passes learn: false on all but its last call, or the lesson
     // re-ran between Photos and halved the export's speed (Greg, 2026-11-02).

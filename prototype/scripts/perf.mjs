@@ -23,10 +23,10 @@
 import { preview } from 'vite';
 import { chromium } from 'playwright';
 import { spawn, execFileSync } from 'node:child_process';
-import { cpSync, existsSync, linkSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { tmpdir } from 'node:os';
+import { scratchDir } from './scratch.mjs';
 import { join } from 'node:path';
 
 const argv = process.argv.slice(2);
@@ -58,7 +58,7 @@ if (!existsSync(join(dist, 'index.html'))) {
   console.error('build the UI first: npm run build');
   process.exit(2);
 }
-const library = join(mkdtempSync(join(tmpdir(), 'argus-perf-')), 'lib');
+const library = join(scratchDir('perf'), 'lib');
 const source = argv[0] ?? sampleLibrary(library, photos);
 if (argv[0]) cpSync(source, library, { recursive: true });
 
@@ -84,6 +84,9 @@ function sampleLibrary(dir, n) {
     insert.run(...cols.map((c) => r[c]));
   }
   db.exec('DELETE FROM shoots WHERE id NOT IN (SELECT shoot_id FROM photos)');
+  // Import queues previews and Facts for its Shoot; left queued, the bridge's worker spent the
+  // "idle" minutes rendering 1,000 Photos (109 s of CPU a minute, 2026-12-01). Idle means idle.
+  db.exec("UPDATE jobs SET status = 'cancelled' WHERE status = 'queued'");
   db.close();
   return `sample RAWs x ${n}`;
 }

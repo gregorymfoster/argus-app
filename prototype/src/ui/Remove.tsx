@@ -11,6 +11,7 @@ import { removePhotos, removeShoot, undoRemoval, type Removed } from '../data/re
 import { useLibrary } from '../store/library';
 import { PHOTOS } from '../data/dummy';
 import { Kbd } from './kit';
+import { errorText } from '../data/errors';
 
 type Ask = { photos: string[]; after?: () => void } | { shoot: { id: string; name: string; count: number } };
 
@@ -38,7 +39,7 @@ export function RemoveDialog() {
   const undo = () =>
     void undoRemoval().then(
       (n) => n != null && dispatch({ type: 'photos/changed', imported: n }),
-      (e) => toast(`Couldn’t put it back: ${String(e).replace(/^Error: /, '')}`, { id: 'argus' }),
+      (e) => toast(`Couldn’t put it back: ${errorText(e)}`, { id: 'argus' }),
     );
 
   const confirm = async () => {
@@ -58,7 +59,7 @@ export function RemoveDialog() {
       setAsk(null);
       if (removed) showRemoved(removed, undo);
     } catch (e) {
-      toast(`Not removed: ${String(e).replace(/^Error: /, '')}`, { id: 'argus' });
+      toast(`Not removed: ${errorText(e)}`, { id: 'argus' });
     } finally {
       setBusy(false);
     }

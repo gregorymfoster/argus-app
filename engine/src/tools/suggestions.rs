@@ -189,7 +189,7 @@ impl Tools {
                             .map_err(|e| Error(format!("{}: {e}", p.display())))?
                             .thumbnail(edge, edge)
                             .to_rgb8();
-                        encode_jpeg(&img)?
+                        encode_preview_jpeg(&img)?
                     }
                     None => {
                         let photo = lib.find_photo(sug.photo_id)?;

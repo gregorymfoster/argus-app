@@ -113,7 +113,7 @@ impl Tools {
                     Some(s) => s,
                     None => newest_shoot(&lib)?,
                 };
-                let photos = shoot_photos(&lib, shoot)?;
+                let photos = lib.shoot_photos(shoot)?;
                 let best: Vec<PhotoView> = lib
                     .best_photos(shoot)?
                     .iter()
@@ -221,7 +221,7 @@ struct CullShoot {
 
 fn stacks(lib: &Library, shoot: ShootId) -> Result<Vec<Vec<PhotoId>>> {
     let mut by_stack: BTreeMap<i64, Vec<(i64, PhotoId)>> = BTreeMap::new();
-    for p in shoot_photos(lib, shoot)? {
+    for p in lib.shoot_photos(shoot)? {
         if let Some(s) = p.stack {
             by_stack
                 .entry(s)

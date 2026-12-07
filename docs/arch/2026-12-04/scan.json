@@ -1,0 +1,2060 @@
+{
+ "project": "argus",
+ "date": "2026-12-04",
+ "since": "12 months ago",
+ "depth": null,
+ "history": {
+  "commits": 641,
+  "all_commits": 3556,
+  "oversized_skipped": 1,
+  "shallow": false
+ },
+ "languages": {
+  ".rs": 54042,
+  ".tsx": 15973,
+  ".py": 14956,
+  ".ts": 7367,
+  ".mjs": 6223,
+  ".css": 1533,
+  ".sh": 771
+ },
+ "tests": {
+  "files": 55,
+  "loc": 15933
+ },
+ "scoreboard": {
+  "source_files": 431,
+  "source_lines": 100865,
+  "component_cycles": 1,
+  "file_cycles": 7,
+  "wrong_way_dependencies": 13,
+  "hidden_couplings": 17,
+  "changes_touching_3plus_components_pct": 20,
+  "avg_exposure_pct": 38,
+  "largest_file_lines": 1872
+ },
+ "spread": {
+  "one": 359,
+  "two": 152,
+  "three_plus": 130
+ },
+ "components": [
+  {
+   "name": "app/",
+   "files": 5,
+   "loc": 864,
+   "commits": 41,
+   "fan_in": 0,
+   "fan_out": 6,
+   "instability": 1.0,
+   "exposure": null,
+   "front_doors": []
+  },
+  {
+   "name": "bench/",
+   "files": 79,
+   "loc": 14347,
+   "commits": 190,
+   "fan_in": 0,
+   "fan_out": 0,
+   "instability": null,
+   "exposure": null,
+   "front_doors": []
+  },
+  {
+   "name": "cli/",
+   "files": 6,
+   "loc": 2481,
+   "commits": 55,
+   "fan_in": 0,
+   "fan_out": 22,
+   "instability": 1.0,
+   "exposure": null,
+   "front_doors": []
+  },
+  {
+   "name": "docs/",
+   "files": 1,
+   "loc": 53,
+   "commits": 2,
+   "fan_in": 0,
+   "fan_out": 0,
+   "instability": null,
+   "exposure": null,
+   "front_doors": []
+  },
+  {
+   "name": "engine/src/",
+   "files": 64,
+   "loc": 27734,
+   "commits": 218,
+   "fan_in": 54,
+   "fan_out": 19,
+   "instability": 0.26,
+   "exposure": 0.8,
+   "front_doors": [
+    "engine/src/compute.rs",
+    "engine/src/recipe.rs",
+    "engine/src/progress.rs"
+   ]
+  },
+  {
+   "name": "engine/src/analyzers/",
+   "files": 12,
+   "loc": 1583,
+   "commits": 13,
+   "fan_in": 21,
+   "fan_out": 13,
+   "instability": 0.38,
+   "exposure": 0.92,
+   "front_doors": [
+    "engine/src/analyzers/mod.rs",
+    "engine/src/analyzers/faces.rs",
+    "engine/src/analyzers/runtime.rs"
+   ]
+  },
+  {
+   "name": "engine/src/framing/",
+   "files": 3,
+   "loc": 1152,
+   "commits": 3,
+   "fan_in": 4,
+   "fan_out": 10,
+   "instability": 0.71,
+   "exposure": null,
+   "front_doors": [
+    "engine/src/framing/mod.rs",
+    "engine/src/framing/level.rs"
+   ]
+  },
+  {
+   "name": "engine/src/jobs/",
+   "files": 8,
+   "loc": 2283,
+   "commits": 23,
+   "fan_in": 18,
+   "fan_out": 26,
+   "instability": 0.59,
+   "exposure": null,
+   "front_doors": [
+    "engine/src/jobs/mod.rs",
+    "engine/src/jobs/focus.rs"
+   ]
+  },
+  {
+   "name": "engine/src/library/",
+   "files": 25,
+   "loc": 10081,
+   "commits": 97,
+   "fan_in": 54,
+   "fan_out": 18,
+   "instability": 0.25,
+   "exposure": 0.08,
+   "front_doors": [
+    "engine/src/library/mod.rs",
+    "engine/src/library/time.rs"
+   ]
+  },
+  {
+   "name": "engine/src/masks/",
+   "files": 3,
+   "loc": 1360,
+   "commits": 10,
+   "fan_in": 26,
+   "fan_out": 4,
+   "instability": 0.13,
+   "exposure": null,
+   "front_doors": [
+    "engine/src/masks/mod.rs",
+    "engine/src/masks/models.rs",
+    "engine/src/masks/refine.rs"
+   ]
+  },
+  {
+   "name": "engine/src/naming/",
+   "files": 2,
+   "loc": 740,
+   "commits": 10,
+   "fan_in": 11,
+   "fan_out": 3,
+   "instability": 0.21,
+   "exposure": null,
+   "front_doors": [
+    "engine/src/naming/mod.rs"
+   ]
+  },
+  {
+   "name": "engine/src/providers/",
+   "files": 4,
+   "loc": 941,
+   "commits": 8,
+   "fan_in": 8,
+   "fan_out": 7,
+   "instability": 0.47,
+   "exposure": null,
+   "front_doors": [
+    "engine/src/providers/mod.rs"
+   ]
+  },
+  {
+   "name": "engine/src/tools/",
+   "files": 16,
+   "loc": 5263,
+   "commits": 47,
+   "fan_in": 15,
+   "fan_out": 44,
+   "instability": 0.75,
+   "exposure": null,
+   "front_doors": [
+    "engine/src/tools/mod.rs"
+   ]
+  },
+  {
+   "name": "prototype/",
+   "files": 1,
+   "loc": 20,
+   "commits": 4,
+   "fan_in": 0,
+   "fan_out": 0,
+   "instability": null,
+   "exposure": null,
+   "front_doors": []
+  },
+  {
+   "name": "prototype/scripts/",
+   "files": 25,
+   "loc": 5772,
+   "commits": 187,
+   "fan_in": 0,
+   "fan_out": 1,
+   "instability": 1.0,
+   "exposure": null,
+   "front_doors": []
+  },
+  {
+   "name": "prototype/src/",
+   "files": 153,
+   "loc": 24832,
+   "commits": 223,
+   "fan_in": 1,
+   "fan_out": 0,
+   "instability": 0.0,
+   "exposure": 0.01,
+   "front_doors": [
+    "prototype/src/ui/hotkeys.ts"
+   ]
+  },
+  {
+   "name": "scripts/",
+   "files": 23,
+   "loc": 1338,
+   "commits": 46,
+   "fan_in": 0,
+   "fan_out": 0,
+   "instability": null,
+   "exposure": null,
+   "front_doors": []
+  },
+  {
+   "name": "site/",
+   "files": 1,
+   "loc": 21,
+   "commits": 1,
+   "fan_in": 0,
+   "fan_out": 0,
+   "instability": null,
+   "exposure": null,
+   "front_doors": []
+  }
+ ],
+ "component_cycles": [
+  {
+   "components": [
+    "engine/src/",
+    "engine/src/analyzers/",
+    "engine/src/framing/",
+    "engine/src/jobs/",
+    "engine/src/library/",
+    "engine/src/masks/",
+    "engine/src/naming/",
+    "engine/src/providers/",
+    "engine/src/tools/"
+   ],
+   "edges": [
+    {
+     "from": "engine/src/",
+     "to": "engine/src/framing/",
+     "imports": 1,
+     "example": [
+      "engine/src/commands.rs",
+      "engine/src/framing/mod.rs"
+     ]
+    },
+    {
+     "from": "engine/src/analyzers/",
+     "to": "engine/src/jobs/",
+     "imports": 1,
+     "example": [
+      "engine/src/analyzers/mod.rs",
+      "engine/src/jobs/mod.rs"
+     ]
+    },
+    {
+     "from": "engine/src/analyzers/",
+     "to": "engine/src/library/",
+     "imports": 1,
+     "example": [
+      "engine/src/analyzers/mod.rs",
+      "engine/src/library/mod.rs"
+     ]
+    },
+    {
+     "from": "engine/src/framing/",
+     "to": "engine/src/library/",
+     "imports": 1,
+     "example": [
+      "engine/src/framing/mod.rs",
+      "engine/src/library/mod.rs"
+     ]
+    },
+    {
+     "from": "engine/src/jobs/",
+     "to": "engine/src/analyzers/",
+     "imports": 1,
+     "example": [
+      "engine/src/jobs/kinds.rs",
+      "engine/src/analyzers/mod.rs"
+     ]
+    },
+    {
+     "from": "engine/src/jobs/",
+     "to": "engine/src/providers/",
+     "imports": 1,
+     "example": [
+      "engine/src/jobs/policy.rs",
+      "engine/src/providers/mod.rs"
+     ]
+    },
+    {
+     "from": "engine/src/library/",
+     "to": "engine/src/analyzers/",
+     "imports": 1,
+     "example": [
+      "engine/src/library/facts.rs",
+      "engine/src/analyzers/mod.rs"
+     ]
+    },
+    {
+     "from": "engine/src/masks/",
+     "to": "engine/src/",
+     "imports": 1,
+     "example": [
+      "engine/src/masks/mod.rs",
+      "engine/src/lens_blur.rs"
+     ]
+    },
+    {
+     "from": "engine/src/naming/",
+     "to": "engine/src/",
+     "imports": 1,
+     "example": [
+      "engine/src/naming/suggest.rs",
+      "engine/src/preview.rs"
+     ]
+    },
+    {
+     "from": "engine/src/naming/",
+     "to": "engine/src/library/",
+     "imports": 1,
+     "example": [
+      "engine/src/naming/suggest.rs",
+      "engine/src/library/time.rs"
+     ]
+    },
+    {
+     "from": "engine/src/naming/",
+     "to": "engine/src/providers/",
+     "imports": 1,
+     "example": [
+      "engine/src/naming/suggest.rs",
+      "engine/src/providers/mod.rs"
+     ]
+    },
+    {
+     "from": "engine/src/tools/",
+     "to": "engine/src/framing/",
+     "imports": 1,
+     "example": [
+      "engine/src/tools/looks.rs",
+      "engine/src/framing/mod.rs"
+     ]
+    },
+    {
+     "from": "engine/src/tools/",
+     "to": "engine/src/providers/",
+     "imports": 1,
+     "example": [
+      "engine/src/tools/mod.rs",
+      "engine/src/providers/mod.rs"
+     ]
+    },
+    {
+     "from": "engine/src/analyzers/",
+     "to": "engine/src/framing/",
+     "imports": 2,
+     "example": [
+      "engine/src/analyzers/level.rs",
+      "engine/src/framing/level.rs"
+     ]
+    },
+    {
+     "from": "engine/src/jobs/",
+     "to": "engine/src/tools/",
+     "imports": 2,
+     "example": [
+      "engine/src/jobs/mod.rs",
+      "engine/src/tools/mod.rs"
+     ]
+    },
+    {
+     "from": "engine/src/tools/",
+     "to": "engine/src/analyzers/",
+     "imports": 2,
+     "example": [
+      "engine/src/tools/import.rs",
+      "engine/src/analyzers/mod.rs"
+     ]
+    },
+    {
+     "from": "engine/src/tools/",
+     "to": "engine/src/naming/",
+     "imports": 2,
+     "example": [
+      "engine/src/tools/keywords.rs",
+      "engine/src/naming/mod.rs"
+     ]
+    },
+    {
+     "from": "engine/src/library/",
+     "to": "engine/src/jobs/",
+     "imports": 3,
+     "example": [
+      "engine/src/library/compress.rs",
+      "engine/src/jobs/mod.rs"
+     ]
+    },
+    {
+     "from": "engine/src/library/",
+     "to": "engine/src/naming/",
+     "imports": 3,
+     "example": [
+      "engine/src/library/import.rs",
+      "engine/src/naming/mod.rs"
+     ]
+    },
+    {
+     "from": "engine/src/masks/",
+     "to": "engine/src/analyzers/",
+     "imports": 3,
+     "example": [
+      "engine/src/masks/mod.rs",
+      "engine/src/analyzers/depth.rs"
+     ]
+    },
+    {
+     "from": "engine/src/tools/",
+     "to": "engine/src/masks/",
+     "imports": 3,
+     "example": [
+      "engine/src/tools/masks.rs",
+      "engine/src/masks/models.rs"
+     ]
+    },
+    {
+     "from": "engine/src/",
+     "to": "engine/src/providers/",
+     "imports": 4,
+     "example": [
+      "engine/src/chat.rs",
+      "engine/src/providers/mod.rs"
+     ]
+    },
+    {
+     "from": "engine/src/framing/",
+     "to": "engine/src/",
+     "imports": 4,
+     "example": [
+      "engine/src/framing/level.rs",
+      "engine/src/geometry.rs"
+     ]
+    },
+    {
+     "from": "engine/src/framing/",
+     "to": "engine/src/analyzers/",
+     "imports": 4,
+     "example": [
+      "engine/src/framing/mod.rs",
+      "engine/src/analyzers/faces.rs"
+     ]
+    },
+    {
+     "from": "engine/src/framing/",
+     "to": "engine/src/masks/",
+     "imports": 4,
+     "example": [
+      "engine/src/framing/compose.rs",
+      "engine/src/masks/models.rs"
+     ]
+    },
+    {
+     "from": "engine/src/tools/",
+     "to": "engine/src/jobs/",
+     "imports": 4,
+     "example": [
+      "engine/src/tools/exports.rs",
+      "engine/src/jobs/mod.rs"
+     ]
+    },
+    {
+     "from": "engine/src/",
+     "to": "engine/src/jobs/",
+     "imports": 6,
+     "example": [
+      "engine/src/commands.rs",
+      "engine/src/jobs/focus.rs"
+     ]
+    },
+    {
+     "from": "engine/src/",
+     "to": "engine/src/naming/",
+     "imports": 6,
+     "example": [
+      "engine/src/commands.rs",
+      "engine/src/naming/mod.rs"
+     ]
+    },
+    {
+     "from": "engine/src/jobs/",
+     "to": "engine/src/library/",
+     "imports": 6,
+     "example": [
+      "engine/src/jobs/fanout.rs",
+      "engine/src/library/mod.rs"
+     ]
+    },
+    {
+     "from": "engine/src/analyzers/",
+     "to": "engine/src/",
+     "imports": 7,
+     "example": [
+      "engine/src/analyzers/depth.rs",
+      "engine/src/lens_blur.rs"
+     ]
+    },
+    {
+     "from": "engine/src/analyzers/",
+     "to": "engine/src/masks/",
+     "imports": 7,
+     "example": [
+      "engine/src/analyzers/eyes.rs",
+      "engine/src/masks/mod.rs"
+     ]
+    },
+    {
+     "from": "engine/src/",
+     "to": "engine/src/tools/",
+     "imports": 8,
+     "example": [
+      "engine/src/apply_preview.rs",
+      "engine/src/tools/mod.rs"
+     ]
+    },
+    {
+     "from": "engine/src/tools/",
+     "to": "engine/src/library/",
+     "imports": 10,
+     "example": [
+      "engine/src/tools/backup.rs",
+      "engine/src/library/mod.rs"
+     ]
+    },
+    {
+     "from": "engine/src/providers/",
+     "to": "engine/src/",
+     "imports": 12,
+     "example": [
+      "engine/src/providers/claude.rs",
+      "engine/src/cull.rs"
+     ]
+    },
+    {
+     "from": "engine/src/",
+     "to": "engine/src/masks/",
+     "imports": 15,
+     "example": [
+      "engine/src/auto.rs",
+      "engine/src/masks/mod.rs"
+     ]
+    },
+    {
+     "from": "engine/src/",
+     "to": "engine/src/analyzers/",
+     "imports": 23,
+     "example": [
+      "engine/src/bursts.rs",
+      "engine/src/analyzers/mod.rs"
+     ]
+    },
+    {
+     "from": "engine/src/library/",
+     "to": "engine/src/",
+     "imports": 26,
+     "example": [
+      "engine/src/library/compress.rs",
+      "engine/src/compute.rs"
+     ]
+    },
+    {
+     "from": "engine/src/",
+     "to": "engine/src/library/",
+     "imports": 38,
+     "example": [
+      "engine/src/apply_preview.rs",
+      "engine/src/library/mod.rs"
+     ]
+    },
+    {
+     "from": "engine/src/jobs/",
+     "to": "engine/src/",
+     "imports": 39,
+     "example": [
+      "engine/src/jobs/fanout.rs",
+      "engine/src/denoise.rs"
+     ]
+    },
+    {
+     "from": "engine/src/tools/",
+     "to": "engine/src/",
+     "imports": 46,
+     "example": [
+      "engine/src/tools/culling.rs",
+      "engine/src/bursts.rs"
+     ]
+    }
+   ]
+  }
+ ],
+ "file_cycles": [
+  [
+   "engine/src/analyzers/depth.rs",
+   "engine/src/analyzers/eyes.rs",
+   "engine/src/analyzers/faces.rs",
+   "engine/src/analyzers/mod.rs",
+   "engine/src/analyzers/signals.rs",
+   "engine/src/auto.rs",
+   "engine/src/bursts.rs",
+   "engine/src/chat.rs",
+   "engine/src/color.rs",
+   "engine/src/crop_offer.rs",
+   "engine/src/cull.rs",
+   "engine/src/denoise.rs"
+  ],
+  [
+   "prototype/src/screens/Cull.tsx",
+   "prototype/src/settings/GeneralSection.tsx",
+   "prototype/src/settings/LibrarySection.tsx",
+   "prototype/src/settings/Settings.tsx",
+   "prototype/src/ui/AiGuide.tsx",
+   "prototype/src/ui/Queue.tsx",
+   "prototype/src/ui/StatusBar.tsx"
+  ],
+  [
+   "engine/src/analyzers/level.rs",
+   "engine/src/framing/level.rs",
+   "engine/src/framing/mod.rs"
+  ],
+  [
+   "engine/src/debug_log.rs",
+   "engine/src/logs.rs",
+   "engine/src/meter.rs"
+  ],
+  [
+   "engine/src/library/import.rs",
+   "engine/src/library/scan.rs",
+   "engine/src/library/storage.rs"
+  ],
+  [
+   "prototype/src/data/facts.ts",
+   "prototype/src/data/live.ts",
+   "prototype/src/data/liveEdit.ts"
+  ],
+  [
+   "engine/src/analyzers/identity.rs",
+   "engine/src/people.rs"
+  ]
+ ],
+ "wrong_way": [
+  {
+   "from": "engine/src/masks/",
+   "to": "engine/src/",
+   "from_instability": 0.13,
+   "to_instability": 0.26,
+   "to_commits": 218,
+   "imports": 1,
+   "example": [
+    "engine/src/masks/mod.rs",
+    "engine/src/lens_blur.rs"
+   ]
+  },
+  {
+   "from": "engine/src/",
+   "to": "engine/src/tools/",
+   "from_instability": 0.26,
+   "to_instability": 0.75,
+   "to_commits": 47,
+   "imports": 8,
+   "example": [
+    "engine/src/apply_preview.rs",
+    "engine/src/tools/mod.rs"
+   ]
+  },
+  {
+   "from": "engine/src/library/",
+   "to": "engine/src/jobs/",
+   "from_instability": 0.25,
+   "to_instability": 0.59,
+   "to_commits": 23,
+   "imports": 3,
+   "example": [
+    "engine/src/library/compress.rs",
+    "engine/src/jobs/mod.rs"
+   ]
+  },
+  {
+   "from": "engine/src/",
+   "to": "engine/src/jobs/",
+   "from_instability": 0.26,
+   "to_instability": 0.59,
+   "to_commits": 23,
+   "imports": 6,
+   "example": [
+    "engine/src/commands.rs",
+    "engine/src/jobs/focus.rs"
+   ]
+  },
+  {
+   "from": "engine/src/jobs/",
+   "to": "engine/src/tools/",
+   "from_instability": 0.59,
+   "to_instability": 0.75,
+   "to_commits": 47,
+   "imports": 2,
+   "example": [
+    "engine/src/jobs/mod.rs",
+    "engine/src/tools/mod.rs"
+   ]
+  },
+  {
+   "from": "engine/src/analyzers/",
+   "to": "engine/src/jobs/",
+   "from_instability": 0.38,
+   "to_instability": 0.59,
+   "to_commits": 23,
+   "imports": 1,
+   "example": [
+    "engine/src/analyzers/mod.rs",
+    "engine/src/jobs/mod.rs"
+   ]
+  },
+  {
+   "from": "engine/src/masks/",
+   "to": "engine/src/analyzers/",
+   "from_instability": 0.13,
+   "to_instability": 0.38,
+   "to_commits": 13,
+   "imports": 3,
+   "example": [
+    "engine/src/masks/mod.rs",
+    "engine/src/analyzers/depth.rs"
+   ]
+  },
+  {
+   "from": "engine/src/naming/",
+   "to": "engine/src/providers/",
+   "from_instability": 0.21,
+   "to_instability": 0.47,
+   "to_commits": 8,
+   "imports": 1,
+   "example": [
+    "engine/src/naming/suggest.rs",
+    "engine/src/providers/mod.rs"
+   ]
+  },
+  {
+   "from": "engine/src/",
+   "to": "engine/src/providers/",
+   "from_instability": 0.26,
+   "to_instability": 0.47,
+   "to_commits": 8,
+   "imports": 4,
+   "example": [
+    "engine/src/chat.rs",
+    "engine/src/providers/mod.rs"
+   ]
+  },
+  {
+   "from": "engine/src/library/",
+   "to": "engine/src/analyzers/",
+   "from_instability": 0.25,
+   "to_instability": 0.38,
+   "to_commits": 13,
+   "imports": 1,
+   "example": [
+    "engine/src/library/facts.rs",
+    "engine/src/analyzers/mod.rs"
+   ]
+  },
+  {
+   "from": "engine/src/",
+   "to": "engine/src/framing/",
+   "from_instability": 0.26,
+   "to_instability": 0.71,
+   "to_commits": 3,
+   "imports": 1,
+   "example": [
+    "engine/src/commands.rs",
+    "engine/src/framing/mod.rs"
+   ]
+  },
+  {
+   "from": "engine/src/",
+   "to": "engine/src/analyzers/",
+   "from_instability": 0.26,
+   "to_instability": 0.38,
+   "to_commits": 13,
+   "imports": 23,
+   "example": [
+    "engine/src/bursts.rs",
+    "engine/src/analyzers/mod.rs"
+   ]
+  },
+  {
+   "from": "engine/src/analyzers/",
+   "to": "engine/src/framing/",
+   "from_instability": 0.38,
+   "to_instability": 0.71,
+   "to_commits": 3,
+   "imports": 2,
+   "example": [
+    "engine/src/analyzers/level.rs",
+    "engine/src/framing/level.rs"
+   ]
+  }
+ ],
+ "painful": [
+  "engine/src/",
+  "engine/src/library/"
+ ],
+ "couplings": [
+  {
+   "a": "prototype/scripts/shots.mjs",
+   "b": "prototype/src/screens/Cull.tsx",
+   "shared": 34,
+   "degree": 0.3,
+   "cross": true,
+   "hidden": true,
+   "config": false
+  },
+  {
+   "a": "engine/src/export.rs",
+   "b": "engine/src/tools/exports.rs",
+   "shared": 7,
+   "degree": 0.35,
+   "cross": true,
+   "hidden": true,
+   "config": false
+  },
+  {
+   "a": "prototype/scripts/layout.mjs",
+   "b": "prototype/src/ui/ViewBar.tsx",
+   "shared": 6,
+   "degree": 0.35,
+   "cross": true,
+   "hidden": true,
+   "config": false
+  },
+  {
+   "a": "engine/src/paste.rs",
+   "b": "prototype/src/domain/settings.ts",
+   "shared": 4,
+   "degree": 1.0,
+   "cross": true,
+   "hidden": true,
+   "config": false
+  },
+  {
+   "a": "engine/src/jobs/resume.rs",
+   "b": "engine/src/tools/runs.rs",
+   "shared": 4,
+   "degree": 0.8,
+   "cross": true,
+   "hidden": true,
+   "config": false
+  },
+  {
+   "a": "engine/src/library/runs.rs",
+   "b": "engine/src/tools/runs.rs",
+   "shared": 4,
+   "degree": 0.8,
+   "cross": true,
+   "hidden": true,
+   "config": false
+  },
+  {
+   "a": "engine/src/jobs/resume.rs",
+   "b": "engine/src/library/runs.rs",
+   "shared": 4,
+   "degree": 0.67,
+   "cross": true,
+   "hidden": true,
+   "config": false
+  },
+  {
+   "a": "engine/src/library/usage.rs",
+   "b": "engine/src/usage.rs",
+   "shared": 4,
+   "degree": 0.57,
+   "cross": true,
+   "hidden": true,
+   "config": false
+  },
+  {
+   "a": "engine/src/shoot_look.rs",
+   "b": "prototype/src/ui/ApplyLook.tsx",
+   "shared": 4,
+   "degree": 0.5,
+   "cross": true,
+   "hidden": true,
+   "config": false
+  },
+  {
+   "a": "engine/src/analyzers/mod.rs",
+   "b": "scripts/models/fetch.sh",
+   "shared": 4,
+   "degree": 0.36,
+   "cross": true,
+   "hidden": true,
+   "config": false
+  },
+  {
+   "a": "engine/src/library/places.rs",
+   "b": "engine/src/tools/backup.rs",
+   "shared": 3,
+   "degree": 0.75,
+   "cross": true,
+   "hidden": true,
+   "config": false
+  },
+  {
+   "a": "engine/src/library/usage.rs",
+   "b": "prototype/src/data/moments.ts",
+   "shared": 3,
+   "degree": 0.6,
+   "cross": true,
+   "hidden": true,
+   "config": false
+  },
+  {
+   "a": "engine/src/usage.rs",
+   "b": "prototype/src/data/moments.ts",
+   "shared": 3,
+   "degree": 0.5,
+   "cross": true,
+   "hidden": true,
+   "config": false
+  },
+  {
+   "a": "prototype/src/data/dummy.ts",
+   "b": "prototype/vite.config.ts",
+   "shared": 3,
+   "degree": 0.43,
+   "cross": true,
+   "hidden": true,
+   "config": false
+  },
+  {
+   "a": "engine/src/apply_preview.rs",
+   "b": "engine/src/tools/looks.rs",
+   "shared": 3,
+   "degree": 0.38,
+   "cross": true,
+   "hidden": true,
+   "config": false
+  },
+  {
+   "a": "engine/src/meter.rs",
+   "b": "prototype/src/ui/Meter.tsx",
+   "shared": 3,
+   "degree": 0.33,
+   "cross": true,
+   "hidden": true,
+   "config": false
+  },
+  {
+   "a": "engine/src/presets.rs",
+   "b": "prototype/src/domain/presets.ts",
+   "shared": 3,
+   "degree": 0.33,
+   "cross": true,
+   "hidden": true,
+   "config": false
+  },
+  {
+   "a": "engine/models/manifest.json",
+   "b": "scripts/models/fetch.sh",
+   "shared": 6,
+   "degree": 0.5,
+   "cross": true,
+   "hidden": true,
+   "config": true
+  },
+  {
+   "a": "prototype/package.json",
+   "b": "prototype/src/main.tsx",
+   "shared": 6,
+   "degree": 0.3,
+   "cross": true,
+   "hidden": true,
+   "config": true
+  },
+  {
+   "a": "engine/models/manifest.json",
+   "b": "engine/src/analyzers/mod.rs",
+   "shared": 5,
+   "degree": 0.36,
+   "cross": true,
+   "hidden": true,
+   "config": true
+  },
+  {
+   "a": "prototype/package.json",
+   "b": "prototype/src/data/dummy.ts",
+   "shared": 4,
+   "degree": 0.31,
+   "cross": true,
+   "hidden": true,
+   "config": true
+  },
+  {
+   "a": "engine/models/scunet_color_real.mlpackage/Manifest.json",
+   "b": "scripts/models/scunet_coreml.py",
+   "shared": 3,
+   "degree": 1.0,
+   "cross": true,
+   "hidden": true,
+   "config": true
+  },
+  {
+   "a": "engine/src/pre_edit.rs",
+   "b": "engine/src/tools/suggestions.rs",
+   "shared": 5,
+   "degree": 0.42,
+   "cross": true,
+   "hidden": false,
+   "config": false
+  },
+  {
+   "a": "engine/src/shoot_match.rs",
+   "b": "engine/src/tools/suggestions.rs",
+   "shared": 5,
+   "degree": 0.42,
+   "cross": true,
+   "hidden": false,
+   "config": false
+  },
+  {
+   "a": "engine/src/framing/mod.rs",
+   "b": "engine/src/tools/looks.rs",
+   "shared": 3,
+   "degree": 0.43,
+   "cross": true,
+   "hidden": false,
+   "config": false
+  },
+  {
+   "a": "engine/src/shoot_look.rs",
+   "b": "engine/src/tools/looks.rs",
+   "shared": 3,
+   "degree": 0.3,
+   "cross": true,
+   "hidden": false,
+   "config": false
+  },
+  {
+   "a": "prototype/src/screens/Cull.tsx",
+   "b": "prototype/src/styles.css",
+   "shared": 37,
+   "degree": 0.32,
+   "cross": false,
+   "hidden": true,
+   "config": false
+  },
+  {
+   "a": "prototype/src/screens/Cull.tsx",
+   "b": "prototype/src/screens/Loupe.tsx",
+   "shared": 24,
+   "degree": 0.33,
+   "cross": false,
+   "hidden": true,
+   "config": false
+  },
+  {
+   "a": "prototype/src/router.ts",
+   "b": "prototype/src/store/variants.tsx",
+   "shared": 8,
+   "degree": 0.5,
+   "cross": false,
+   "hidden": true,
+   "config": false
+  },
+  {
+   "a": "engine/src/tools/library.rs",
+   "b": "engine/src/tools/mod.rs",
+   "shared": 7,
+   "degree": 0.3,
+   "cross": false,
+   "hidden": true,
+   "config": false
+  },
+  {
+   "a": "engine/src/providers/mod.rs",
+   "b": "engine/src/providers/ollama.rs",
+   "shared": 6,
+   "degree": 0.75,
+   "cross": false,
+   "hidden": true,
+   "config": false
+  },
+  {
+   "a": "engine/src/jobs/kinds.rs",
+   "b": "engine/src/jobs/mod.rs",
+   "shared": 5,
+   "degree": 0.33,
+   "cross": false,
+   "hidden": true,
+   "config": false
+  },
+  {
+   "a": "engine/src/jobs/kinds.rs",
+   "b": "engine/src/jobs/policy.rs",
+   "shared": 5,
+   "degree": 0.31,
+   "cross": false,
+   "hidden": true,
+   "config": false
+  },
+  {
+   "a": "engine/src/jobs/run.rs",
+   "b": "engine/src/jobs/worker.rs",
+   "shared": 4,
+   "degree": 0.57,
+   "cross": false,
+   "hidden": true,
+   "config": false
+  },
+  {
+   "a": "bench/pair_features.py",
+   "b": "bench/whole_edit.py",
+   "shared": 4,
+   "degree": 0.36,
+   "cross": false,
+   "hidden": true,
+   "config": false
+  },
+  {
+   "a": "prototype/src/components/ui/command.tsx",
+   "b": "prototype/src/components/ui/tooltip.tsx",
+   "shared": 3,
+   "degree": 1.0,
+   "cross": false,
+   "hidden": true,
+   "config": false
+  },
+  {
+   "a": "prototype/src/components/ui/button.tsx",
+   "b": "prototype/src/components/ui/checkbox.tsx",
+   "shared": 3,
+   "degree": 0.75,
+   "cross": false,
+   "hidden": true,
+   "config": false
+  },
+  {
+   "a": "engine/src/tools/edit.rs",
+   "b": "engine/src/tools/masks.rs",
+   "shared": 3,
+   "degree": 0.6,
+   "cross": false,
+   "hidden": true,
+   "config": false
+  },
+  {
+   "a": "prototype/src/components/ui/button.tsx",
+   "b": "prototype/src/components/ui/toggle-group.tsx",
+   "shared": 3,
+   "degree": 0.6,
+   "cross": false,
+   "hidden": true,
+   "config": false
+  },
+  {
+   "a": "prototype/src/components/ui/command.tsx",
+   "b": "prototype/src/components/ui/menu.tsx",
+   "shared": 3,
+   "degree": 0.6,
+   "cross": false,
+   "hidden": true,
+   "config": false
+  },
+  {
+   "a": "prototype/src/components/ui/menu.tsx",
+   "b": "prototype/src/components/ui/tooltip.tsx",
+   "shared": 3,
+   "degree": 0.6,
+   "cross": false,
+   "hidden": true,
+   "config": false
+  },
+  {
+   "a": "prototype/src/domain/render.ts",
+   "b": "prototype/src/ui/MaskingPanel.tsx",
+   "shared": 3,
+   "degree": 0.5,
+   "cross": false,
+   "hidden": true,
+   "config": false
+  },
+  {
+   "a": "engine/src/tools/looks.rs",
+   "b": "engine/src/tools/masks.rs",
+   "shared": 3,
+   "degree": 0.43,
+   "cross": false,
+   "hidden": true,
+   "config": false
+  },
+  {
+   "a": "engine/src/jobs/mod.rs",
+   "b": "engine/src/jobs/run.rs",
+   "shared": 3,
+   "degree": 0.38,
+   "cross": false,
+   "hidden": true,
+   "config": false
+  },
+  {
+   "a": "engine/src/jobs/policy.rs",
+   "b": "engine/src/jobs/run.rs",
+   "shared": 3,
+   "degree": 0.33,
+   "cross": false,
+   "hidden": true,
+   "config": false
+  },
+  {
+   "a": "engine/src/tools/edit.rs",
+   "b": "engine/src/tools/looks.rs",
+   "shared": 3,
+   "degree": 0.33,
+   "cross": false,
+   "hidden": true,
+   "config": false
+  },
+  {
+   "a": "engine/src/jobs/policy.rs",
+   "b": "engine/src/jobs/worker.rs",
+   "shared": 3,
+   "degree": 0.3,
+   "cross": false,
+   "hidden": true,
+   "config": false
+  },
+  {
+   "a": "engine/src/library/migrate.rs",
+   "b": "engine/src/library/schema.sql",
+   "shared": 10,
+   "degree": 0.56,
+   "cross": false,
+   "hidden": true,
+   "config": true
+  },
+  {
+   "a": "prototype/tsconfig.json",
+   "b": "prototype/vite.config.ts",
+   "shared": 3,
+   "degree": 0.6,
+   "cross": false,
+   "hidden": true,
+   "config": true
+  }
+ ],
+ "hotspots": [
+  {
+   "file": "prototype/scripts/shots.mjs",
+   "commits": 88,
+   "fixes": 8,
+   "loc": 1872,
+   "lines_changed": 2635,
+   "used_by": 0
+  },
+  {
+   "file": "prototype/src/styles.css",
+   "commits": 93,
+   "fixes": 5,
+   "loc": 1209,
+   "lines_changed": 2042,
+   "used_by": 1
+  },
+  {
+   "file": "prototype/src/screens/Cull.tsx",
+   "commits": 59,
+   "fixes": 5,
+   "loc": 1246,
+   "lines_changed": 2611,
+   "used_by": 2
+  },
+  {
+   "file": "prototype/scripts/live.mjs",
+   "commits": 76,
+   "fixes": 5,
+   "loc": 961,
+   "lines_changed": 2201,
+   "used_by": 0
+  },
+  {
+   "file": "engine/src/cull.rs",
+   "commits": 43,
+   "fixes": 1,
+   "loc": 1507,
+   "lines_changed": 3730,
+   "used_by": 13
+  },
+  {
+   "file": "engine/src/commands.rs",
+   "commits": 47,
+   "fixes": 2,
+   "loc": 1119,
+   "lines_changed": 1413,
+   "used_by": 4
+  },
+  {
+   "file": "engine/src/lib.rs",
+   "commits": 70,
+   "fixes": 3,
+   "loc": 632,
+   "lines_changed": 1001,
+   "used_by": 0
+  },
+  {
+   "file": "cli/src/main.rs",
+   "commits": 43,
+   "fixes": 1,
+   "loc": 972,
+   "lines_changed": 1271,
+   "used_by": 0
+  },
+  {
+   "file": "prototype/src/data/live.ts",
+   "commits": 44,
+   "fixes": 5,
+   "loc": 821,
+   "lines_changed": 1429,
+   "used_by": 63
+  },
+  {
+   "file": "engine/src/library/mod.rs",
+   "commits": 50,
+   "fixes": 2,
+   "loc": 645,
+   "lines_changed": 1047,
+   "used_by": 51
+  },
+  {
+   "file": "prototype/src/screens/Import.tsx",
+   "commits": 33,
+   "fixes": 2,
+   "loc": 935,
+   "lines_changed": 2058,
+   "used_by": 1
+  },
+  {
+   "file": "prototype/src/screens/Edit.tsx",
+   "commits": 48,
+   "fixes": 4,
+   "loc": 630,
+   "lines_changed": 1894,
+   "used_by": 1
+  },
+  {
+   "file": "engine/src/suggest.rs",
+   "commits": 25,
+   "fixes": 0,
+   "loc": 1172,
+   "lines_changed": 1555,
+   "used_by": 6
+  },
+  {
+   "file": "engine/src/library/import.rs",
+   "commits": 26,
+   "fixes": 2,
+   "loc": 962,
+   "lines_changed": 1512,
+   "used_by": 4
+  },
+  {
+   "file": "engine/src/denoise.rs",
+   "commits": 17,
+   "fixes": 0,
+   "loc": 1146,
+   "lines_changed": 1478,
+   "used_by": 14
+  },
+  {
+   "file": "bench/score.py",
+   "commits": 27,
+   "fixes": 0,
+   "loc": 663,
+   "lines_changed": 909,
+   "used_by": 9
+  },
+  {
+   "file": "prototype/src/screens/Loupe.tsx",
+   "commits": 38,
+   "fixes": 5,
+   "loc": 431,
+   "lines_changed": 1232,
+   "used_by": 1
+  },
+  {
+   "file": "prototype/src/store/library.tsx",
+   "commits": 31,
+   "fixes": 4,
+   "loc": 518,
+   "lines_changed": 914,
+   "used_by": 34
+  },
+  {
+   "file": "prototype/src/settings/Settings.tsx",
+   "commits": 31,
+   "fixes": 1,
+   "loc": 501,
+   "lines_changed": 802,
+   "used_by": 6
+  },
+  {
+   "file": "prototype/src/ui/Export.tsx",
+   "commits": 24,
+   "fixes": 0,
+   "loc": 611,
+   "lines_changed": 1908,
+   "used_by": 2
+  },
+  {
+   "file": "engine/src/export.rs",
+   "commits": 16,
+   "fixes": 1,
+   "loc": 873,
+   "lines_changed": 1081,
+   "used_by": 4
+  },
+  {
+   "file": "engine/src/recipe.rs",
+   "commits": 12,
+   "fixes": 0,
+   "loc": 1152,
+   "lines_changed": 1280,
+   "used_by": 32
+  },
+  {
+   "file": "engine/src/pipeline.rs",
+   "commits": 11,
+   "fixes": 1,
+   "loc": 1195,
+   "lines_changed": 1797,
+   "used_by": 11
+  },
+  {
+   "file": "prototype/src/App.tsx",
+   "commits": 45,
+   "fixes": 3,
+   "loc": 291,
+   "lines_changed": 635,
+   "used_by": 1
+  },
+  {
+   "file": "app/scripts/e2e.mjs",
+   "commits": 29,
+   "fixes": 4,
+   "loc": 421,
+   "lines_changed": 618,
+   "used_by": 0
+  },
+  {
+   "file": "engine/src/jobs/kinds.rs",
+   "commits": 14,
+   "fixes": 0,
+   "loc": 785,
+   "lines_changed": 836,
+   "used_by": 0
+  },
+  {
+   "file": "engine/src/library/jobs.rs",
+   "commits": 15,
+   "fixes": 1,
+   "loc": 678,
+   "lines_changed": 830,
+   "used_by": 0
+  },
+  {
+   "file": "engine/src/tools/library.rs",
+   "commits": 18,
+   "fixes": 1,
+   "loc": 555,
+   "lines_changed": 1147,
+   "used_by": 0
+  },
+  {
+   "file": "prototype/src/ui/Queue.tsx",
+   "commits": 22,
+   "fixes": 2,
+   "loc": 436,
+   "lines_changed": 928,
+   "used_by": 4
+  },
+  {
+   "file": "prototype/src/views.css",
+   "commits": 30,
+   "fixes": 1,
+   "loc": 297,
+   "lines_changed": 562,
+   "used_by": 1
+  },
+  {
+   "file": "engine/src/tools/mod.rs",
+   "commits": 12,
+   "fixes": 1,
+   "loc": 712,
+   "lines_changed": 960,
+   "used_by": 15
+  },
+  {
+   "file": "prototype/src/screens/CullMode.tsx",
+   "commits": 14,
+   "fixes": 1,
+   "loc": 587,
+   "lines_changed": 1032,
+   "used_by": 1
+  },
+  {
+   "file": "engine/src/masks/mod.rs",
+   "commits": 8,
+   "fixes": 1,
+   "loc": 958,
+   "lines_changed": 1207,
+   "used_by": 20
+  },
+  {
+   "file": "engine/src/compute.rs",
+   "commits": 13,
+   "fixes": 0,
+   "loc": 555,
+   "lines_changed": 726,
+   "used_by": 17
+  },
+  {
+   "file": "bench/pairs.py",
+   "commits": 14,
+   "fixes": 0,
+   "loc": 477,
+   "lines_changed": 649,
+   "used_by": 0
+  },
+  {
+   "file": "prototype/src/domain/types.ts",
+   "commits": 20,
+   "fixes": 2,
+   "loc": 315,
+   "lines_changed": 359,
+   "used_by": 49
+  },
+  {
+   "file": "prototype/src/screens/WorkMode.tsx",
+   "commits": 10,
+   "fixes": 0,
+   "loc": 545,
+   "lines_changed": 792,
+   "used_by": 1
+  },
+  {
+   "file": "engine/src/taste.rs",
+   "commits": 11,
+   "fixes": 0,
+   "loc": 488,
+   "lines_changed": 609,
+   "used_by": 2
+  },
+  {
+   "file": "prototype/src/data/suggestions.ts",
+   "commits": 18,
+   "fixes": 1,
+   "loc": 298,
+   "lines_changed": 579,
+   "used_by": 11
+  },
+  {
+   "file": "engine/src/auto.rs",
+   "commits": 10,
+   "fixes": 1,
+   "loc": 510,
+   "lines_changed": 654,
+   "used_by": 9
+  }
+ ],
+ "largest": [
+  {
+   "file": "prototype/scripts/shots.mjs",
+   "loc": 1872,
+   "commits": 88
+  },
+  {
+   "file": "engine/src/cull.rs",
+   "loc": 1507,
+   "commits": 43
+  },
+  {
+   "file": "prototype/src/screens/Cull.tsx",
+   "loc": 1246,
+   "commits": 59
+  },
+  {
+   "file": "engine/src/library/places.rs",
+   "loc": 1245,
+   "commits": 4
+  },
+  {
+   "file": "prototype/src/styles.css",
+   "loc": 1209,
+   "commits": 93
+  },
+  {
+   "file": "engine/src/pipeline.rs",
+   "loc": 1195,
+   "commits": 11
+  },
+  {
+   "file": "engine/src/suggest.rs",
+   "loc": 1172,
+   "commits": 25
+  },
+  {
+   "file": "engine/src/recipe.rs",
+   "loc": 1152,
+   "commits": 12
+  },
+  {
+   "file": "engine/src/denoise.rs",
+   "loc": 1146,
+   "commits": 17
+  },
+  {
+   "file": "engine/src/commands.rs",
+   "loc": 1119,
+   "commits": 47
+  },
+  {
+   "file": "cli/src/main.rs",
+   "loc": 972,
+   "commits": 43
+  },
+  {
+   "file": "engine/src/library/import.rs",
+   "loc": 962,
+   "commits": 26
+  },
+  {
+   "file": "prototype/scripts/live.mjs",
+   "loc": 961,
+   "commits": 76
+  },
+  {
+   "file": "engine/src/masks/mod.rs",
+   "loc": 958,
+   "commits": 8
+  },
+  {
+   "file": "prototype/src/screens/Import.tsx",
+   "loc": 935,
+   "commits": 33
+  },
+  {
+   "file": "engine/src/export.rs",
+   "loc": 873,
+   "commits": 16
+  },
+  {
+   "file": "prototype/src/data/live.ts",
+   "loc": 821,
+   "commits": 44
+  },
+  {
+   "file": "engine/src/effects.rs",
+   "loc": 794,
+   "commits": 2
+  },
+  {
+   "file": "engine/src/jobs/kinds.rs",
+   "loc": 785,
+   "commits": 14
+  },
+  {
+   "file": "engine/src/google_drive.rs",
+   "loc": 733,
+   "commits": 1
+  },
+  {
+   "file": "engine/src/tools/masks.rs",
+   "loc": 725,
+   "commits": 3
+  },
+  {
+   "file": "engine/src/meter.rs",
+   "loc": 724,
+   "commits": 4
+  },
+  {
+   "file": "engine/src/tools/mod.rs",
+   "loc": 712,
+   "commits": 12
+  },
+  {
+   "file": "engine/src/library/jobs.rs",
+   "loc": 678,
+   "commits": 15
+  },
+  {
+   "file": "engine/src/presets.rs",
+   "loc": 664,
+   "commits": 4
+  }
+ ],
+ "wide": [
+  {
+   "file": "engine/src/lib.rs",
+   "exports": 91,
+   "loc": 632
+  },
+  {
+   "file": "prototype/src/data/live.ts",
+   "exports": 71,
+   "loc": 821
+  },
+  {
+   "file": "engine/src/pipeline.rs",
+   "exports": 50,
+   "loc": 1195
+  },
+  {
+   "file": "engine/src/denoise.rs",
+   "exports": 45,
+   "loc": 1146
+  },
+  {
+   "file": "engine/src/cull.rs",
+   "exports": 43,
+   "loc": 1507
+  },
+  {
+   "file": "engine/src/recipe.rs",
+   "exports": 41,
+   "loc": 1152
+  },
+  {
+   "file": "prototype/src/domain/types.ts",
+   "exports": 40,
+   "loc": 315
+  },
+  {
+   "file": "engine/src/library/mod.rs",
+   "exports": 37,
+   "loc": 645
+  },
+  {
+   "file": "engine/src/library/jobs.rs",
+   "exports": 34,
+   "loc": 678
+  },
+  {
+   "file": "engine/src/analyzers/mod.rs",
+   "exports": 32,
+   "loc": 352
+  },
+  {
+   "file": "engine/src/library/places.rs",
+   "exports": 32,
+   "loc": 1245
+  },
+  {
+   "file": "bench/taste_judge.py",
+   "exports": 31,
+   "loc": 431
+  },
+  {
+   "file": "engine/src/google_drive.rs",
+   "exports": 31,
+   "loc": 733
+  },
+  {
+   "file": "bench/score.py",
+   "exports": 30,
+   "loc": 663
+  },
+  {
+   "file": "engine/src/masks/mod.rs",
+   "exports": 29,
+   "loc": 958
+  },
+  {
+   "file": "engine/src/library/runs.rs",
+   "exports": 28,
+   "loc": 391
+  },
+  {
+   "file": "bench/taste_tune.py",
+   "exports": 26,
+   "loc": 617
+  },
+  {
+   "file": "engine/src/naming/mod.rs",
+   "exports": 25,
+   "loc": 541
+  },
+  {
+   "file": "prototype/src/data/export.ts",
+   "exports": 25,
+   "loc": 186
+  },
+  {
+   "file": "engine/src/analyzers/eyes.rs",
+   "exports": 24,
+   "loc": 501
+  },
+  {
+   "file": "engine/src/compute.rs",
+   "exports": 24,
+   "loc": 555
+  },
+  {
+   "file": "engine/src/providers/ollama.rs",
+   "exports": 24,
+   "loc": 617
+  },
+  {
+   "file": "prototype/src/data/backups.ts",
+   "exports": 24,
+   "loc": 205
+  },
+  {
+   "file": "bench/cull_taste.py",
+   "exports": 23,
+   "loc": 412
+  },
+  {
+   "file": "bench/denoise/lab.py",
+   "exports": 23,
+   "loc": 298
+  }
+ ],
+ "thin": [
+  {
+   "file": "prototype/src/components/ui/checkbox.tsx",
+   "loc": 14,
+   "wraps": "prototype/src/lib/utils.ts",
+   "used_by": 9
+  },
+  {
+   "file": "prototype/src/components/ui/popover.tsx",
+   "loc": 14,
+   "wraps": "prototype/src/lib/utils.ts",
+   "used_by": 4
+  },
+  {
+   "file": "prototype/src/components/ui/switch.tsx",
+   "loc": 15,
+   "wraps": "prototype/src/lib/utils.ts",
+   "used_by": 4
+  },
+  {
+   "file": "prototype/src/data/jobs.ts",
+   "loc": 30,
+   "wraps": "prototype/src/data/poll.ts",
+   "used_by": 4
+  },
+  {
+   "file": "prototype/src/components/ui/tooltip.tsx",
+   "loc": 14,
+   "wraps": "prototype/src/lib/utils.ts",
+   "used_by": 3
+  },
+  {
+   "file": "prototype/src/ui/Empty.tsx",
+   "loc": 14,
+   "wraps": "prototype/src/ui/emptyArt.ts",
+   "used_by": 3
+  },
+  {
+   "file": "prototype/src/components/ui/toggle-group.tsx",
+   "loc": 23,
+   "wraps": "prototype/src/lib/utils.ts",
+   "used_by": 1
+  }
+ ],
+ "externals": [
+  {
+   "package": "numpy",
+   "files": 57,
+   "components": 2,
+   "mostly_in": [
+    "bench/",
+    "scripts/"
+   ]
+  },
+  {
+   "package": "PIL",
+   "files": 37,
+   "components": 2,
+   "mostly_in": [
+    "bench/",
+    "app/"
+   ]
+  },
+  {
+   "package": "vite",
+   "files": 18,
+   "components": 2,
+   "mostly_in": [
+    "prototype/scripts/",
+    "prototype/"
+   ]
+  },
+  {
+   "package": "torch",
+   "files": 11,
+   "components": 2,
+   "mostly_in": [
+    "bench/",
+    "scripts/"
+   ]
+  },
+  {
+   "package": "transformers",
+   "files": 4,
+   "components": 2,
+   "mostly_in": [
+    "bench/",
+    "scripts/"
+   ]
+  },
+  {
+   "package": "onnxruntime",
+   "files": 2,
+   "components": 2,
+   "mostly_in": [
+    "bench/",
+    "scripts/"
+   ]
+  },
+  {
+   "package": "react",
+   "files": 103,
+   "components": 1,
+   "mostly_in": [
+    "prototype/src/"
+   ]
+  },
+  {
+   "package": "lucide-react",
+   "files": 53,
+   "components": 1,
+   "mostly_in": [
+    "prototype/src/"
+   ]
+  },
+  {
+   "package": "sonner",
+   "files": 23,
+   "components": 1,
+   "mostly_in": [
+    "prototype/src/"
+   ]
+  },
+  {
+   "package": "playwright",
+   "files": 17,
+   "components": 1,
+   "mostly_in": [
+    "prototype/scripts/"
+   ]
+  },
+  {
+   "package": "radix-ui",
+   "files": 13,
+   "components": 1,
+   "mostly_in": [
+    "prototype/src/"
+   ]
+  },
+  {
+   "package": "onnx",
+   "files": 5,
+   "components": 1,
+   "mostly_in": [
+    "scripts/"
+   ]
+  },
+  {
+   "package": "react-dom",
+   "files": 3,
+   "components": 1,
+   "mostly_in": [
+    "prototype/src/"
+   ]
+  },
+  {
+   "package": "@tauri-apps/api",
+   "files": 2,
+   "components": 1,
+   "mostly_in": [
+    "prototype/src/"
+   ]
+  },
+  {
+   "package": "lightgbm",
+   "files": 2,
+   "components": 1,
+   "mostly_in": [
+    "bench/"
+   ]
+  },
+  {
+   "package": "rawpy",
+   "files": 2,
+   "components": 1,
+   "mostly_in": [
+    "bench/"
+   ]
+  }
+ ],
+ "caveats": [
+  "No import parser for .sh: those files count for size and history only."
+ ]
+}

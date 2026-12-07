@@ -16,6 +16,7 @@ import { finishShoot } from "../data/prepare";
 import { openSettings } from "../settings/Settings";
 import { go } from "../router";
 import { Kbd } from "./kit";
+import { errorText } from '../data/errors';
 
 export function FinishShoot({
   shootId,
@@ -45,7 +46,7 @@ export function FinishShoot({
         },
       );
     } catch (e) {
-      toast(`Couldn’t finish: ${String(e).replace(/^Error: /, "")}`, {
+      toast(`Couldn’t finish: ${errorText(e)}`, {
         id: "argus",
       });
     } finally {

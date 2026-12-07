@@ -2,7 +2,7 @@
 //!
 //! `argus serve` (HTTP) and the Tauri app (`invoke`) both call [`dispatch`]. Every tool
 //! in [`crate::tools`] is a command under its own name (`list_shoots`, `import_folder`,
-//! `cull_shoot`, ...), so the UI, the Agent and MCP share one implementation. A few
+//! `cull_shoot`, ...), so the UI, the CLI and MCP share one implementation. A few
 //! commands exist only for the UI, because the person, not a model, is acting, and one
 //! tells the UI which AI Providers there are:
 //!

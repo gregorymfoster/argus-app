@@ -9,8 +9,8 @@
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
 import { spawn } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { cpSync, mkdirSync } from 'node:fs';
+import { scratchDir } from './scratch.mjs';
 import { join } from 'node:path';
 
 const [source, editId] = process.argv.slice(2);
@@ -21,7 +21,7 @@ if (!editId) {
 const bin = process.env.ARGUS_BIN ?? new URL('../../target/fast/argus', import.meta.url).pathname;
 const out = new URL('../out/release-shots/', import.meta.url).pathname;
 mkdirSync(out, { recursive: true });
-const library = join(mkdtempSync(join(tmpdir(), 'argus-release-shots-')), 'lib');
+const library = join(scratchDir('release-shots'), 'lib');
 cpSync(source, library, { recursive: true });
 
 const bridge = spawn(bin, ['serve', '--library', library, '--port', '7869'], {

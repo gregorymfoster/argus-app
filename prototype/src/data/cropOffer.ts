@@ -5,9 +5,10 @@
 
 import { useMemo } from 'react';
 import { toast } from 'sonner';
-import { acceptMany, dismissSuggestion, useShootTakes } from './suggestions';
-import { undoBatch } from './batches';
+import { dismissSuggestion, useShootTakes } from './suggestions';
+import type { Action } from '../store/library';
 import type { Suggestion } from '../domain/types';
+import { errorText } from './errors';
 
 /** The start of an offer's title (`crop_offer::PREFIX`). */
 const CROP_LIKE = 'Crop like ';
@@ -35,20 +36,13 @@ export function useCropOffers(): CropOffers {
 const refreshTakes = () => window.dispatchEvent(new Event('argus:suggestions'));
 /** A toast for a step the engine refused, and the takes read again to show where things stand. */
 const failed = (what: string) => (e: unknown) => {
-  toast(`${what} failed: ${String(e).replace(/^Error: /, '')}`, { id: 'argus' });
+  toast(`${what} failed: ${errorText(e)}`, { id: 'argus' });
   refreshTakes();
 };
 
 /** Accept every offer as one Undo: each frame gets only the crop. */
-export function acceptCropOffers(list: Suggestion[]) {
-  if (!list.length) return;
-  void acceptMany(list).then(({ batch }) => {
-    refreshTakes();
-    toast(list.length === 1 ? 'Crop accepted' : `Crop accepted on ${list.length} Photos`, {
-      id: 'argus',
-      action: batch == null ? undefined : { label: 'Undo', onClick: () => void undoBatch(batch).then(refreshTakes, failed('Undo')) },
-    });
-  }, failed('Crop'));
+export function acceptCropOffers(list: Suggestion[], dispatch: (a: Action) => void) {
+  if (list.length) dispatch({ type: 'suggestion/accept', takes: list, label: list.length === 1 ? 'Crop accepted' : `Crop accepted on ${list.length} Photos` });
 }
 
 /** Not for these: dismiss every offer, so the same crop isn't offered to them again. */

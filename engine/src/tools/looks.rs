@@ -145,7 +145,7 @@ impl Tools {
             }
             "list_looks" => {
                 let a: ShootArg = parse(args)?;
-                shoot_photos(&lib, a.shoot_id)?;
+                lib.shoot_photos(a.shoot_id)?;
                 one(lib.looks(a.shoot_id)?)
             }
             "set_look" => {
@@ -154,7 +154,7 @@ impl Tools {
             }
             "remove_look" => {
                 let a: RemoveLook = parse(args)?;
-                let under = photos_under(&lib, a.shoot_id, &a.look_id)?;
+                let under = lib.photos_under_look(a.shoot_id, &a.look_id)?;
                 let batch = batch_or(&mut lib, batch, "Remove Look")?;
                 for &id in &under {
                     let mut r = lib.current_recipe(id)?;
@@ -324,22 +324,8 @@ fn assign_look(lib: &mut Library, ids: &[PhotoId], look: &str, batch: BatchId) -
     Ok(())
 }
 
-fn picks_or_all(lib: &Library, shoot: ShootId) -> Result<Vec<PhotoId>> {
-    let photos = shoot_photos(lib, shoot)?;
-    let picks: Vec<PhotoId> = photos
-        .iter()
-        .filter(|p| p.verdict == Verdict::Pick)
-        .map(|p| p.id)
-        .collect();
-    Ok(if picks.is_empty() {
-        photos.iter().map(|p| p.id).collect()
-    } else {
-        picks
-    })
-}
-
 fn set_look(lib: &mut Library, a: SetLook, batch: Option<BatchId>) -> Result<Vec<Part>> {
-    let photos = shoot_photos(lib, a.shoot_id)?;
+    let photos = lib.shoot_photos(a.shoot_id)?;
     let looks = lib.looks(a.shoot_id)?;
     let existing = match &a.look_id {
         Some(id) => Some(looks.iter().find(|l| &l.id == id).cloned().ok_or_else(|| {
@@ -389,72 +375,20 @@ fn set_look(lib: &mut Library, a: SetLook, batch: Option<BatchId>) -> Result<Vec
             }
             ids
         }
-        None if created => picks_or_all(lib, a.shoot_id)?,
+        None if created => lib.picks_or_all(a.shoot_id)?,
         None => Vec::new(),
     };
     let batch = batch_or(lib, batch, &format!("Look: {}", look.name))?;
     lib.save_look(a.shoot_id, &look, Some(batch))?;
     assign_look(lib, &targets, &look.id, batch)?;
-    let under = photos_under(lib, a.shoot_id, &look.id)?;
+    let under = lib.photos_under_look(a.shoot_id, &look.id)?;
     one(
         json!({ "batch_id": batch, "look": look, "created": created, "applied_to": targets, "photos_under_look": under }),
     )
 }
 
-fn photos_under(lib: &Library, shoot: ShootId, look: &str) -> Result<Vec<PhotoId>> {
-    let mut out = Vec::new();
-    for p in shoot_photos(lib, shoot)? {
-        if lib.current_recipe(p.id)?.look.as_deref() == Some(look) {
-            out.push(p.id);
-        }
-    }
-    Ok(out)
-}
-
-/// What Sync to Look would do for `photo_id`, without saving: the Look as it will be, whether
-/// it is new, and every Photo it will reach (the source included).
-pub(crate) struct Synced {
-    pub photo: Photo,
-    pub look: Look,
-    pub created: bool,
-    pub under: Vec<PhotoId>,
-}
-
-pub(crate) fn synced(lib: &Library, photo_id: PhotoId) -> Result<Synced> {
-    let photo = lib.find_photo(photo_id)?;
-    let r = lib.current_recipe(photo.id)?;
-    let looks = lib.looks(photo.shoot_id)?;
-    let current = r
-        .look
-        .as_ref()
-        .and_then(|id| looks.iter().find(|l| &l.id == id))
-        .or(looks.first())
-        .cloned();
-    let created = current.is_none();
-    let mut look = current.unwrap_or_else(|| Look {
-        id: "shoot-look".into(),
-        name: "Shoot Look".into(),
-        adjust: Default::default(),
-    });
-    look.adjust = look.adjust.plus(&r.global).clamped();
-    let mut under = if created {
-        picks_or_all(lib, photo.shoot_id)?
-    } else {
-        photos_under(lib, photo.shoot_id, &look.id)?
-    };
-    if !under.contains(&photo.id) {
-        under.insert(0, photo.id);
-    }
-    Ok(Synced {
-        photo,
-        look,
-        created,
-        under,
-    })
-}
-
 fn sync_to_look(lib: &mut Library, a: SyncToLook, batch: Option<BatchId>) -> Result<Vec<Part>> {
-    let s = synced(lib, a.photo_id)?;
+    let s = lib.sync_to_look_plan(a.photo_id)?;
     if a.dry_run {
         return one(json!({ "look": s.look, "created": s.created, "photos_under_look": s.under }));
     }
@@ -483,7 +417,7 @@ fn sync_to_look(lib: &mut Library, a: SyncToLook, batch: Option<BatchId>) -> Res
             .collect();
         assign_look(lib, &others, &look.id, batch)?;
     }
-    let under = photos_under(lib, photo.shoot_id, &look.id)?;
+    let under = lib.photos_under_look(photo.shoot_id, &look.id)?;
     one(
         json!({ "batch_id": batch, "look": look, "created": s.created, "photos_under_look": under }),
     )
@@ -498,7 +432,7 @@ fn paste_settings(
     batch: Option<BatchId>,
 ) -> Result<Vec<Part>> {
     let groups = crate::paste::groups(a.groups.as_deref())?;
-    let next = pasted(lib, a.from, &a.photo_ids, &groups)?;
+    let next = crate::paste::pasted(lib, a.from, &a.photo_ids, &groups)?;
     let src = lib.find_photo(a.from)?;
     let batch = batch_or(
         lib,
@@ -514,42 +448,6 @@ fn paste_settings(
         );
     }
     one(json!({ "batch_id": batch, "versions": versions, "groups": groups }))
-}
-
-/// What pasting `groups` of `from`'s settings writes on each of `ids` (the source left out):
-/// what `paste_settings` saves and the Apply popover draws.
-pub(crate) fn pasted(
-    lib: &Library,
-    from: PhotoId,
-    ids: &[PhotoId],
-    groups: &[&str],
-) -> Result<Vec<(PhotoId, Recipe)>> {
-    if groups.is_empty() {
-        return Err(Error("choose at least one settings group".into()));
-    }
-    let src_photo = lib.find_photo(from)?;
-    let src = lib.current_recipe(src_photo.id)?;
-    let mut next = Vec::new();
-    for &id in ids.iter().filter(|&&id| id != from) {
-        let photo = lib.find_photo(id)?;
-        let own = lib.current_recipe(id)?;
-        let same_look = src.look == own.look && src_photo.shoot_id == photo.shoot_id;
-        let mut r = if same_look || (src.look.is_none() && own.look.is_none()) {
-            crate::paste::paste(&src, &own, groups)?
-        } else {
-            let mut flat = lib.with_look(&photo, &own)?;
-            flat.look = None;
-            crate::paste::paste(&lib.with_look(&src_photo, &src)?, &flat, groups)?
-        };
-        r.global = r.global.clamped();
-        next.push((id, r));
-    }
-    if next.is_empty() {
-        return Err(Error(
-            "paste onto at least one Photo other than the source".into(),
-        ));
-    }
-    Ok(next)
 }
 
 #[derive(Deserialize)]

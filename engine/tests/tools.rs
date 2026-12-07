@@ -74,6 +74,49 @@ fn every_tool_has_an_object_schema_and_a_unique_name() {
     }
 }
 
+/// docs/mcp.md's tool table is what an MCP user reads: every tool the server offers is in it,
+/// and it names no tool that is gone (7 tools were missing on 2026-12-04).
+#[test]
+fn the_mcp_doc_lists_every_tool_and_no_other() {
+    let doc =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/mcp.md")).unwrap();
+    let specs = Tools::specs();
+    let missing: Vec<_> = specs
+        .iter()
+        .map(|s| s.name)
+        .filter(|n| !doc.contains(&format!("`{n}`")))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "add these tools to docs/mcp.md's table: {missing:?}"
+    );
+    let table = doc
+        .split("## The tools")
+        .nth(1)
+        .expect("docs/mcp.md has a ## The tools table");
+    let gone: Vec<_> = table
+        .lines()
+        .filter(|l| l.starts_with("| `"))
+        .flat_map(|l| {
+            l.split('|')
+                .nth(1)
+                .unwrap_or("")
+                .split('/')
+                .map(|c| c.trim().trim_matches('`').to_string())
+        })
+        .filter(|n| {
+            !n.is_empty()
+                && !n.contains('.')
+                && !n.contains(' ')
+                && !specs.iter().any(|s| s.name == n)
+        })
+        .collect();
+    assert!(
+        gone.is_empty(),
+        "docs/mcp.md lists tools the server no longer has: {gone:?}"
+    );
+}
+
 #[test]
 fn list_and_preview() {
     let (_tmp, tools) = library(3);

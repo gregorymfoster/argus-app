@@ -77,7 +77,7 @@ pub fn preview_within(
     match change {
         Change::Paste { from, groups } => {
             let groups = crate::paste::groups(groups.as_deref())?;
-            for (id, r) in crate::tools::pasted(lib, *from, ids, &groups)? {
+            for (id, r) in crate::paste::pasted(lib, *from, ids, &groups)? {
                 items.push(item(lib, id, Some(r))?);
             }
         }
@@ -87,7 +87,7 @@ pub fn preview_within(
             }
         }
         Change::SyncLook { from } => {
-            let s = crate::tools::synced(lib, *from)?;
+            let s = lib.sync_to_look_plan(*from)?;
             for &id in ids.iter().filter(|&&id| id != *from) {
                 // As it will render: the new Look under its own sliders.
                 let mut r = lib.current_recipe(id)?;
@@ -167,8 +167,8 @@ fn frame(
         Some(r) => r,
         None => {
             let own = lib.current_recipe(p.id)?;
-            let input = crate::tools::auto_input(lib, p, &own)?;
-            let mut r = crate::tools::auto_from(p, &input)?;
+            let input = crate::auto::auto_input(lib, p, &own)?;
+            let mut r = crate::auto::auto_from(p, &input)?;
             // As auto_edit does when it saves.
             denoise = crate::denoise::auto_fill(lib, p, &mut r)?;
             r

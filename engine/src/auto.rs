@@ -5,9 +5,10 @@
 //! Correction and crop, and sets the sliders Lightroom's Auto sets: Exposure, Contrast,
 //! Highlights, Shadows, Whites, Blacks and Vibrance, plus white balance (Temp, Tint) the
 //! way Lightroom's "Auto" white balance does. Every other setting (HSL, Masks, crop, the
-//! Look) is kept, so Auto is a starting point the person, Suggestions and the Agent can
-//! build on.
+//! Look) is kept, so Auto is a starting point the person, Suggestions and an MCP client
+//! can build on.
 
+use crate::library::{Library, Photo, PhotoId};
 use crate::recipe::{Adjust, Recipe};
 use crate::{Result, RgbImage};
 use serde::Deserialize;
@@ -408,6 +409,85 @@ impl Stats {
         }
         1.0
     }
+}
+
+/// What Auto needs to measure a Photo, read from the Library: its Recipe over its Look with
+/// Auto's sliders and Quick fixes cleared, its Masks and the Edit head's input.
+pub(crate) struct AutoInput {
+    /// The Photo's Recipe without its Quick fixes, and those fixes ([`crate::quick_fixes`]).
+    own: Recipe,
+    kept: Vec<(String, f64)>,
+    base: Recipe,
+    masks: Option<std::sync::Arc<crate::masks::Analysis>>,
+    head: Option<HeadInput>,
+    /// Faces and sky, for choosing Quick fixes.
+    scene: Option<std::sync::Arc<crate::masks::Analysis>>,
+    /// Add the Quick fixes the Photo needs (Greg, 2026-11-02). On by default.
+    pub fixes: bool,
+}
+
+pub(crate) fn auto_input(lib: &Library, p: &Photo, own: &Recipe) -> Result<AutoInput> {
+    let (own, kept) = crate::quick_fixes::strip(own)?;
+    let base = lib.with_look(p, &cleared(&own))?;
+    let masks = crate::render::masks_for(lib, p, &base);
+    let head = head_input(lib, p);
+    let scene = match head.as_ref().and_then(|h| h.analysis.clone()) {
+        Some(a) => Some(a),
+        None => crate::render::analysis(lib, p).ok(),
+    };
+    Ok(AutoInput {
+        own,
+        kept,
+        base,
+        masks,
+        head,
+        scene,
+        fixes: true,
+    })
+}
+
+/// Auto for a Photo: its sliders and the Quick fixes it needs on its Recipe, the sliders
+/// and fixes remembered per Photo and Recipe so the Apply popover's preview and the Apply
+/// after it measure each Photo once.
+pub(crate) fn auto_from(p: &Photo, input: &AutoInput) -> Result<Recipe> {
+    use crate::quick_fixes::Pick;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    type Memo = HashMap<(PhotoId, String), (crate::recipe::Adjust, Vec<Pick>)>;
+    static MEMO: std::sync::OnceLock<Mutex<Memo>> = std::sync::OnceLock::new();
+    let memo = MEMO.get_or_init(Default::default);
+    // The preview path tells two Libraries' Photo 1 apart (the app can switch Libraries, and
+    // tests run many in one process).
+    let key = (
+        p.id,
+        format!("{}|{}", p.preview.display(), input.base.to_value()),
+    );
+    let hit = memo.lock().unwrap().get(&key).cloned();
+    // The Look's sliders sit under Auto's, as they do under the person's.
+    let render = |s: &crate::recipe::Adjust| {
+        let r = Recipe {
+            global: input.base.global.plus(s),
+            ..input.base.clone()
+        };
+        crate::render::render_photo(p, &r, Some(MEASURE_EDGE), input.masks.clone())
+    };
+    let (auto, picks) = match hit {
+        Some(a) => a,
+        None => {
+            let a = auto_adjust_for(render, p.kind == "raw", input.head.as_ref())?;
+            // What the Photo needs, read off it as Auto left it.
+            let picks = crate::quick_fixes::pick(&render(&a)?, input.scene.as_deref(), &a);
+            let mut m = memo.lock().unwrap();
+            if m.len() > 4096 {
+                m.clear();
+            }
+            m.insert(key, (a.clone(), picks.clone()));
+            (a, picks)
+        }
+    };
+    let r = applied(&input.own, &auto);
+    let picks: &[Pick] = if input.fixes { &picks } else { &[] };
+    crate::quick_fixes::add(r, &input.kept, picks)
 }
 
 #[cfg(test)]

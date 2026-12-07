@@ -1,6 +1,6 @@
-// Backup places: copies of the Library on another disk or in the Google Drive or iCloud
-// Drive folder (engine/src/library/places.rs, the backup tools, ADR 0017). In the dummy
-// prototype these return sample places.
+// Backup places: copies of the Library on another disk, in a cloud app's folder, or in
+// Google Drive through Argus's own sign-in (engine/src/library/places.rs, the backup tools,
+// ADR 0017 and 0020). In the dummy prototype these return sample places.
 
 import { call } from './backend';
 import { LIVE } from './live';
@@ -40,6 +40,8 @@ export interface Place {
   history: BackupRun[];
   photos_in: number;
   waiting: number;
+  /** Set for a place Argus uploads to itself through Google sign-in (ADR 0020). */
+  google_drive?: { account: string } | null;
   status: 'up to date' | 'backing up' | 'waiting' | 'not connected' | 'failed' | 'never run';
 }
 
@@ -82,8 +84,8 @@ let demo: Place[] = [
     photos_in: 1180, waiting: 0, status: 'up to date',
   },
   {
-    id: 'google-drive', name: 'Google Drive', folder: '/Users/greg/Library/CloudStorage/GoogleDrive-greg@example.com/My Drive', copies: 'originals', include_elsewhere: false, when: 'daily', keep_snapshots: 30, verify_monthly: true,
-    copy_dir: '/Users/greg/Library/CloudStorage/GoogleDrive-greg@example.com/My Drive/Argus-Backup/library', kind: 'google_drive', available: true, free_bytes: 1400 * GB,
+    id: 'google-drive', name: 'Google Drive', folder: '', copies: 'originals', include_elsewhere: false, when: 'daily', keep_snapshots: 30, verify_monthly: true,
+    copy_dir: 'Argus-Backup/library', kind: 'google_drive', available: true, free_bytes: 1400 * GB, google_drive: { account: 'greg@example.com' },
     last_ok: '2026-11-02T16:58:00Z', last_verified: null, last_error: null, bytes: 59.6 * GB, files: 1181,
     history: [hist('2026-11-02T16:58:00Z', 'Scheduled', 212, 9.8 * GB, 95)],
     photos_in: 1180, waiting: 0, status: 'up to date',
@@ -102,16 +104,74 @@ const demoFound: Found[] = [
   { name: 'Samsung T7', folder: '/Volumes/Samsung-T7', kind: 'external_disk', free_bytes: 1070 * GB, in_use: true, note: null },
 ];
 
-const demoPlaces = (): Places => ({ places: demo, photos: 1412, two_copies: 1180, one_copy: 1180 });
+/** Argus's own Google sign-in (google_drive_status): which accounts are signed in, and a
+ * sign-in in progress in the browser. `configured` is false in a build without it. */
+export interface DriveStatus {
+  configured: boolean;
+  accounts: string[];
+  waiting: boolean;
+  waited_s: number | null;
+  auth_url: string | null;
+  error: string | null;
+  account: string | null;
+}
+
+let demoDrive: DriveStatus = { configured: true, accounts: ['greg@example.com'], waiting: false, waited_s: null, auth_url: null, error: null, account: null };
+export const driveStatus = () => (LIVE ? call<DriveStatus>('google_drive_status') : Promise.resolve(demoDrive));
+/** Opens Google's page in the browser; poll [`driveStatus`] for the result. */
+export function driveConnect() {
+  if (LIVE) return call<{ auth_url: string }>('google_drive_connect', { open: true });
+  demoDrive = { ...demoDrive, waiting: true, waited_s: 0 };
+  setTimeout(() => (demoDrive = { ...demoDrive, waiting: false, accounts: ['greg@example.com'], account: 'greg@example.com' }), 1200);
+  return Promise.resolve({ auth_url: 'https://accounts.google.com/' });
+}
+export function driveDisconnect(account: string) {
+  if (LIVE) return call<DriveStatus>('google_drive_disconnect', { account });
+  demoDrive = { ...demoDrive, accounts: demoDrive.accounts.filter((a) => a !== account) };
+  return Promise.resolve(demoDrive);
+}
+
+// A Drive place is connected while its account is signed in, as in the engine.
+const demoPlaces = (): Places => ({
+  places: demo.map((p) => (p.google_drive && !demoDrive.accounts.includes(p.google_drive.account) ? { ...p, available: false, status: 'not connected' } : p)),
+  photos: 1412,
+  two_copies: 1180,
+  one_copy: 1180,
+});
 
 export const backupPlaces = () => (LIVE ? call<Places>('backup_places') : Promise.resolve(demoPlaces()));
 export const findBackupPlaces = () => (LIVE ? call<Found[]>('find_backup_places') : Promise.resolve(demoFound));
-export const estimateBackup = (folder: string, copies: Copies, include_elsewhere: boolean) =>
-  LIVE ? call<Estimate>('estimate_backup', { folder, copies, include_elsewhere }) : Promise.resolve({ files: 1413, bytes: 59.6 * GB, free_bytes: 610 * GB, secs: 150, fits: true });
+/** Where a backup goes: a folder, or a signed-in Google account's Drive. */
+export type Target = { folder: string } | { google_drive_account: string };
 
-export function addBackupPlace(a: { folder: string; name?: string; copies: Copies; when: When; include_elsewhere: boolean; run: boolean }) {
+export const estimateBackup = (to: Target, copies: Copies, include_elsewhere: boolean) =>
+  LIVE
+    ? call<Estimate>('estimate_backup', { ...to, copies, include_elsewhere })
+    : Promise.resolve('folder' in to ? { files: 1413, bytes: 59.6 * GB, free_bytes: 610 * GB, secs: 150, fits: true } : { files: 722, bytes: 73.4 * GB, free_bytes: 1600 * GB, secs: 12000, fits: true });
+
+export function addBackupPlace(a: Target & { name?: string; copies: Copies; when: When; include_elsewhere: boolean; run: boolean }) {
   if (LIVE) return call<{ place: Place }>('add_backup_place', a);
-  const p: Place = { ...demo[0], id: a.name?.toLowerCase().replace(/\W+/g, '-') ?? 'new', name: a.name ?? 'New', folder: a.folder, copies: a.copies, when: a.when, include_elsewhere: a.include_elsewhere, history: [], last_ok: null, photos_in: 0, waiting: 1412, status: 'never run', bytes: 0, files: 0 };
+  const drive = 'google_drive_account' in a ? { account: a.google_drive_account } : null;
+  const folder = 'folder' in a ? a.folder : '';
+  const p: Place = {
+    ...demo[0],
+    id: a.name?.toLowerCase().replace(/\W+/g, '-') ?? 'new',
+    name: a.name ?? 'New',
+    folder,
+    kind: drive ? 'google_drive' : demo[0].kind,
+    copy_dir: drive ? 'Argus-Backup/library' : `${folder}/Argus-Backup/library`,
+    google_drive: drive,
+    copies: a.copies,
+    when: a.when,
+    include_elsewhere: a.include_elsewhere,
+    history: [],
+    last_ok: null,
+    photos_in: 0,
+    waiting: 1412,
+    status: 'never run',
+    bytes: 0,
+    files: 0,
+  };
   demo = [...demo, p];
   return Promise.resolve({ place: p });
 }

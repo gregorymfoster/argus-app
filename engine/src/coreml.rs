@@ -3,11 +3,15 @@
 //! test checks against and the fallback when Core ML can't load or run.
 //!
 //! A model ships as an `.mlpackage` embedded in the binary. On first use it is written to
-//! the temp folder, compiled for this Mac (a few seconds) and kept there under a hash of its
-//! bytes, so later launches load the compiled model straight away and a new model never
-//! meets an old compile. `ARGUS_COREML_UNITS` (all, gpu, ane, cpu) picks the hardware for
+//! `~/Library/Caches/Argus/coreml`, compiled for this Mac (a few seconds) and kept there
+//! under a hash of its bytes, so later launches load the compiled model straight away and a
+//! new model never meets an old compile. A compile is reused only while every file it had
+//! is still there at its size, and one that won't load is compiled again: macOS's temp
+//! cleaner once emptied a compile kept in `$TMPDIR` and left its folder, so Denoise ran on
+//! the CPU for days without saying so (2026-12-05). `ARGUS_COREML_UNITS` (all, gpu, ane, cpu) picks the hardware for
 //! comparisons; the default lets Core ML choose.
 
+use crate::coreml_cache as cache;
 use crate::watchdog::{Gone, Watchdog};
 use crate::{Error, Result};
 use objc2::rc::{autoreleasepool, Retained};
@@ -47,6 +51,14 @@ impl Lazy {
             output,
             model: OnceLock::new(),
         }
+    }
+
+    /// Why the model failed to load, if loading it was tried and failed; never loads it.
+    pub fn failed(&self) -> Option<&str> {
+        self.model
+            .get()
+            .and_then(|m| m.as_ref().err())
+            .map(|e| e.as_str())
     }
 
     /// The model if it has been loaded already; never loads it.
@@ -211,9 +223,41 @@ fn ns_error(e: Retained<NSError>) -> Error {
 }
 
 fn load(files: &[(&str, &[u8])], shape: &[usize], input: &str, output: &str) -> Result<Model> {
-    let compiled = compiled(files)?;
+    let dir = cache::root().join(cache::key(files));
+    let compiled = cache::compiled(&dir, files, compile)?;
+    match open(&compiled, shape, input, output) {
+        Ok(model) => Ok(model),
+        Err(e) => {
+            // A compile that won't load is thrown away and made again, once.
+            crate::debug_log::event(
+                "coreml_recompile",
+                serde_json::json!({ "path": compiled.display().to_string(), "error": e.0 }),
+            );
+            let _ = std::fs::remove_dir_all(&compiled);
+            open(
+                &cache::compiled(&dir, files, compile)?,
+                shape,
+                input,
+                output,
+            )
+        }
+    }
+}
+
+fn compile(package: &Path) -> Result<PathBuf> {
     autoreleasepool(|_| unsafe {
-        let url = NSURL::from_directory_path(&compiled)
+        let url = NSURL::from_directory_path(package)
+            .ok_or_else(|| Error(format!("Core ML: bad path {}", package.display())))?;
+        #[allow(deprecated)]
+        let out = MLModel::compileModelAtURL_error(&url).map_err(ns_error)?;
+        out.to_file_path()
+            .ok_or_else(|| Error("Core ML: compiled model has no path".into()))
+    })
+}
+
+fn open(compiled: &Path, shape: &[usize], input: &str, output: &str) -> Result<Model> {
+    autoreleasepool(|_| unsafe {
+        let url = NSURL::from_directory_path(compiled)
             .ok_or_else(|| Error(format!("Core ML: bad path {}", compiled.display())))?;
         let config = MLModelConfiguration::new();
         config.setComputeUnits(units());
@@ -228,68 +272,6 @@ fn load(files: &[(&str, &[u8])], shape: &[usize], input: &str, output: &str) -> 
             watch: Watchdog::new(),
         })
     })
-}
-
-/// The compiled model (`.mlmodelc`) for this package, compiling it on first use.
-fn compiled(files: &[(&str, &[u8])]) -> Result<PathBuf> {
-    let mut hash = blake3::Hasher::new();
-    for (name, bytes) in files {
-        hash.update(name.as_bytes());
-        hash.update(bytes);
-    }
-    let key = hash.finalize().to_hex();
-    let dir = std::env::temp_dir()
-        .join("argus-coreml")
-        .join(&key.as_str()[..16]);
-    let done = dir.join("model.mlmodelc");
-    if done.is_dir() {
-        return Ok(done);
-    }
-    let io = |e: std::io::Error| Error(format!("Core ML: {e}"));
-    // Each process stages its own copy, so two compiling at once never mix files.
-    let stage = dir.join(format!("stage-{}", std::process::id()));
-    let package = stage.join("model.mlpackage");
-    for (name, bytes) in files {
-        let file = package.join(name);
-        std::fs::create_dir_all(file.parent().unwrap_or(&package)).map_err(io)?;
-        std::fs::write(&file, bytes).map_err(io)?;
-    }
-    let out = autoreleasepool(|_| unsafe {
-        let url = NSURL::from_directory_path(&package)
-            .ok_or_else(|| Error(format!("Core ML: bad path {}", package.display())))?;
-        #[allow(deprecated)]
-        let out = MLModel::compileModelAtURL_error(&url).map_err(ns_error)?;
-        out.to_file_path()
-            .ok_or_else(|| Error("Core ML: compiled model has no path".into()))
-    })?;
-    let mine = stage.join("model.mlmodelc");
-    if std::fs::rename(&out, &mine).is_err() {
-        copy_dir(&out, &mine).map_err(io)?;
-        let _ = std::fs::remove_dir_all(&out);
-    }
-    // Another process may have finished first: theirs is the same model.
-    if std::fs::rename(&mine, &done).is_err() && !done.is_dir() {
-        return Err(Error(format!(
-            "Core ML: could not place {}",
-            done.display()
-        )));
-    }
-    let _ = std::fs::remove_dir_all(&stage);
-    Ok(done)
-}
-
-fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(to)?;
-    for entry in std::fs::read_dir(from)? {
-        let entry = entry?;
-        let target = to.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
-            copy_dir(&entry.path(), &target)?;
-        } else {
-            std::fs::copy(entry.path(), target)?;
-        }
-    }
-    Ok(())
 }
 
 /// An output array as first-major f32, whatever its strides (Core ML may pad rows) and

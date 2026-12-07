@@ -8,6 +8,7 @@ import type { Action } from '../store/library';
 import { TaskProgress } from '../ui/Progress';
 import { LIVE, asPerson } from './live';
 import { FIXES } from '../domain/presets';
+import { errorText } from './errors';
 
 /** A plausible Auto for a demo Photo, stable per id. */
 function demoAuto(id: string): Adjust {
@@ -91,6 +92,6 @@ export function runAuto(ids: string[], recipeOf: (id: string) => Recipe, dispatc
   if (action.type !== 'engine/saved') return finish();
   action.batch.then(
     () => finish(),
-    (e) => (toast.dismiss(PROGRESS), afterDismiss(() => toast.error('Auto failed', { id: DONE, description: String(e).replace(/^Error: /, '') }))),
+    (e) => (toast.dismiss(PROGRESS), afterDismiss(() => toast.error('Auto failed', { id: DONE, description: errorText(e) }))),
   );
 }

@@ -22,6 +22,7 @@ import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Slider } from '@/components/ui/slider';
 import { Select } from '@/components/ui/select';
+import { errorText } from '../data/errors';
 
 function bytes(n: number): string {
   if (n >= 1e9) return `${(n / 1e9).toFixed(1)} GB`;
@@ -100,7 +101,7 @@ async function reveal(folder: string) {
   try {
     await call('reveal', { path: folder });
   } catch (e) {
-    toast(`Couldn't show the folder: ${String(e).replace(/^Error: /, '')}`, { id: 'export-reveal' });
+    toast(`Couldn't show the folder: ${errorText(e)}`, { id: 'export-reveal' });
   }
 }
 
@@ -199,7 +200,7 @@ async function sendTo(to: keyof typeof APP, paths: string[], album: string) {
     if (LIVE) await call('send_to_photos', { to, paths, album });
     toast(`Sending ${paths.length} to ${APP[to]}, album ${album}`, { id, description: 'Runs in the background, see Work (⌘5)', duration: 6000 });
   } catch (e) {
-    toast(`Couldn't send to ${APP[to]}: ${String((e as Error).message ?? e).replace(/^Error: /, '')}`, { id, duration: 10000 });
+    toast(`Couldn't send to ${APP[to]}: ${errorText(e)}`, { id, duration: 10000 });
   }
 }
 

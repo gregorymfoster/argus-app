@@ -22,3 +22,7 @@ A Backup place may name a signed-in Google account (`google_drive: {account}`) i
 - **Each person brings their own OAuth client,** as Google Photos export does. That takes ten minutes in Google Cloud's console, and almost nobody would finish it.
 - **The full `drive` scope.** It would let Argus read a Drive folder the person made. It also means a security review, and it gives Argus access to everything in their Drive.
 - **Only the Drive desktop app (ADR 0017 alone).** That stays, and it is still the choice for people who already sync. It can't tell when Google has actually uploaded a file, though, and it uses a second copy's worth of local disk while the upload waits.
+
+## Settings (2026-12-01)
+
+Greg approved the mockup ("Build it as mocked", 2026-12-01). Settings › Storage and backup › Add a backup lists Google Drive first when the build has the OAuth client: before sign-in it explains the drive.file scope and offers "Sign in with Google…"; after, Copies, Runs and a first-backup estimate from Drive's quota at an assumed 6 MB/s upload (**Proposed**). A Drive place whose account is signed out says "sign in again", that nothing in Drive was touched, and offers the sign-in; a signed-in one offers "Sign out of Google".

@@ -622,12 +622,29 @@ fn a_bad_upload_goes_to_the_bin_and_up_again_and_a_full_drive_stops_before_start
 
     // Drive is full: nothing goes up, and the error says what to do.
     fake.lock().unwrap().limit = Some(1000);
+    // Settings sees it coming: the estimate reads Drive's quota and says it won't fit.
+    let est = dispatch(
+        &tools,
+        "estimate_backup",
+        json!({ "google_drive_account": ME, "copies": "originals" }),
+    )
+    .unwrap();
+    assert_eq!(est["fits"], json!(false), "{est}");
+    assert!(est["free_bytes"].as_u64().unwrap() <= 1000, "{est}");
+    assert!(est["bytes"].as_u64().unwrap() > 1000, "{est}");
     let err = lib
         .run_backup(&p.id, None, false, "First", None, &|_, _| {})
         .unwrap_err();
     assert!(err.0.contains("free some space in Drive"), "{}", err.0);
     assert!(fake.lock().unwrap().uploads.is_empty());
     fake.lock().unwrap().limit = Some(1 << 40);
+    let est = dispatch(
+        &tools,
+        "estimate_backup",
+        json!({ "google_drive_account": ME }),
+    )
+    .unwrap();
+    assert_eq!(est["fits"], json!(true), "{est}");
 
     // One original arrives damaged: it goes to the bin, the run says so, the other counts.
     fake.lock().unwrap().corrupt = Some(".jpg".into());

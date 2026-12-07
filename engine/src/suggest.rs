@@ -668,7 +668,7 @@ fn ask(chat: &dyn Chat, system: &str, msg: Msg) -> Result<Proposals> {
     for attempt in 0..2 {
         // A reply cut off at the length cap gets one more try, told to keep it short.
         let raw = match chat.next(system, &convo) {
-            Err(e) if attempt == 0 && e.0.contains("output tokens without finishing") => {
+            Err(e) if attempt == 0 && e.kind() == crate::ErrorKind::ReplyCutShort => {
                 eprintln!("argus suggest: {e}; asking again for a shorter reply");
                 convo.push(Msg {
                     role: Role::Model,
@@ -1153,9 +1153,7 @@ mod tests {
             let mut n = self.0.lock().unwrap();
             *n += 1;
             if *n == 1 {
-                return Err(Error(
-                    "m ran past 2048 output tokens without finishing its answer".into(),
-                ));
+                return Err(Error::reply_cut_short("m", 2048));
             }
             assert!(convo.last().unwrap().text.contains("too long"));
             Ok(r#"{"suggestions": [{"see": "", "title": "Natural", "why": "", "set": {}, "done": false}]}"#.into())

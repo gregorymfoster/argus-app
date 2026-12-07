@@ -19,6 +19,8 @@ PRIVATE=(
   fixtures/golden
   .claude/skills/bench-report
   docs/blog
+  # The homepage and privacy policy deploy from Hydra; its images may be Greg's photos (2026-12-01).
+  site
 )
 # All of bench/ but the speed baseline, so a new bench script stays private by default.
 KEEP_IN_BENCH=speed-baseline.json

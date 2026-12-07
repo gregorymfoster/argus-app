@@ -9,7 +9,7 @@ status:
     @scripts/progress status
 
 # What the Rust checks depend on: `scripts/cached` skips clippy and tests when none of it changed since they last passed (docs-only changes, re-runs after a failed push). ARGUS_NO_CACHE=1 forces them.
-rust_inputs := "--in Cargo.toml --in Cargo.lock --in engine --in cli --in fixtures --stat fixtures/raw --stat fixtures/raw-a7rv --stat fixtures/bench-raw --key 'rustc -vV' --key 'env | grep -e ^ARGUS_ -e ^RUSTFLAGS | sort'"
+rust_inputs := "--in Cargo.toml --in Cargo.lock --in engine --in cli --in fixtures --in docs/mcp.md --stat fixtures/raw --stat fixtures/raw-a7rv --stat fixtures/bench-raw --key 'rustc -vV' --key 'env | grep -e ^ARGUS_ -e ^RUSTFLAGS | sort'"
 
 # Format, lint and test everything (incl. golden images), plus lock-lint (no lock held across rayon work, docs/agents/concurrency.md).
 # Uses the `fast` profile (release speed, no LTO): a one-file engine edit rebuilds in seconds, not minutes.
@@ -28,6 +28,8 @@ check:
     scripts/cached prototype-npm --in prototype/package.json --in prototype/package-lock.json --out prototype/node_modules -- sh -c 'cd prototype && npm install --no-audit --no-fund --silent'
     scripts/cached typecheck --in prototype/src --in prototype/tsconfig.json --in prototype/package-lock.json --in prototype/vite.config.ts -- sh -c 'cd prototype && npx tsc -b'
     @sh -c 'bad=$(grep -rl "@tauri-apps" prototype/src | grep -vE "prototype/src/data/(backend|shell)[.]ts$"); [ -z "$bad" ] || { echo "seam-lint: only data/backend.ts (engine) and data/shell.ts (app shell) may import @tauri-apps: $bad"; exit 1; }'
+    # Seams point down (AGENTS.md): only the layers above the tool layer may name crate::tools. Domain modules get what they share from the Library or each other.
+    @sh -c 'bad=$(grep -rlE "crate::tools\b" engine/src --include=*.rs | grep -vE "^engine/src/(tools/|jobs/|commands[.]rs|libraries[.]rs|suggest[.]rs|usage[.]rs)"); [ -z "$bad" ] || { echo "seam-lint: domain modules must not call crate::tools (the tool layer sits on top of them; move what they need down): $bad"; exit 1; }'
     # What Usage reports may send (ADR 0018): reads never become events and free text never leaves.
     scripts/cached analytics-events --in prototype/src/analytics --in prototype/scripts/analytics-events.test.mjs -- node --test prototype/scripts/analytics-events.test.mjs
     # Moments are named by capture time: the clock parser and its fallback.
@@ -36,8 +38,14 @@ check:
     # Same-named Shoots keep their places in the sidebar whichever one is open.
     scripts/cached shoot-order --in prototype/src/domain/shootOrder.ts --in prototype/scripts/shoot-order.test.mjs -- node --test prototype/scripts/shoot-order.test.mjs
     scripts/cached loupe-back --in prototype/src/domain/loupeBack.ts --in prototype/scripts/loupe-back.test.mjs -- node --test prototype/scripts/loupe-back.test.mjs
+    # The Library write queue: in order, and a write that never finishes says so.
+    scripts/cached write-queue --in prototype/src/data/writeQueue.ts --in prototype/scripts/write-queue.test.mjs -- node --test prototype/scripts/write-queue.test.mjs
     # Settings' "When heavy AI runs": each answer reads back as itself from any settings.
     scripts/cached when-ai --in prototype/src/settings/whenAi.ts --in prototype/scripts/when-ai.test.mjs -- node --test prototype/scripts/when-ai.test.mjs
+    # Check scripts' temp folders go away however the script ends (28 GB leaked by 2026-12-02).
+    scripts/cached scratch --in prototype/scripts -- node --test prototype/scripts/scratch.test.mjs
+    # Screens don't branch on LIVE (architecture review 2026-12-04, proposal 2): the live/demo choice lives in data/ and store/. A ratchet: the count may only go down; lower the number in the file when it does.
+    @sh -c 'n=$(grep -rwo LIVE prototype/src/screens prototype/src/ui prototype/src/settings prototype/src/App.tsx | wc -l); max=$(cat prototype/scripts/live-branches-max.txt); if [ "$n" -gt "$max" ]; then echo "live-branches: $n LIVE mentions in screens, ui and settings, over $max. Put the live/demo choice in a data/ function or store/library.tsx dispatch instead."; exit 1; elif [ "$n" -lt "$max" ]; then echo "live-branches: $n, under $max; lower prototype/scripts/live-branches-max.txt"; fi'
     scripts/cached design-lint --in prototype/src --in prototype/scripts/design-lint.mjs --in prototype/scripts/design-lint-baseline.json -- node prototype/scripts/design-lint.mjs
     @scripts/progress slower
     @scripts/pstack-update --warn

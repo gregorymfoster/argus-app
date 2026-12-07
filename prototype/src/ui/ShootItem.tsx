@@ -13,8 +13,8 @@ import { Upload, Folder, FolderOpen, Merge, Pencil, Sparkles, Wand2, Trash2 } fr
 import { askRemove } from './Remove';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from '@/components/ui/menu';
 import { Kbd, MenuKeys } from './kit';
+import { errorText } from '../data/errors';
 
-const message = (e: unknown) => String(e).replace(/^Error: /, '');
 
 /** Select the title of `2026-10-10_Boat-Tour`; after a bare date, add `_` and put the caret
  * there, so typing "Boat tour" gives `2026-10-10_Boat-tour`. Other names select whole. */
@@ -86,7 +86,7 @@ export function ShootItem({
       const name = await renameShoot(shoot.id, typed);
       onRenamed(name);
     } catch (e) {
-      toast(`Not renamed: ${message(e)}`, { id: 'argus' });
+      toast(`Not renamed: ${errorText(e)}`, { id: 'argus' });
     }
     stop();
   };
@@ -97,7 +97,7 @@ export function ShootItem({
       if (s.note) toast(`${s.by === 'ai' ? '' : 'No AI name: '}${s.note}`, { id: 'argus' });
       start(s.name);
     } catch (e) {
-      toast(`No name suggested: ${message(e)}`, { id: 'argus' });
+      toast(`No name suggested: ${errorText(e)}`, { id: 'argus' });
     } finally {
       setAsking(false);
     }
@@ -106,7 +106,7 @@ export function ShootItem({
     try {
       await revealInFinder({ shoot_id: Number(shoot.id) });
     } catch (e) {
-      toast(message(e), { id: 'argus' });
+      toast(errorText(e), { id: 'argus' });
     }
   };
 

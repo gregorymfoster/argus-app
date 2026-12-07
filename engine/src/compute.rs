@@ -198,33 +198,74 @@ pub fn interactive() -> bool {
     INTERACTIVE.load(Ordering::SeqCst) > 0
 }
 
-/// Until when each Library's Export holds its Queue. The UI exports one Photo per call, so
-/// each call renews a short lease rather than holding a guard across calls; a crashed or
-/// stopped export frees the Queue a few seconds later on its own.
-static EXPORT_UNTIL: std::sync::Mutex<Vec<(std::path::PathBuf, std::time::Instant)>> =
-    std::sync::Mutex::new(Vec::new());
+/// Each Library's Export hold: Photos being exported now, and until when the Queue keeps
+/// waiting after the last one. The UI exports one Photo per call, so between calls a short
+/// lease bridges the gap; a crashed or stopped export frees the Queue a few seconds later.
+static EXPORT_HOLDS: std::sync::Mutex<Vec<ExportHoldState>> = std::sync::Mutex::new(Vec::new());
 
-/// An Export from the Library at `root` is running: its Queue starts no new job for the next
-/// `secs` seconds, so background work (learning from edits, Suggestions, Denoise) doesn't
-/// slow the export the person is waiting on (Greg, 2026-11-02).
-pub fn hold_for_export(root: &std::path::Path, secs: u64) {
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(secs);
-    let mut held = EXPORT_UNTIL.lock().unwrap_or_else(|e| e.into_inner());
-    held.retain(|(_, t)| *t > std::time::Instant::now());
-    match held.iter_mut().find(|(r, _)| r == root) {
-        Some((_, t)) => *t = (*t).max(until),
-        None => held.push((root.to_path_buf(), until)),
+struct ExportHoldState {
+    root: std::path::PathBuf,
+    active: usize,
+    until: std::time::Instant,
+}
+
+fn with_export_hold<T>(root: &std::path::Path, f: impl FnOnce(&mut ExportHoldState) -> T) -> T {
+    let mut held = EXPORT_HOLDS.lock().unwrap_or_else(|e| e.into_inner());
+    let now = std::time::Instant::now();
+    held.retain(|h| h.active > 0 || h.until > now);
+    let i = match held.iter().position(|h| h.root == root) {
+        Some(i) => i,
+        None => {
+            held.push(ExportHoldState {
+                root: root.to_path_buf(),
+                active: 0,
+                until: now,
+            });
+            held.len() - 1
+        }
+    };
+    f(&mut held[i])
+}
+
+/// An Export from the Library at `root` is running: its Queue starts no new job while the
+/// returned guard lives, and for `secs` seconds after it drops (the gap to the UI's next
+/// call), so background work (learning from edits, Suggestions, Denoise) doesn't slow the
+/// export the person is waiting on (Greg, 2026-11-02). Held for the whole call: a lease
+/// taken only at the start lapsed during a Photo's minute-long AI Denoise, and the Queue
+/// started a second Denoise beside it, often of a Photo in the same export (2026-12-04).
+#[must_use = "the Queue waits only while the guard lives"]
+pub fn hold_for_export(root: &std::path::Path, secs: u64) -> ExportHold {
+    with_export_hold(root, |h| h.active += 1);
+    ExportHold {
+        root: root.to_path_buf(),
+        secs,
+    }
+}
+
+/// See [`hold_for_export`].
+pub struct ExportHold {
+    root: std::path::PathBuf,
+    secs: u64,
+}
+
+impl Drop for ExportHold {
+    fn drop(&mut self) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(self.secs);
+        with_export_hold(&self.root, |h| {
+            h.active = h.active.saturating_sub(1);
+            h.until = h.until.max(until);
+        });
     }
 }
 
 /// Whether an Export holds the Queue of the Library at `root` now ([`hold_for_export`]).
 pub fn exporting(root: &std::path::Path) -> bool {
     let now = std::time::Instant::now();
-    EXPORT_UNTIL
+    EXPORT_HOLDS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .iter()
-        .any(|(r, t)| r == root && *t > now)
+        .any(|h| h.root == root && (h.active > 0 || h.until > now))
 }
 
 static FOREGROUND: AtomicUsize = AtomicUsize::new(0);
@@ -526,5 +567,32 @@ impl Drop for Throttle {
             let _ = w.kill();
             let _ = w.wait();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The Queue waits for as long as an export call runs, however long its Denoise takes,
+    /// and until the last of two side-by-side calls is done.
+    #[test]
+    fn export_hold_lasts_the_whole_call() {
+        let root = std::path::Path::new("/tmp/argus-export-hold-test");
+        assert!(!exporting(root));
+        let a = hold_for_export(root, 0);
+        let b = hold_for_export(root, 0);
+        std::thread::sleep(Duration::from_millis(20)); // sleep-ok: outlives a zero-second lease
+        assert!(exporting(root));
+        drop(a);
+        assert!(exporting(root), "the other lane still exports");
+        drop(b);
+        assert!(!exporting(root));
+        let c = hold_for_export(root, 60);
+        drop(c);
+        assert!(
+            exporting(root),
+            "the lease bridges the gap to the next call"
+        );
     }
 }

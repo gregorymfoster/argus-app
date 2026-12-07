@@ -18,9 +18,9 @@
 import { createServer } from 'vite';
 import { chromium, webkit } from 'playwright';
 import { spawn } from 'node:child_process';
-import { cpSync, existsSync, mkdtempSync, mkdirSync, readdirSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { createServer as httpServer } from 'node:http';
-import { tmpdir } from 'node:os';
+import { scratchDir } from './scratch.mjs';
 import { join } from 'node:path';
 
 const source = process.argv[2];
@@ -45,7 +45,7 @@ const bin = process.env.ARGUS_BIN ?? new URL('../../target/fast/argus', import.m
 const out = new URL('../out/shots/', import.meta.url).pathname;
 mkdirSync(out, { recursive: true });
 
-const library = join(mkdtempSync(join(tmpdir(), 'argus-live-')), 'lib');
+const library = join(scratchDir('live'), 'lib');
 cpSync(source, library, { recursive: true });
 
 // A stand-in for the model (Ollama's /api/chat, or the Messages API): picks photo 1,
@@ -115,8 +115,8 @@ const mock = httpServer((req, res) => {
 
 // The mock model needs no turn at the real one: a private model lock and Foreground markers,
 // so a cull Greg's app is running neither stalls this check nor holds its Queue (2026-10-20).
-const modelLockDir = mkdtempSync(join(tmpdir(), 'argus-model-'));
-const foregroundDir = mkdtempSync(join(tmpdir(), 'argus-foreground-'));
+const modelLockDir = scratchDir('model');
+const foregroundDir = scratchDir('foreground');
 const bridge = spawn(bin, ['serve', '--library', library, '--port', '7878'], {
   stdio: ['ignore', 'inherit', 'inherit'],
   // Full: never throttle (pause) a real Ollama on this machine during a smoke test.
@@ -193,6 +193,11 @@ try {
     for (const t0 = Date.now(); !(v = await f().catch(() => false)) && Date.now() - t0 < ms; ) await p.waitForTimeout(100);
     return v;
   };
+  // No Queue job queued or running, for up to 2 minutes (a starved box drains slowly).
+  const queueIdle = async () => {
+    const busy = async () => (await api('/api/progress', { method: 'POST', body: '{}' }))?.running || (await api('/api/list_jobs', { method: 'POST', body: JSON.stringify({ status: 'queued', limit: 1 }) })).length;
+    for (const t0 = Date.now(); (await busy().catch(() => true)) && Date.now() - t0 < 120000; ) await p.waitForTimeout(500);
+  };
   const recipeOf = async (id) => (await api('/api/read_recipe', { method: 'POST', body: JSON.stringify({ photo_id: id }) }))?.recipe?.global ?? {};
   const target = photos[photos.length - 1].id;
   const gotoGrid = async () => {
@@ -226,6 +231,10 @@ try {
 
   if (run('flags')) {
     await gotoGrid();
+    // Wait for the Queue to go idle first: a cull it finished between the read below and the
+    // key changed the Photo under the check, so ⌘Z put back a Verdict the check never saw
+    // (ui-gate under load, 2026-11-28: "⌘Z undid the flag in the Library (got unflagged by ai)").
+    await queueIdle();
     // Re-read: the Queue worker may have culled since `photos` was read (an app-imported
     // Library has a cull queued), and ⌘Z must put back what was there just before the key.
     const first = (await api(`/api/photos?shoot_id=${shoot.id}`)).find((x) => x.id === photos[0].id);
@@ -455,7 +464,9 @@ try {
     const rowText = await row.innerText({ timeout: 2000 }).catch(() => '');
     const endedFirst = !rowText && (await autoDone.isVisible());
     check(/Auto on \d+ Photos?/.test(rowText) || endedFirst, `Auto all shows a progress row (${rowText ? 'row read' : endedFirst ? 'finished before it could be read' : 'none'})`);
-    await row.getByText(/\d+ of \d+/).waitFor({ timeout: 10000 }).catch(() => {});
+    // Only while it still runs: once Auto is done this wait burned its whole 10 s, and on a
+    // slow box the result toast (12 s) closed before its Undo was clicked (2026-12-05).
+    await Promise.race([row.getByText(/\d+ of \d+/).waitFor({ timeout: 10000 }), autoDone.waitFor({ timeout: 10000 })]).catch(() => {});
     await p.screenshot({ path: `${out}live-auto-progress.png` });
     // A fast machine can finish 3 Photos before the sidebar is read: poll, and only let
     // that pass when Auto was already done.
@@ -489,7 +500,7 @@ try {
     await gotoGrid();
     // Export the Picks to a folder chosen in the dialog (a prompt in a browser), with an
     // XMP-free JPEG preset, and check the files land named by Shoot.
-    const exportDir = mkdtempSync(join(tmpdir(), 'argus-export-'));
+    const exportDir = scratchDir('export');
     // The AI never picks (cautious cull), so the person picks the best frame for the rest.
     await api('/api/flag', { method: 'POST', body: JSON.stringify({ ids: [photos[0].id], verdict: 'pick', author: 'person' }) });
     await p.reload();
@@ -587,6 +598,14 @@ try {
     check(JSON.stringify(accepted?.recipe) !== recipeBefore, `accepting a take saved its edit (${JSON.stringify(accepted?.recipe?.global)})`);
     const history = await api('/api/list_versions', { method: 'POST', body: JSON.stringify({ photo_id: target }) });
     check(history.at(-1)?.label === 'Suggestion: Punchy', `the take is a Version of its own (${history.at(-1)?.label})`);
+    // Accepting is one step of the shared Undo (store/library.tsx): ⌘Z puts the edit back
+    // (a Photo never edited before reads back as an empty Recipe).
+    const sliders = async () => JSON.stringify((await api('/api/read_recipe', { method: 'POST', body: JSON.stringify({ photo_id: target }) }))?.recipe?.global ?? {});
+    const slidersBefore = JSON.stringify(JSON.parse(recipeBefore ?? '{}')?.global ?? {});
+    await p.keyboard.press('ControlOrMeta+z');
+    await settle(1200, async () => (await sliders()) === slidersBefore);
+    const undone = await sliders();
+    check(undone === slidersBefore, `⌘Z undid the accepted take (${undone} vs ${slidersBefore})`);
   }
 
   if (run('masks')) {
@@ -864,7 +883,7 @@ try {
     // Settings › Storage and backup on the real Library: the parts table, then a Backup
     // place added through "Another folder…", backed up on the Queue, and its copy on disk.
     await gotoGrid();
-    const disk = join(mkdtempSync(join(tmpdir(), 'argus-backup-')), 'disk');
+    const disk = join(scratchDir('backup'), 'disk');
     mkdirSync(disk);
     p.once('dialog', (d) => void d.accept(disk));
     await p.keyboard.press('Control+Comma');

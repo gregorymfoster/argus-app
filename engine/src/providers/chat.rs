@@ -265,10 +265,7 @@ impl Chat for OllamaChat {
         };
         log_timing(&self.o.model, &resp, start.elapsed());
         if resp["done_reason"] == "length" {
-            return Err(Error(format!(
-                "{} ran past {} output tokens without finishing its answer",
-                self.o.model, cap
-            )));
+            return Err(Error::reply_cut_short(&self.o.model, cap));
         }
         Ok(resp["message"]["content"]
             .as_str()
@@ -290,27 +287,7 @@ impl Chat for Claude {
             })
             .collect();
         let body = json!({ "model": self.model, "max_tokens": 4000, "system": system, "messages": messages });
-        let agent = ureq::AgentBuilder::new()
-            .timeout(Duration::from_secs(600))
-            .build();
-        let resp = agent
-            .post(&format!("{}/v1/messages", self.base_url))
-            .set("x-api-key", &self.api_key)
-            .set("anthropic-version", "2023-06-01")
-            .set("content-type", "application/json")
-            .send_json(body);
-        let resp: Value = match resp {
-            Ok(r) => r
-                .into_json()
-                .map_err(|e| Error(format!("Claude response: {e}")))?,
-            Err(ureq::Error::Status(code, r)) => {
-                return Err(Error(format!(
-                    "Claude API {code}: {}",
-                    r.into_string().unwrap_or_default()
-                )))
-            }
-            Err(e) => return Err(Error(format!("Claude API: {e}"))),
-        };
+        let resp = self.send(body, None)?;
         if resp["stop_reason"] == "refusal" {
             return Err(Error("Claude declined this request".into()));
         }
@@ -384,44 +361,11 @@ impl Chat for ClaudeCodeChat {
             prompt.push('\n');
         }
         prompt += "Reply with only the JSON object.";
-        let mut cmd = std::process::Command::new(&self.cc.bin);
-        cmd.args([
-            "-p",
-            &prompt,
-            "--output-format",
-            "json",
-            "--allowedTools",
-            "Read",
-            "--model",
-            &self.cc.model,
-        ])
-        .args(["--system-prompt", system])
-        .current_dir(self.dir.path());
+        let mut extra = vec!["--system-prompt", system];
         if let Some(id) = session.as_deref() {
-            cmd.args(["--resume", id]);
+            extra.extend(["--resume", id]);
         }
-        let t = std::time::Instant::now();
-        let out = cmd.output().map_err(|e| {
-            Error(format!(
-                "can't run `{}` (is Claude Code installed?): {e}",
-                self.cc.bin
-            ))
-        })?;
-        log_claude(&self.cc.model, &out, t.elapsed());
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let v: Value = serde_json::from_str(&stdout).map_err(|_| {
-            Error(format!(
-                "Claude Code failed: {}{}",
-                String::from_utf8_lossy(&out.stderr).trim(),
-                stdout.trim()
-            ))
-        })?;
-        if v["is_error"] == true {
-            return Err(Error(format!(
-                "Claude Code: {} (run `claude auth login` if you aren't signed in)",
-                v["result"].as_str().unwrap_or("error")
-            )));
-        }
+        let v = self.cc.run(&prompt, self.dir.path(), &extra)?;
         *session = v["session_id"]
             .as_str()
             .map(String::from)
@@ -434,6 +378,62 @@ impl Chat for ClaudeCodeChat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A fake `claude` that logs its arguments and answers `result`, or an error.
+    #[cfg(unix)]
+    fn fake_claude(dir: &std::path::Path, result: &str, is_error: bool) -> ClaudeCode {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = dir.join("claude");
+        let reply = json!({ "result": result, "is_error": is_error, "session_id": "s1" });
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{}'\ncat <<'EOF'\n{}\nEOF\n",
+            dir.join("args").display(),
+            reply
+        );
+        std::fs::write(&bin, script).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        ClaudeCode {
+            bin: bin.display().to_string(),
+            model: "opus".into(),
+        }
+    }
+
+    /// The cull and Chat start Claude Code through one `run`: same flags, same errors, and
+    /// Chat's second turn resumes the session the first one started.
+    #[cfg(unix)]
+    #[test]
+    fn claude_code_cull_and_chat_share_one_run() {
+        use crate::cull::Provider;
+        let t = tempfile::tempdir().unwrap();
+        let cc = fake_claude(t.path(), r#"{"summary":"ok","photos":[]}"#, false);
+        let sheet = crate::cull::ContactSheet {
+            shoot: 1,
+            shoot_name: "2026-12-05_test".into(),
+            photos: vec![],
+            context: None,
+        };
+        assert_eq!(cc.cull(&sheet).unwrap().summary, "ok");
+        let chat = ClaudeCodeChat::new(fake_claude(t.path(), "{}", false)).unwrap();
+        let turn = |text: &str| Msg {
+            role: Role::User,
+            text: text.into(),
+            images: vec![],
+        };
+        assert_eq!(chat.next("sys", &[turn("a")]).unwrap(), "{}");
+        let reply = Msg {
+            role: Role::Model,
+            text: "{}".into(),
+            images: vec![],
+        };
+        chat.next("sys", &[turn("a"), reply, turn("b")]).unwrap();
+        let args = std::fs::read_to_string(t.path().join("args")).unwrap();
+        assert_eq!(args.matches("--allowedTools").count(), 3, "{args}");
+        assert!(args.contains("--system-prompt\nsys"), "{args}");
+        assert!(args.contains("--resume\ns1"), "{args}");
+        let failing = fake_claude(t.path(), "not signed in", true);
+        let err = failing.cull(&sheet).unwrap_err().0;
+        assert!(err.contains("claude auth login"), "{err}");
+    }
 
     #[test]
     fn ollama_turn_sends_images_and_the_schema() {

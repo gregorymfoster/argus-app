@@ -10,9 +10,9 @@
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
 import { spawn } from 'node:child_process';
-import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readdirSync, renameSync } from 'node:fs';
+import { copyFileSync, cpSync, mkdirSync, readdirSync, renameSync } from 'node:fs';
 import { createServer as httpServer } from 'node:http';
-import { tmpdir } from 'node:os';
+import { scratchDir } from './scratch.mjs';
 import { join } from 'node:path';
 
 const [source, card, editId] = process.argv.slice(2);
@@ -25,7 +25,7 @@ const want = (name) => !only.length || only.includes(name);
 const bin = process.env.ARGUS_BIN ?? new URL('../../target/fast/argus', import.meta.url).pathname;
 const out = new URL('../out/readme-shots/', import.meta.url).pathname;
 mkdirSync(out, { recursive: true });
-const tmp = mkdtempSync(join(tmpdir(), 'argus-readme-'));
+const tmp = scratchDir('readme');
 const library = join(tmp, 'lib');
 cpSync(source, library, { recursive: true });
 
@@ -61,8 +61,8 @@ const fresh = serve(join(tmp, 'fresh'), 7872, {
   ARGUS_VOLUMES: volumes,
   OLLAMA_HOST: `127.0.0.1:${mock.address().port}`,
   ARGUS_PROVIDER: 'ollama',
-  ARGUS_MODEL_LOCK_DIR: mkdtempSync(join(tmpdir(), 'argus-model-')),
-  ARGUS_FOREGROUND_DIR: mkdtempSync(join(tmpdir(), 'argus-fg-')),
+  ARGUS_MODEL_LOCK_DIR: scratchDir('model'),
+  ARGUS_FOREGROUND_DIR: scratchDir('fg'),
 });
 await Promise.all([ready(7871), ready(7872)]);
 

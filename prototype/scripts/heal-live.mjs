@@ -7,8 +7,8 @@
 import { createServer } from 'vite';
 import { chromium } from 'playwright';
 import { spawn } from 'node:child_process';
-import { cpSync, mkdtempSync, mkdirSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { cpSync, mkdirSync } from 'node:fs';
+import { scratchDir } from './scratch.mjs';
 import { join } from 'node:path';
 
 const source = process.argv[2];
@@ -20,7 +20,7 @@ const [hx, hy] = (process.argv[4] ?? '0.5,0.5').split(',').map(Number);
 const bin = process.env.ARGUS_BIN ?? new URL('../../target/fast/argus', import.meta.url).pathname;
 const out = new URL('../out/shots/', import.meta.url).pathname;
 mkdirSync(out, { recursive: true });
-const library = join(mkdtempSync(join(tmpdir(), 'argus-heal-')), 'lib');
+const library = join(scratchDir('heal'), 'lib');
 cpSync(source, library, { recursive: true });
 
 const bridge = spawn(bin, ['serve', '--library', library, '--port', '7878'], { stdio: ['ignore', 'inherit', 'inherit'], env: { ...process.env, ARGUS_QUEUE: 'off' } });

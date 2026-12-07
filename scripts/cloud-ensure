@@ -27,6 +27,15 @@ for src in "$shared"/fixtures/raw "$shared"/fixtures/raw-a7rv; do
 done
 [ "$copied" -gt 0 ] && echo "cloud-ensure: copied $copied sample RAWs from $shared/fixtures"
 
+# Git LFS files (engine/models/*.onnx, fixtures/golden, fixtures/bench): a fresh cloud clone holds
+# ~130-byte pointers, and `just check` then fails 20 engine tests or stalls for 15 min looking like
+# your own breakage (2026-11-27, again 2026-12-04). Pull them once when a model is still a pointer.
+if head -c 40 engine/models/scunet_color_real_f16.onnx 2>/dev/null | grep -q "git-lfs" && command -v git-lfs >/dev/null; then
+  root=$(git rev-parse --show-toplevel 2>/dev/null) && prefix=$(git rev-parse --show-prefix 2>/dev/null) \
+    && (cd "$root" && timeout 600 git lfs pull --include="${prefix}**" >/dev/null 2>&1) \
+    && echo "cloud-ensure: pulled Git LFS files (models, goldens, bench)"
+fi
+
 # sccache over the shared cache, so a new container reuses dependency builds earlier sessions made
 # (a cold `cargo test --no-run` measured 416 s without, 130 s with; docs/agents/build-speed.md).
 # Set in the container's own ~/.cargo/config.toml, never the repo's, so Greg's Mac is untouched.

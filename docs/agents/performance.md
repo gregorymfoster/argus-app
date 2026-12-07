@@ -12,6 +12,23 @@ Greg (2026-10-20): outside AI jobs and rendering, the app should be as light as 
 
 `--profile` adds the page's top functions while scrolling, `--diff a.json b.json` compares two runs. Headless Chromium paints in software, so absolute CPU numbers run high next to WebKit on the Mac's GPU; compare runs with each other, not with the Mac. For the engine alone, run `argus serve` on a Library and read its CPU time and voluntary context switches (wakeups) from `/proc/<pid>/task/*/stat` and `status` a minute apart.
 
+## Recheck, 2026-12-01
+
+Five `just perf` runs, medians (spread). Before is main at 7fcf515b with the harness fix (queued previews cancelled, so idle means idle); after slows the Stacks watcher to every 15 s while no analyze job is queued or running.
+
+| | 2026-10-20 | before | after |
+|---|---|---|---|
+| Idle engine calls / min | 53 | 96 (96-98) | 80 (80-80) |
+| Idle page CPU / min | 420 ms | 380 ms (290-430) | 300 ms (290-340) |
+| Hidden window: calls, page CPU / min | 0, 10 ms | 0, 0 ms | |
+| Scroll 1,000 Photos: page CPU | 10.8 s | 6.05 s (5.66-6.73) | |
+| Scroll: image bytes fetched | 25 MB | 24.7 MB | |
+| Bundle JS | 886 KB | 1,819 KB | |
+
+Then job lists moved off timers (`useJobs`: they load when the progress call's `jobs_rev` moves). Five runs: idle engine calls 64 a minute (64-65), `list_jobs` 0 (was 32 before the Stacks change, 16 after it); page CPU 380 ms (340-420), inside this harness's run-to-run spread. Then `prepare_status` too (`useQueued`: on queue changes, every 3 s only while a Prepare runs). Five runs, 2026-12-02: idle engine calls 45 a minute (45-46), page CPU 280 ms (260-310), bridge CPU 40 ms (30-60, was 60-80). What's left idle: `progress` 19 a minute, `list_suggestions` 12, the meter 6, `eye_flags` 4.
+
+Calls grew 53 to 96 since October as features added polls; `list_jobs` alone is 32 a minute from three pollers (AI status, Preset ranking, the Stacks watcher). Push instead of poll (below) is still the real fix. The bundle doubled and Vite warns about chunks over 500 kB; splitting rarely used screens (Settings, Review, Export) is the next candidate.
+
 ## Results, 2026-10-20
 
 Before is main at b398224, after is the commit that added this page. 1,000 Photos, grid open, 60 s each.
@@ -61,6 +78,7 @@ The limiter during a drag is now the browser side (data URL transfer and JPEG de
 ## Rules
 
 - Poll through `usePoll` or `whileShown`, never a bare `setInterval`: they pause while the window is hidden and skip unchanged answers.
+- Answers that follow the queue (`list_jobs`, `prepare_status`) load through `useQueued`/`useJobs` (`data/jobs.ts`), never on their own timer: they load again when the progress call's `jobs_rev` moves.
 - Grid-sized images use `size="tile"` on `PhotoView` (the 480 px thumbnail). Large views keep `thumb` or `full`.
 - No `backdrop-filter` or CSS `filter` on anything repeated per tile. An identity filter is left off the `<img>`.
 - A command a screen calls for a whole Shoot does one query, not one per Photo.

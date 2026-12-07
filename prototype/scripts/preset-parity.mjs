@@ -10,8 +10,8 @@
 
 import { build } from 'esbuild';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { scratchDir } from './scratch.mjs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -23,8 +23,7 @@ if (!existsSync(bin)) {
 }
 const only = process.argv.includes('--only') ? process.argv[process.argv.indexOf('--only') + 1].split(',') : null;
 
-const tmp = mkdtempSync(join(tmpdir(), 'preset-parity-'));
-process.on('exit', () => rmSync(tmp, { recursive: true, force: true }));
+const tmp = scratchDir('preset-parity');
 
 // presets.ts as plain JS (it imports the engine's builtin.json, which esbuild inlines).
 const bundle = join(tmp, 'presets.mjs');

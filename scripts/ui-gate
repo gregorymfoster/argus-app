@@ -83,9 +83,10 @@ step shots --in prototype/scripts/shots.mjs -- sh -c 'cd prototype && node scrip
 [ -z "$LAND" ] && step shoot-look-check "${RAWS[@]}" --in prototype/scripts/shoot-look-check.mjs -- sh -c 'cd prototype && node scripts/shoot-look-check.mjs'
 [ -z "$LAND" ] && step framing-check "${RAWS[@]}" --in prototype/scripts/framing-check.mjs -- sh -c 'cd prototype && node scripts/framing-check.mjs'
 [ -z "$LAND" ] && step mac-e2e "${RAWS[@]}" --in prototype/scripts/mac-e2e.mjs --in prototype/scripts/live.mjs -- sh -c 'cd prototype && ../scripts/timeout 900 node scripts/mac-e2e.mjs'
-# Key-mash fuzz (flags, stars, moves, Undo/Redo) on the fixture RAWs, imported in place into a
+# Key-mash fuzz (flags, stars, moves, Undo/Redo) on the fixture RAWs, then a short run with slow
+# read-backs (the page's queue busy with nothing on the wire, as on a starved box), imported in place into a
 # throwaway Library: page errors, failed engine calls, and undo-all/redo-all must match.
-[ -z "$LAND" ] && step fuzz "${RAWS[@]}" --in prototype/scripts/fuzz.mjs -- sh -c 'lib=$(mktemp -d)/lib && target/fast/argus import fixtures/raw-a7rv --library "$lib" --in-place >/dev/null && target/fast/argus import fixtures/raw --library "$lib" --in-place >/dev/null && cd prototype && ../scripts/timeout 600 node scripts/fuzz.mjs "$lib" 7 400 && ../scripts/timeout 600 node scripts/fuzz.mjs "$lib" 11 400; rc=$?; rm -rf "$(dirname "$lib")"; exit $rc'
+[ -z "$LAND" ] && step fuzz "${RAWS[@]}" --in prototype/scripts/fuzz.mjs -- sh -c 'lib=$(mktemp -d)/lib && target/fast/argus import fixtures/raw-a7rv --library "$lib" --in-place >/dev/null && target/fast/argus import fixtures/raw --library "$lib" --in-place >/dev/null && cd prototype && ../scripts/timeout 600 node scripts/fuzz.mjs "$lib" 7 400 && ../scripts/timeout 600 node scripts/fuzz.mjs "$lib" 11 400 && FUZZ_SLOW_READS=1500 ../scripts/timeout 600 node scripts/fuzz.mjs "$lib" 7 40; rc=$?; rm -rf "$(dirname "$lib")"; exit $rc'
 echo "ui-gate: running ${names[*]} side by side (logs in out/logs/ui-gate-*.out; 'just status' for progress)"
 
 failed=()

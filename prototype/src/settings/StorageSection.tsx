@@ -18,6 +18,9 @@ import {
   WHEN,
   addBackupPlace,
   backupPlaces,
+  driveConnect,
+  driveDisconnect,
+  driveStatus,
   estimateBackup,
   findBackupPlaces,
   removeBackupPlace,
@@ -25,15 +28,18 @@ import {
   updateBackupPlace,
   when as whenText,
   type Copies,
+  type DriveStatus,
   type Estimate,
   type Found,
   type Place,
   type PlaceKind,
   type Places,
+  type Target,
   type When,
 } from '../data/backups';
 import { Seg } from '../ui/kit';
 import { ProgressBar, eta } from '../ui/Progress';
+import { errorText } from '../data/errors';
 
 interface RunningJob {
   id: number;
@@ -52,7 +58,11 @@ function KindIcon({ kind }: { kind: PlaceKind }) {
 }
 
 const tone = (s: Place['status']) => (s === 'up to date' ? 'ok' : s === 'failed' || s === 'not connected' ? 'warn' : '');
-const fail = (e: unknown) => toast(String(e).replace(/^Error: /, ''), { id: 'argus' });
+/** A place's status word: a Google Drive place that isn't connected needs a sign-in. */
+const statusText = (p: Place) => (p.google_drive && p.status === 'not connected' ? 'sign in again' : p.status);
+/** Where the copy is, for a folder or Argus's own Drive upload. */
+const copyText = (p: Place) => (p.google_drive ? `Argus-Backup · ${p.google_drive.account}` : tidy(p.copy_dir));
+const fail = (e: unknown) => toast(errorText(e), { id: 'argus' });
 
 /** Seconds left from a running job's MB done and when it started. */
 function left(j: RunningJob): number | null {
@@ -222,10 +232,10 @@ export function StorageSection() {
               <span className="store-place-top">
                 <KindIcon kind={p.kind} />
                 <span className="store-name" title={p.name}>{p.name}</span>
-                <span className={`store-tag ${tone(p.status)}`}>{p.status}</span>
+                <span className={`store-tag ${tone(p.status)}`}>{statusText(p)}</span>
               </span>
               <span className="mono faint store-path" title={p.copy_dir}>
-                {tidy(p.copy_dir)}
+                {copyText(p)}
               </span>
               <span className="faint">
                 {COPIES.find((c) => c.value === p.copies)?.label} · {WHEN.find((w) => w.value === p.when)?.label.toLowerCase()}
@@ -255,7 +265,7 @@ function PlaceDetail({ place: p, job, onBack, onChange }: { place: Place; job?: 
           <ChevronLeft size={13} /> Storage and backup
         </Button>
         <span className="store-name" title={p.name}>{p.name}</span>
-        <span className={`store-tag ${tone(p.status)}`}>{p.status}</span>
+        <span className={`store-tag ${tone(p.status)}`}>{statusText(p)}</span>
         <span className="grow" />
         <Button size="sm" variant="ghost" disabled={!p.available || !!job} onClick={() => void runBackup({ id: p.id, verify: true, why: 'Check by hand' }).then(onChange, fail)}>
           Check now
@@ -267,10 +277,10 @@ function PlaceDetail({ place: p, job, onBack, onChange }: { place: Place; job?: 
       <div className="store-stats">
         <div className="store-stat grow">
           <span className="faint">Copy</span>
-          <span className="mono" title={p.copy_dir}>{tidy(p.copy_dir)}</span>
+          <span className="mono" title={p.copy_dir}>{copyText(p)}</span>
           <span className="faint">
-            {KIND_LABEL[p.kind]}
-            {p.available ? ` · ${bytes(p.free_bytes)} free` : ' · not connected'}
+            {p.google_drive ? 'Uploaded and checked by Argus' : KIND_LABEL[p.kind]}
+            {p.available ? ` · ${bytes(p.free_bytes)} free` : p.google_drive ? ' · signed out' : ' · not connected'}
           </span>
         </div>
         <div className="store-stat">
@@ -287,6 +297,7 @@ function PlaceDetail({ place: p, job, onBack, onChange }: { place: Place; job?: 
         </div>
       </div>
       {job && <ProgressBar label={`${job.label} · ${bytes(job.done * 1048576)} of ${bytes(job.total * 1048576)}`} done={job.done} total={job.total} eta={left(job)} count={false} />}
+      {p.google_drive && !p.available && <DriveSignIn account={p.google_drive.account} onDone={onChange} />}
       {p.last_error && <div className="lib-row lib-warn">{p.last_error}</div>}
       <div className="lib-row">
         <span>Copies</span>
@@ -341,6 +352,11 @@ function PlaceDetail({ place: p, job, onBack, onChange }: { place: Place; job?: 
       </div>
       <div className="lib-row">
         <span className="grow" />
+        {p.google_drive && p.available && (
+          <Button size="sm" variant="ghost" onClick={() => void driveDisconnect(p.google_drive!.account).then(() => (toast(`Signed out of ${p.google_drive!.account}. Its backup waits for a sign-in.`), onChange()), fail)}>
+            Sign out of Google
+          </Button>
+        )}
         <Button size="sm" variant="ghost" onClick={() => void removeBackupPlace(p.id).then(() => (toast(`Stopped backing up to ${p.name}. Its copy stays where it is.`), onBack(), onChange()), fail)}>
           Stop backing up here
         </Button>
@@ -349,6 +365,37 @@ function PlaceDetail({ place: p, job, onBack, onChange }: { place: Place; job?: 
   );
 }
 
+/** A Google Drive place whose sign-in ended: say nothing was lost and sign in again. */
+function DriveSignIn({ account, onDone }: { account: string; onDone: () => Promise<void> }) {
+  const [signing, setSigning] = useState(false);
+  useEffect(() => {
+    if (!signing) return;
+    const t = setInterval(() => {
+      void driveStatus().then((d) => {
+        if (d.waiting) return;
+        setSigning(false);
+        if (d.error) fail(d.error);
+        else if (!d.accounts.includes(account)) fail(`Signed in, but not as ${account}. Sign in with that account to carry on.`);
+        void onDone();
+      }, fail);
+    }, 1000);
+    return () => clearInterval(t);
+  }, [signing, account, onDone]);
+  return (
+    <div className="lib-row lib-warn" data-testid="drive-sign-in-again">
+      <span>Google ended the sign-in for {account}. Nothing in Drive was touched; the backup carries on once you sign in.</span>
+      <span className="grow" />
+      <Button size="sm" variant="outline" disabled={signing} onClick={() => (setSigning(true), void driveConnect().catch((e) => (setSigning(false), fail(e))))}>
+        {signing ? 'Waiting for Google…' : 'Sign in with Google…'}
+      </Button>
+    </div>
+  );
+}
+
+/** The Add a backup option for Argus's own Google Drive upload (ADR 0020), as against a
+ * folder: `folder` holds this instead of a path. */
+const DRIVE = 'google-drive:';
+
 function AddPlace({ onDone }: { onDone: () => void }) {
   const [found, setFound] = useState<Found[] | null>(null);
   const [folder, setFolder] = useState<string | null>(null);
@@ -356,24 +403,47 @@ function AddPlace({ onDone }: { onDone: () => void }) {
   const [when, setWhen] = useState<When>('after_import');
   const [est, setEst] = useState<Estimate | null>(null);
   const [busy, setBusy] = useState(false);
+  const [drive, setDrive] = useState<DriveStatus | null>(null);
+  const [signing, setSigning] = useState(false);
+  const account = drive?.accounts[0] ?? null;
+  const toDrive = folder === DRIVE;
   useEffect(() => {
-    void findBackupPlaces().then((f) => {
+    void Promise.all([findBackupPlaces(), driveStatus().catch(() => null)]).then(([f, d]) => {
       setFound(f);
+      setDrive(d);
+      if (d?.configured) return setFolder(DRIVE);
       const first = f.find((x) => !x.in_use);
       if (first) setFolder(first.folder);
     }, fail);
   }, []);
+  // While Google's page is open in the browser, ask every second how the sign-in went.
+  useEffect(() => {
+    if (!signing) return;
+    const t = setInterval(() => {
+      void driveStatus().then((d) => {
+        setDrive(d);
+        if (d.waiting) return;
+        setSigning(false);
+        if (d.error) fail(d.error);
+      }, fail);
+    }, 1000);
+    return () => clearInterval(t);
+  }, [signing]);
+  const target: Target | null = toDrive ? (account ? { google_drive_account: account } : null) : folder ? { folder } : null;
+  const targetKey = target ? JSON.stringify(target) : '';
   useEffect(() => {
     setEst(null);
-    if (folder) void estimateBackup(folder, copies, false).then(setEst, () => setEst(null));
-  }, [folder, copies]);
+    if (target) void estimateBackup(target, copies, false).then(setEst, () => setEst(null));
+  }, [targetKey, copies]);
   const chosen = found?.find((f) => f.folder === folder);
   const other = () => void pickFolder('Back up the Library to…').then((d) => d && setFolder(d), fail);
   const cloud = chosen && chosen.kind !== 'external_disk' && chosen.kind !== 'network_disk' && chosen.kind !== 'folder';
+  const signIn = () => (setSigning(true), void driveConnect().catch((e) => (setSigning(false), fail(e))));
   const add = () => {
-    if (!folder) return;
+    if (!target) return;
     setBusy(true);
-    void addBackupPlace({ folder, name: chosen?.name.replace(/ \(.*\)$/, ''), copies, when, include_elsewhere: false, run: true }).then(
+    const name = toDrive ? 'Google Drive' : chosen?.name.replace(/ \(.*\)$/, '');
+    void addBackupPlace({ ...target, name, copies, when, include_elsewhere: false, run: true }).then(
       (r) => (toast(`Backing up to ${r.place.name} on the Queue`), onDone()),
       (e) => (setBusy(false), fail(e)),
     );
@@ -388,8 +458,19 @@ function AddPlace({ onDone }: { onDone: () => void }) {
       </div>
       <div className="store-add">
         <div className="store-found" role="radiogroup" aria-label="Where">
-          <span className="faint">Found on this Mac</span>
+          <span className="faint">Where</span>
           {found === null && <span className="faint">Looking…</span>}
+          {drive?.configured && (
+            <button role="radio" aria-checked={toDrive} className={`store-opt ${toDrive ? 'on' : ''}`} onClick={() => setFolder(DRIVE)} data-testid="add-drive">
+              <Cloud size={13} />
+              <span className="store-opt-text">
+                <span>Google Drive</span>
+                <span className="faint" title={account ?? undefined}>
+                  {account ? `${account}${est?.free_bytes != null ? ` · ${bytes(est.free_bytes)} free` : ''}` : 'Argus uploads and checks it · sign in'}
+                </span>
+              </span>
+            </button>
+          )}
           {found?.map((f) => (
             <button key={f.folder} role="radio" aria-checked={folder === f.folder} disabled={f.in_use} className={`store-opt ${folder === f.folder ? 'on' : ''}`} onClick={() => setFolder(f.folder)}>
               <KindIcon kind={f.kind} />
@@ -399,43 +480,66 @@ function AddPlace({ onDone }: { onDone: () => void }) {
                   {f.in_use && <span className="store-tag">in use</span>}
                 </span>
                 <span className="faint" title={f.note ?? undefined}>
-                  {KIND_LABEL[f.kind]} · {bytes(f.free_bytes)} free
+                  {f.kind === 'google_drive' ? 'Drive app folder' : KIND_LABEL[f.kind]} · {bytes(f.free_bytes)} free
                 </span>
               </span>
             </button>
           ))}
-          <button className={`store-opt ${folder && !chosen ? 'on' : ''}`} onClick={other}>
+          <button className={`store-opt ${folder && !chosen && !toDrive ? 'on' : ''}`} onClick={other}>
             <Folder size={13} />
             <span className="store-opt-text">
-              <span title={folder ?? undefined}>{folder && !chosen ? tidy(folder) : 'Another folder…'}</span>
+              <span title={folder ?? undefined}>{folder && !chosen && !toDrive ? tidy(folder) : 'Another folder…'}</span>
               <span className="faint">A NAS or any other folder</span>
             </span>
           </button>
         </div>
         <div className="store-add-body">
-          {cloud && <p className="lib-note muted">Argus writes into the {KIND_LABEL[chosen.kind]} app's folder and the app uploads it. No sign-in or keys in Argus.</p>}
-          {chosen?.note && <p className="lib-note faint">{chosen.note}</p>}
-          <div className="lib-row">
-            <span>Copies</span>
-            <span className="grow" />
-            <Seg label="What it copies" value={copies} onChange={setCopies} items={COPIES.map((c) => ({ value: c.value, label: c.label, title: c.note }))} />
-          </div>
-          <p className="faint lib-note">{COPIES.find((c) => c.value === copies)?.note}</p>
-          <div className="lib-row">
-            <span>Runs</span>
-            <span className="grow" />
-            <Seg label="When it runs" value={when} onChange={setWhen} items={WHEN} />
-          </div>
-          {est && (
-            <div className="store-stat" data-testid="backup-estimate">
-              <span className="faint">First backup</span>
-              <span className="store-big">
-                {bytes(est.bytes)} <span className="faint">{est.files.toLocaleString()} files</span>
-              </span>
-              <span className={est.fits ? 'faint' : 'lib-error'}>
-                {est.fits ? `About ${eta(est.secs) ?? 'a few seconds'} to write${cloud ? ', then the app uploads it at its own pace' : ''}. Runs on the Queue and carries on after a quit.` : `Needs ${bytes(est.bytes)}; only ${bytes(est.free_bytes)} free there.`}
-              </span>
-            </div>
+          {toDrive && !account ? (
+            <>
+              <p className="lib-note muted">
+                Sign in with Google and Argus makes an Argus-Backup folder in your Drive. It can see only the files it makes there, nothing else in your Drive. Each photo counts as backed up once Google confirms it arrived intact.
+              </p>
+              <div className="lib-row">
+                <span className="grow" />
+                <Button size="sm" disabled={signing} onClick={signIn} data-testid="drive-sign-in">
+                  {signing ? 'Waiting for Google…' : 'Sign in with Google…'}
+                </Button>
+              </div>
+              <p className="lib-note faint">
+                {signing ? 'Finish signing in on the page that opened in your browser.' : 'Opens Google\'s page in your browser. Already using the Google Drive app? Pick its folder instead.'}
+              </p>
+            </>
+          ) : (
+            <>
+              {cloud && <p className="lib-note muted">Argus writes into the {KIND_LABEL[chosen.kind]} app&apos;s folder and the app uploads it. No sign-in or keys in Argus.</p>}
+              {chosen?.note && <p className="lib-note faint">{chosen.note}</p>}
+              <div className="lib-row">
+                <span>Copies</span>
+                <span className="grow" />
+                <Seg label="What it copies" value={copies} onChange={setCopies} items={COPIES.map((c) => ({ value: c.value, label: c.label, title: c.note }))} />
+              </div>
+              <p className="faint lib-note">{COPIES.find((c) => c.value === copies)?.note}</p>
+              <div className="lib-row">
+                <span>Runs</span>
+                <span className="grow" />
+                <Seg label="When it runs" value={when} onChange={setWhen} items={WHEN} />
+              </div>
+              {est && (
+                <div className="store-stat" data-testid="backup-estimate">
+                  <span className="faint">First backup</span>
+                  <span className="store-big">
+                    {bytes(est.bytes)} <span className="faint">{est.files.toLocaleString()} files</span>
+                  </span>
+                  <span className={est.fits ? 'faint' : 'lib-error'}>
+                    {!est.fits
+                      ? `Needs ${bytes(est.bytes)}; only ${bytes(est.free_bytes)} free there.${toDrive ? ' Free some space in Drive, or copy Edits only.' : ''}`
+                      : toDrive
+                        ? `About ${(eta(est.secs) ?? 'a few seconds').replace('~', '')} at a typical upload speed (estimate). Runs on the Queue, 10 minutes at a time, and carries on after a quit.`
+                        : `About ${(eta(est.secs) ?? 'a few seconds').replace('~', '')} to write${cloud ? ', then the app uploads it at its own pace' : ''}. Runs on the Queue and carries on after a quit.`}
+                  </span>
+                </div>
+              )}
+            </>
           )}
           <span className="grow" />
           <div className="lib-row">
@@ -443,7 +547,7 @@ function AddPlace({ onDone }: { onDone: () => void }) {
             <Button size="sm" variant="ghost" onClick={onDone}>
               Cancel
             </Button>
-            <Button size="sm" disabled={!folder || busy || (est != null && !est.fits)} onClick={add} data-testid="add-backup-go">
+            <Button size="sm" disabled={!target || busy || (est != null && !est.fits)} onClick={add} data-testid="add-backup-go">
               Add and back up
             </Button>
           </div>

@@ -405,31 +405,31 @@ pub fn export_to(
         }
         Format::Jpeg | Format::Heic | Format::Tiff => {
             // AI Denoise needs its base; an export waits for it rather than leaving it out.
-            // A base made only for this export is dropped once it is used: an exported party
-            // Shoot of noisy RAWs would otherwise leave ~330 MB per frame in the cache.
-            let mut made = None;
-            if crate::denoise::amount(item.recipe) > 0.0 {
-                if let Some(f) = crate::denoise::base_file(item.photo) {
-                    if !f.is_file() {
-                        made = Some(f);
-                    }
-                    crate::denoise::compute(item.photo, &|_, _| {})?;
+            // A base made only for this export stays in memory and is never written: an
+            // exported party Shoot of noisy RAWs would otherwise leave ~330 MB per frame in the
+            // cache, and the write and read-back cost ~6.5 s a frame (2026-12-05).
+            let held = if crate::denoise::amount(item.recipe) > 0.0
+                && crate::denoise::base_file(item.photo).is_some()
+            {
+                match crate::denoise::for_export(item.photo)? {
+                    crate::denoise::ForExport::Held(h) => Some(h),
+                    crate::denoise::ForExport::File(_) => None,
                 }
-            }
+            } else {
+                None
+            };
             let primaries = match opts.format {
                 Format::Tiff => crate::pipeline::Primaries::Srgb,
                 _ => opts.primaries,
             };
-            let rendered = render::render_photo_in(
+            let rendered = render::render_photo_held(
                 item.photo,
                 item.recipe,
                 long_edge(item, opts),
                 item.masks.clone(),
                 primaries,
+                held,
             );
-            if let Some(f) = made {
-                let _ = std::fs::remove_file(f);
-            }
             let mut img = rendered?;
             if let Some(s) = opts.sharpen {
                 sharpen(&mut img, s.amount());

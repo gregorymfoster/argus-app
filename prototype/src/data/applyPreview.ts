@@ -7,6 +7,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { call } from './backend';
 import { LIVE } from './live';
+import { errorText } from './errors';
 
 export type Change = { kind: 'paste'; from: string; groups: string[] } | { kind: 'auto' } | { kind: 'recipes'; recipes: Record<string, unknown> } | { kind: 'sync_look'; from: string };
 
@@ -108,7 +109,7 @@ export function useApplyPreview(change: Change, ids: string[], on: boolean): App
         }
       } catch (e) {
         failed = true;
-        if (st.mounted) setOut((o) => ({ ...o, slow: null, reading: null, error: String(e).replace(/^Error: /, '') }));
+        if (st.mounted) setOut((o) => ({ ...o, slow: null, reading: null, error: errorText(e) }));
       } finally {
         clearInterval(tick);
         clearTimeout(timer);

@@ -7,8 +7,8 @@
 import { createServer } from 'vite';
 import { chromium } from 'playwright';
 import { spawn } from 'node:child_process';
-import { cpSync, mkdtempSync, mkdirSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { cpSync, mkdirSync } from 'node:fs';
+import { scratchDir } from './scratch.mjs';
 import { join } from 'node:path';
 
 const source = process.argv[2];
@@ -20,7 +20,7 @@ const real = Boolean(process.env.DEPTH_REAL);
 const bin = process.env.ARGUS_BIN ?? new URL('../../target/fast/argus', import.meta.url).pathname;
 const out = new URL('../out/shots/', import.meta.url).pathname;
 mkdirSync(out, { recursive: true });
-const library = join(mkdtempSync(join(tmpdir(), 'argus-lensblur-')), 'lib');
+const library = join(scratchDir('lensblur'), 'lib');
 cpSync(source, library, { recursive: true });
 
 const env = { ...process.env, ARGUS_COMPUTE: 'full' };

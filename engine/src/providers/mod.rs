@@ -1,9 +1,14 @@
-//! The model Providers every AI feature shares (the cull, the Agent, Suggestions and Shoot
-//! names): [`Ollama`] (a local model, the default), [`ClaudeCode`] (the person's Claude plan
-//! through `claude -p`) and [`Claude`] (the Claude API on their own key). [`provider`] picks
-//! one by name; each one answers the cull through [`crate::cull::Provider`], and the Agent
-//! drives the same clients through its own chat seam ([`crate::agent`]).
+//! The model clients every AI feature shares: [`Ollama`] (a local model, the default),
+//! [`ClaudeCode`] (the person's Claude plan through `claude -p`) and [`Claude`] (the Claude
+//! API on their own key). Two seams sit on them: the model cull asks through
+//! [`crate::cull::Provider`] ([`provider`] picks one by name), and Suggestions, Keywords,
+//! Preset ranking and Shoot names ask through [`chat::Chat`] ([`chat::chat_with_format`]).
+//! Both reach a backend through the same call ([`Ollama`]'s `post`, [`Claude`]'s `send`,
+//! [`ClaudeCode`]'s `run`), so timeouts, errors and logging live once. The two traits stay
+//! apart because the cull streams one Contact sheet with a stall watchdog and a reading
+//! pace for its bar, which a one-turn `Chat` has no use for.
 
+pub mod chat;
 mod claude;
 mod claude_code;
 mod ollama;

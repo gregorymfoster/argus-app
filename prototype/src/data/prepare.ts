@@ -5,6 +5,7 @@
 import { useEffect, useRef } from "react";
 import { call } from "./backend";
 import { usePoll } from "./poll";
+import { useQueued } from "./jobs";
 import { LIVE } from "./live";
 import { toastFailure } from "@/lib/utils";
 
@@ -105,7 +106,10 @@ const DEMO: PrepareStatus = {
 };
 
 export function usePrepare(): PrepareStatus | null {
-  const p = usePoll<PrepareStatus>(LIVE ? "prepare_status" : null, {}, 3000);
+  // Its held jobs and last finished Prepare move only with the queue; a running Prepare's
+  // stages also move within a job, so those are asked every 3 s.
+  const preparing = usePoll<{ preparing?: boolean }>(LIVE ? "progress" : null, {}, 5000)?.preparing;
+  const p = useQueued<PrepareStatus>("prepare_status", LIVE, {}, preparing ? 3000 : Infinity);
   return LIVE ? (p ?? null) : DEMO;
 }
 

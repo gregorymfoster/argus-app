@@ -7,13 +7,14 @@ import { Button } from '@/components/ui/button';
 import { emptyRemoved, listRemoved, restoreRemoved, type Removal } from '../data/remove';
 import { openShoot } from '../data/live';
 import { SHOOT } from '../data/dummy';
+import { errorText } from '../data/errors';
 
 export function RemovedSection() {
   const [list, setList] = useState<Removal[] | null>(null);
   const load = () => void listRemoved().then(setList, () => setList([]));
   useEffect(load, []);
   if (!list || list.length === 0) return null;
-  const fail = (e: unknown) => toast(String(e).replace(/^Error: /, ''), { id: 'argus' });
+  const fail = (e: unknown) => toast(errorText(e), { id: 'argus' });
   return (
     <>
       <h3>Removed</h3>

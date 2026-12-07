@@ -67,6 +67,10 @@ pub struct QueueSummary {
     pub done_today: i64,
     /// Rough seconds left: queued jobs times the recent average of each kind.
     pub eta_s: Option<f64>,
+    /// Changes whenever a job is added, starts, ends, is cancelled, retried or queued again,
+    /// so the UI asks for job lists only then (not on a timer). Progress within a job and
+    /// priority changes leave it alone.
+    pub jobs_rev: String,
 }
 
 /// The Shoot a job works on, in SQL: its `shoot_id` argument, or its Photo's Shoot.
@@ -133,6 +137,17 @@ impl Library {
             .query_photos(&super::PhotoFilter::default(), Some(id))?
             .into_iter()
             .next())
+    }
+
+    /// A Shoot's Photos in capture order, or an error if the Library has no such Shoot.
+    pub fn shoot_photos(&self, shoot: super::ShootId) -> Result<Vec<super::Photo>> {
+        if !self.shoots()?.iter().any(|s| s.id == shoot) {
+            return Err(Error(format!("no Shoot with id {shoot}")));
+        }
+        self.list_photos(&super::PhotoFilter {
+            shoot: Some(shoot),
+            verdict: None,
+        })
     }
 
     /// One Photo by id, or an error naming the id.
@@ -642,6 +657,75 @@ impl Library {
             failed: count("SELECT COUNT(*) FROM jobs WHERE status = 'failed'")?,
             done_today,
             eta_s: eta.map(|e| e.round()),
+            jobs_rev: self.jobs_rev()?,
         })
+    }
+
+    /// See [`QueueSummary::jobs_rev`]. Every status change moves a count or stamps a time.
+    fn jobs_rev(&self) -> Result<String> {
+        self.db
+            .query_row(
+                "SELECT COUNT(*), COALESCE(MAX(id), 0),
+                        COALESCE(SUM(status = 'queued'), 0), COALESCE(SUM(status = 'running'), 0),
+                        COALESCE(SUM(status = 'failed'), 0),
+                        COALESCE(MAX(started_at), ''), COALESCE(MAX(finished_at), '')
+                 FROM jobs",
+                [],
+                |r| {
+                    Ok(format!(
+                        "{}.{}.{}.{}.{}.{}.{}",
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, i64>(3)?,
+                        r.get::<_, i64>(4)?,
+                        r.get::<_, String>(5)?,
+                        r.get::<_, String>(6)?
+                    ))
+                },
+            )
+            .map_err(db_err)
+    }
+}
+
+#[cfg(test)]
+mod rev_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// The UI loads job lists only when `jobs_rev` moves, so every change a list shows must
+    /// move it, and a quiet queue must not.
+    #[test]
+    fn jobs_rev_moves_on_every_status_change_and_only_then() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut lib = Library::open(tmp.path()).unwrap();
+        let rev = |lib: &Library| lib.queue_summary().unwrap().jobs_rev;
+        // Each step against the one before: a retry can bring the queue back to an earlier
+        // state exactly (same rows, same fields), and then the same rev is right.
+        let mut last = rev(&lib);
+        let mut moved = |lib: &Library, what: &str| {
+            let r = rev(lib);
+            assert_ne!(r, last, "{what} left jobs_rev unchanged");
+            last = r;
+        };
+        let (a, _) = lib
+            .enqueue_job("suggest", &json!({}), 0, "A", None)
+            .unwrap();
+        moved(&lib, "queueing");
+        let (b, _) = lib
+            .enqueue_job("suggest", &json!({}), 0, "B", None)
+            .unwrap();
+        moved(&lib, "queueing a second");
+        assert_eq!(lib.claim_job().unwrap().unwrap().id, a);
+        moved(&lib, "starting");
+        let quiet = rev(&lib);
+        lib.job_progress(a, 1, 2).unwrap();
+        assert_eq!(rev(&lib), quiet, "progress within a job moved jobs_rev");
+        lib.finish_job(a, Err("boom")).unwrap();
+        moved(&lib, "failing");
+        lib.retry_failed_jobs().unwrap();
+        moved(&lib, "retrying");
+        lib.cancel_job(b).unwrap();
+        moved(&lib, "cancelling");
     }
 }

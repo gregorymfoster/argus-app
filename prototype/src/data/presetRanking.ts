@@ -7,6 +7,7 @@ import { useEffect } from 'react';
 import { call } from './backend';
 import { LIVE, liveShootId } from './live';
 import { refreshPolls, usePoll } from './poll';
+import { useJobs } from './jobs';
 import type { Ranking } from '../domain/presets';
 import type { Photo } from '../domain/types';
 
@@ -34,7 +35,7 @@ function demo(photo: Photo): Ranking {
 export function usePresetRanking(photo: Photo): PresetRanking {
   const shoot = liveShootId();
   const list = usePoll<{ ranking: Ranking | null }>(LIVE && shoot ? 'list_presets' : null, { shoot_id: shoot }, 20000);
-  const jobs = usePoll<Job[]>(LIVE && shoot ? 'list_jobs' : null, { kind: 'rank_presets', limit: 20 }, 5000);
+  const jobs = useJobs<Job[]>(LIVE && !!shoot, { kind: 'rank_presets', limit: 20 });
   const mine = (jobs ?? []).filter((j) => j.args?.shoot_id === shoot);
   const job = mine.find((j) => j.status === 'queued' || j.status === 'running') ?? null;
   const failed = !job ? mine.find((j) => j.status === 'failed') : undefined;

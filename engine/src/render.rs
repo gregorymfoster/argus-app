@@ -92,7 +92,20 @@ pub fn render_photo_in(
     analysis: Option<Arc<Analysis>>,
     primaries: Primaries,
 ) -> Result<RgbImage> {
-    let mut img = develop_photo(photo, recipe, long_edge, analysis, primaries)?;
+    render_photo_held(photo, recipe, long_edge, analysis, primaries, None)
+}
+
+/// [`render_photo_in`] with a denoised base made for this render only (an Export's,
+/// [`crate::denoise::for_export`]) in place of the cached one.
+pub fn render_photo_held(
+    photo: &Photo,
+    recipe: &Recipe,
+    long_edge: Option<usize>,
+    analysis: Option<Arc<Analysis>>,
+    primaries: Primaries,
+    held: Option<crate::denoise::Held>,
+) -> Result<RgbImage> {
+    let mut img = develop_photo(photo, recipe, long_edge, analysis, primaries, held)?;
     crate::heal::apply(&mut img, &recipe.spots);
     let mut img = crate::geometry::apply(img, &recipe.crop);
     crate::effects::post_crop(&mut img, &recipe.render_adjust());
@@ -105,6 +118,7 @@ fn develop_photo(
     long_edge: Option<usize>,
     analysis: Option<Arc<Analysis>>,
     primaries: Primaries,
+    held: Option<crate::denoise::Held>,
 ) -> Result<RgbImage> {
     let path = Path::new(&photo.path);
     if !path.exists() {
@@ -117,17 +131,25 @@ fn develop_photo(
         "raw" => {
             // AI Denoise: blend the denoised base in once it exists (crate::denoise).
             let amount = crate::denoise::amount(recipe);
-            let base = crate::denoise::ready(photo).filter(|_| amount > 0.0);
+            let base = match held {
+                Some(h) => Some(Base::Held(h)),
+                None => crate::denoise::ready(photo).map(Base::File),
+            }
+            .filter(|_| amount > 0.0);
             match long_edge
                 .map(|e| demosaiced(path, e))
                 .transpose()?
                 .flatten()
             {
                 Some(d) => {
-                    let d = match &base {
-                        Some(b) => {
-                            let den = denoised(b, d.width, d.height)?;
+                    let d = match base {
+                        Some(Base::File(b)) => {
+                            let den = denoised(&b, d.width, d.height)?;
                             Arc::new(blended(&d, &den.rgb, amount)?)
+                        }
+                        Some(Base::Held(h)) => {
+                            let den = h.fit(d.width, d.height)?;
+                            Arc::new(blended(&d, &den, amount)?)
                         }
                         None => d,
                     };
@@ -138,7 +160,7 @@ fn develop_photo(
                         primaries,
                     ))
                 }
-                None => match &base {
+                None => match base {
                     Some(b) => {
                         let raw = decode(path)?;
                         let (w, h) = raw.crop_size();
@@ -157,7 +179,10 @@ fn develop_photo(
                             lens: crate::lens::Lens::new(raw.lens.clone()),
                         };
                         drop(raw);
-                        let den = crate::denoise::base_for(b, w, h)?;
+                        let den = match b {
+                            Base::File(f) => crate::denoise::base_for(&f, w, h)?,
+                            Base::Held(held) => held.fit(w, h)?,
+                        };
                         let d = blended(&d, &den, amount)?;
                         Ok(d.finish_in(
                             &crate::pipeline::Look::DEFAULT,
@@ -191,6 +216,12 @@ fn develop_photo(
         }
         other => Err(Error(format!("can't render a {other} Photo yet"))),
     }
+}
+
+/// Where a render's denoised base comes from.
+enum Base {
+    File(std::path::PathBuf),
+    Held(crate::denoise::Held),
 }
 
 fn full_size(
@@ -346,4 +377,66 @@ pub fn encode_jpeg(img: &RgbImage, quality: u8) -> Result<Vec<u8>> {
     )
     .map_err(|e| Error(format!("jpeg encode: {e}")))?;
     Ok(out)
+}
+
+/// A Photo's preview JPEG, decoded.
+pub(crate) fn open_preview(p: &Photo) -> Result<image::DynamicImage> {
+    image::open(&p.preview).map_err(|e| Error(format!("preview {}: {e}", p.preview.display())))
+}
+
+/// Encode a preview-sized `image` crate buffer as JPEG at quality 82 (contact sheets, face crops,
+/// images sent to a model).
+pub(crate) fn encode_preview_jpeg(img: &image::RgbImage) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    jpeg_encoder::Encoder::new(&mut out, 82)
+        .encode(
+            img.as_raw(),
+            img.width() as u16,
+            img.height() as u16,
+            jpeg_encoder::ColorType::Rgb,
+        )
+        .map_err(|e| Error(format!("jpeg encode: {e}")))?;
+    Ok(out)
+}
+
+/// 3x5 bitmap digits, one row per entry, high bit on the left.
+const DIGITS: [[u8; 5]; 10] = [
+    [7, 5, 5, 5, 7],
+    [2, 6, 2, 2, 7],
+    [7, 1, 7, 4, 7],
+    [7, 1, 7, 1, 7],
+    [5, 5, 7, 1, 1],
+    [7, 4, 7, 1, 7],
+    [7, 4, 7, 5, 7],
+    [7, 1, 1, 1, 1],
+    [7, 5, 7, 5, 7],
+    [7, 5, 7, 1, 7],
+];
+
+/// Draw `n` as white digits on a black tag, so a model can read cell numbers.
+pub(crate) fn draw_number(img: &mut image::RgbImage, x: u32, y: u32, n: usize) {
+    const SCALE: u32 = 4;
+    let digits: Vec<usize> = n.to_string().bytes().map(|b| (b - b'0') as usize).collect();
+    let (w, h) = (digits.len() as u32 * 4 * SCALE + SCALE, 7 * SCALE);
+    for py in y..(y + h).min(img.height()) {
+        for px in x..(x + w).min(img.width()) {
+            img.put_pixel(px, py, image::Rgb([0, 0, 0]));
+        }
+    }
+    for (i, &d) in digits.iter().enumerate() {
+        for (row, bits) in DIGITS[d].iter().enumerate() {
+            for col in 0..3 {
+                if bits & (4 >> col) == 0 {
+                    continue;
+                }
+                let gx = x + SCALE + (i as u32 * 4 + col) * SCALE;
+                let gy = y + SCALE + row as u32 * SCALE;
+                for py in gy..(gy + SCALE).min(img.height()) {
+                    for px in gx..(gx + SCALE).min(img.width()) {
+                        img.put_pixel(px, py, image::Rgb([255, 255, 255]));
+                    }
+                }
+            }
+        }
+    }
 }

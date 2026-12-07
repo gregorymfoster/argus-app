@@ -9,8 +9,8 @@
 import { createServer } from 'vite';
 import { chromium } from 'playwright';
 import { execFileSync, spawn } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { copyFileSync, existsSync, mkdirSync, readdirSync } from 'node:fs';
+import { scratchDir } from './scratch.mjs';
 import { join } from 'node:path';
 
 const root = new URL('../../', import.meta.url).pathname;
@@ -19,7 +19,7 @@ const bin = process.env.ARGUS_BIN ?? join(root, 'target/fast/argus');
 const out = new URL('../out/shots/', import.meta.url).pathname;
 mkdirSync(out, { recursive: true });
 
-const tmp = mkdtempSync(join(tmpdir(), 'argus-look-'));
+const tmp = scratchDir('look');
 const src = join(tmp, '2026-10-25_Harbour');
 mkdirSync(src);
 const raws = readdirSync(rawDir).filter((f) => /\.arw$/i.test(f));
@@ -31,7 +31,7 @@ const failures = [];
 const check = (ok, msg) => (ok ? console.log(`ok   ${msg}`) : (failures.push(msg), console.log(`FAIL ${msg}`)));
 const api = (cmd, body = {}) => fetch(`http://127.0.0.1:7883/api/${cmd}`, { method: 'POST', body: JSON.stringify(body) }).then((r) => r.json());
 const serve = spawn(bin, ['serve', '--library', library, '--port', '7883'], {
-  env: { ...process.env, ARGUS_COMPUTE: 'full', ARGUS_MODEL_LOCK_DIR: mkdtempSync(join(tmpdir(), 'argus-model-')), ARGUS_FOREGROUND_DIR: mkdtempSync(join(tmpdir(), 'argus-foreground-')) },
+  env: { ...process.env, ARGUS_COMPUTE: 'full', ARGUS_MODEL_LOCK_DIR: scratchDir('model'), ARGUS_FOREGROUND_DIR: scratchDir('foreground') },
   stdio: ['ignore', 'inherit', 'inherit'],
 });
 // A crash must not leave the engine holding its port for the next run ("Address already in use").

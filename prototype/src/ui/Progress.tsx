@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { usePoll } from '../data/poll';
 import { call } from '../data/backend';
+import { LIVE } from '../data/live';
 
 export interface EngineTask {
   kind: string;
@@ -89,11 +90,13 @@ export function TaskProgress({ kind, label, testId, cancel }: { kind: string; la
 }
 
 /** The engine's error for work the person stopped (engine `progress::STOPPED`). */
-export const wasStopped = (e: unknown) => /(^|: )stopped$/.test(String(e));
+export { wasStopped } from '../data/errors';
 
-/** The engine's running task of this kind (`progress` command), polled while `active`. */
+/** The engine's running task of this kind (`progress` command), polled while `active`.
+ * With dummy data there is no engine to ask (the demo Import asked, and the shots run
+ * reported 500s from the missing bridge, 2026-12-04). */
 export function useEngineTask(kind: string, active: boolean): EngineTask | null {
-  const r = usePoll<{ tasks: EngineTask[] }>(active ? 'progress' : null, {}, 400);
+  const r = usePoll<{ tasks: EngineTask[] }>(active && LIVE ? 'progress' : null, {}, 400);
   return (active && r?.tasks.find((t) => t.kind === kind)) || null;
 }
 

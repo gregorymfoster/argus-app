@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from 'react';
 import { call } from './backend';
 import { LIVE } from './live';
 import type { Recipe } from '../domain/types';
+import { errorText } from './errors';
 
 interface LookFrame {
   photo_id: number;
@@ -185,7 +186,7 @@ export function useShootLook(heroId: string, recipe: Recipe, ids: string[], on: 
           setOut((o) => ({
             ...o,
             slow: null,
-            error: String(e).replace(/^Error: /, ''),
+            error: errorText(e),
           }));
       } finally {
         clearInterval(tick);

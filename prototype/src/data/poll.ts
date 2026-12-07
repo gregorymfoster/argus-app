@@ -26,6 +26,15 @@ interface Poll {
 }
 
 const polls = new Map<string, Poll>();
+const answers = new Map<string, Set<(value: unknown) => void>>();
+
+/** Calls `fn` with each new answer any poll of `command` gets. Returns the unsubscribe. */
+export function onAnswer(command: string, fn: (value: unknown) => void): () => void {
+  let set = answers.get(command);
+  if (!set) answers.set(command, (set = new Set()));
+  set.add(fn);
+  return () => void set.delete(fn);
+}
 const hidden = () => typeof document !== 'undefined' && document.hidden;
 
 function every(p: Poll): number {
@@ -35,7 +44,8 @@ function every(p: Poll): number {
 function schedule(p: Poll) {
   if (p.timer) clearTimeout(p.timer);
   p.timer = null;
-  if (!p.subs.size || hidden()) return;
+  // Infinity: asked only on refreshPolls (and once on showing again), never on a timer.
+  if (!p.subs.size || hidden() || every(p) === Infinity) return;
   p.timer = setTimeout(() => void load(p), every(p));
 }
 
@@ -52,6 +62,7 @@ async function load(p: Poll) {
     if (text !== p.text) {
       p.text = text;
       p.value = value;
+      answers.get(p.command)?.forEach((f) => f(value));
       p.subs.forEach((f) => f());
     }
   } catch {
@@ -77,7 +88,8 @@ export function refreshPolls(command: string) {
 }
 
 /**
- * The engine's answer to `command` with `args`, asked again every `ms` while shown.
+ * The engine's answer to `command` with `args`, asked again every `ms` while shown
+ * (`Infinity`: only when `refreshPolls` asks).
  * `command` null polls nothing (dummy data, or nothing to show). Undefined until the first
  * answer arrives.
  */
