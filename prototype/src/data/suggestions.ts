@@ -7,7 +7,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { call } from './backend';
 import { refreshPolls, usePoll, whileShown } from './poll';
 import { LIVE, chosenProvider, liveShootId } from './live';
-import { PHOTOS, PHOTO_BY_ID } from './dummy';
+import { PHOTOS, PHOTO_BY_ID } from './shoot';
 import type { Recipe, Suggestion } from '../domain/types';
 import type { EngineTask } from '../ui/Progress';
 

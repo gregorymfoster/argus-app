@@ -2,7 +2,7 @@
 // docs/usage-log.md) and merge Stacks the AI split. Both work on the dummy Shoot too.
 
 import { call } from './backend';
-import { PHOTO_BY_ID, STACKS, STACK_BY_ID } from './dummy';
+import { PHOTO_BY_ID, STACKS, STACK_BY_ID } from './shoot';
 import { LIVE, liveShootId } from './live';
 
 export interface MomentLog {

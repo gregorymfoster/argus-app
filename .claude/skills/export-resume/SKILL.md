@@ -61,11 +61,11 @@ Two Export runs side by side (see the residual risk above); disk full or other I
 ## Coverage record
 
 model: ExportRun
-sync: a395db30f6e0386949e645bd15d7e720ac532528
+sync: bd7a0d5333ee30b8b560ea2e5f3df50ea5df7941
 
 - covers: engine/src/export.rs
 - covers: engine/src/library/runs.rs
 - covers: engine/src/tools/exports.rs
 - covers: engine/src/jobs/resume.rs
 
-Functions: `export::{claim, claim_again, Slot, Reuse, put, tmp_of, finished, clear_unfinished, export_to}`, `Library::{intend_run_item, claim_run_item, finish_run_item, end_run, orphaned_runs}`, `tools::exports::export_photos` (the resume skip), `jobs::resume::{queue_orphaned_runs, resume_export}`.
+Functions: `export::{claim, claim_again, Slot, Reuse, put, tmp_of, finished, clear_unfinished, export_to}`, `Library::{intend_run_item, claim_run_item, finish_run_item, end_run, orphaned_runs}`, `tools::exports::export_photos` (the resume skip), `tools::exports::run_export` (the loop and Stop), `jobs::resume::{queue_orphaned_runs, resume_export}`.

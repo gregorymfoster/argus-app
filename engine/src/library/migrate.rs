@@ -32,6 +32,8 @@ const STEPS: &[Step] = &[
     v13_cull_rounds,
     v14_resumable_runs,
     v15_job_pid,
+    v16_cloud_originals,
+    v17_originals_used,
 ];
 
 /// The schema version this Argus writes.
@@ -253,6 +255,31 @@ fn v15_job_pid(tx: &Transaction, _root: &Path) -> Result<()> {
         return Ok(());
     }
     sql(tx, "ALTER TABLE jobs ADD COLUMN pid INTEGER")
+}
+
+/// Cloud originals: originals freed from the Mac, kept only in a Google Drive place (ADR 0022).
+fn v16_cloud_originals(tx: &Transaction, _root: &Path) -> Result<()> {
+    sql(
+        tx,
+        "CREATE TABLE IF NOT EXISTS cloud_originals (
+           photo_id INTEGER PRIMARY KEY REFERENCES photos(id),
+           place    TEXT NOT NULL,
+           file_id  TEXT NOT NULL,
+           md5      TEXT NOT NULL,
+           at       TEXT NOT NULL
+         )",
+    )
+}
+
+/// When each original was last used, for the space limit on originals (ADR 0022).
+fn v17_originals_used(tx: &Transaction, _root: &Path) -> Result<()> {
+    sql(
+        tx,
+        "CREATE TABLE IF NOT EXISTS originals_used (
+           photo_id INTEGER PRIMARY KEY REFERENCES photos(id),
+           at       TEXT NOT NULL
+         )",
+    )
 }
 
 fn sql(tx: &Transaction, sql: &str) -> Result<()> {

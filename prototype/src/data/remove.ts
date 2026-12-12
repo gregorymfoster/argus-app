@@ -1,12 +1,11 @@
 // Remove from Library (Lightroom's Remove): Photos or a whole Shoot leave the Library, and
 // Undo (the toast's button, or ⌘Z right after) puts them back exactly. Live, the engine
 // keeps what was removed in the Library's trash.db (engine/src/library/remove.rs); with
-// dummy data the Photos are held here.
+// demo data the Photos are held in data/shoot.ts.
 
 import { call } from './backend';
-import { OTHER_SHOOTS, PHOTOS, PHOTO_BY_ID, SHOOT, STACKS, STACK_BY_ID } from './dummy';
+import { OTHER_SHOOTS, PHOTOS, SHOOT, dropOtherShoot, dropPhotos } from './shoot';
 import { LIVE, openShoot, refreshLivePhotos } from './live';
-import type { Photo } from '../domain/types';
 
 export interface Removed {
   removal: number;
@@ -31,33 +30,12 @@ export function undoRemoval(): Promise<number | null> {
 
 const PENDING = 'argus:removed';
 
-/** Take Photos out of the open Shoot in place, returning how to put them back. */
-function drop(ids: Set<string>): () => void {
-  const gone: [number, Photo][] = PHOTOS.map((p, i) => [i, p] as [number, Photo]).filter(([, p]) => ids.has(p.id));
-  const stacks = STACKS.map((s) => ({ s, ids: [...s.photoIds] }));
-  for (let i = PHOTOS.length - 1; i >= 0; i--) if (ids.has(PHOTOS[i].id)) PHOTOS.splice(i, 1);
-  for (const id of ids) delete PHOTO_BY_ID[id];
-  for (const s of STACKS) s.photoIds = s.photoIds.filter((id) => !ids.has(id));
-  SHOOT.count = PHOTOS.length;
-  return () => {
-    for (const [i, p] of gone) {
-      PHOTOS.splice(i, 0, p);
-      PHOTO_BY_ID[p.id] = p;
-    }
-    for (const { s, ids: before } of stacks) {
-      s.photoIds = before;
-      STACK_BY_ID[s.id] = s;
-    }
-    SHOOT.count = PHOTOS.length;
-  };
-}
-
 /** Remove Photos of the open Shoot. Resolves with what went and the grid's new length. */
 export async function removePhotos(ids: string[], deleteOriginals: boolean): Promise<{ removed: Removed; shown: number }> {
   let removed: Removed;
   if (LIVE) removed = await call<Removed>('remove_photos', { photo_ids: ids.map(Number), delete_originals: deleteOriginals });
   else removed = { removal: Date.now(), label: `Removed ${ids.length} Photo${ids.length === 1 ? '' : 's'}`, photos: ids.length, shoots: 0, originals_trashed: deleteOriginals ? ids.length : 0, errors: [] };
-  const putBack = drop(new Set(ids));
+  const putBack = dropPhotos(new Set(ids));
   last = {
     at: Date.now(),
     undo: async () => {
@@ -79,19 +57,19 @@ export async function removePhotos(ids: string[], deleteOriginals: boolean): Pro
 export async function removeShoot(id: string, deleteOriginals: boolean): Promise<Removed | null> {
   if (!LIVE && id === SHOOT.id) {
     const n = PHOTOS.length;
-    const putBack = drop(new Set(PHOTOS.map((p) => p.id)));
+    const putBack = dropPhotos(new Set(PHOTOS.map((p) => p.id)));
     last = { at: Date.now(), undo: async () => (putBack(), PHOTOS.length) };
     return { removal: Date.now(), label: `Removed ${SHOOT.name} (${n} Photos)`, photos: n, shoots: 1, originals_trashed: 0, errors: [] };
   }
   if (!LIVE) {
-    const i = OTHER_SHOOTS.findIndex((s) => s.id === id);
-    if (i < 0) return null;
-    const [shoot] = OTHER_SHOOTS.splice(i, 1);
+    const dropped = dropOtherShoot(id);
+    if (!dropped) return null;
+    const { shoot, putBack } = dropped;
     const removed = { removal: Date.now(), label: `Removed ${shoot.name} (${shoot.count} Photos)`, photos: shoot.count, shoots: 1, originals_trashed: 0, errors: [] };
     last = {
       at: Date.now(),
       undo: async () => {
-        OTHER_SHOOTS.splice(i, 0, shoot);
+        putBack();
         return PHOTOS.length;
       },
     };

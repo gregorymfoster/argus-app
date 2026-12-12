@@ -75,6 +75,12 @@ Now every change first renders a **Drag preview** at 768 px (`DRAG_PREVIEW_EDGE`
 
 The limiter during a drag is now the browser side (data URL transfer and JPEG decode) plus the engine's effects at 768 px. Letting go costs one 120 ms rest more for cheap Recipes. Not yet measured on the Mac (WebKit, M4 Max).
 
+## Edit sliders on a denoised Photo, 2026-12-12
+
+Greg (2026-12-12): dragging sliders was slow to show the change. On any Photo with AI Denoise on (Auto Denoise gives every noisy RAW an Amount), every render read the Denoise base from disk again: reading a base touches its modified time (the LRU mark for `denoise::evict`), and the render cache keyed on that time, so the next render missed. A 61 MP base is ~370 MB of deflated u16. On top, the 768 px Drag preview failed outright on those Photos (a 768x513 preview shrunk from a 1536x1025 render against a base that came to 768x512), so only the full render after the rest ever showed.
+
+Now a base is cached by inode (a base is only replaced by a rename), and `denoise::fit` resamples a one-pixel rounding difference. `denoise::slider_renders_read_the_denoise_base_once` (engine tests) asserts one base read for a drag of full and Drag preview renders. Cloud, 42 MP A7R II RAW, Denoise 60, per render: before 1,343 to 1,514 ms (every render, previews failing), after 18 to 26 ms for a Drag preview and 77 to 84 ms full; the first render on open still reads the base (~1.5 s). Not yet seen on the Mac.
+
 ## Rules
 
 - Poll through `usePoll` or `whileShown`, never a bare `setInterval`: they pause while the window is hidden and skip unchanged answers.

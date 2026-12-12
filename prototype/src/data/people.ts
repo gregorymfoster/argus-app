@@ -6,7 +6,7 @@
 import { useEffect, useState } from 'react';
 import { call, libraryUrl } from './backend';
 import { LIVE } from './live';
-import { PHOTOS, PHOTO_BY_ID } from './dummy';
+import { PHOTOS, PHOTO_BY_ID } from './shoot';
 import { previewUrl } from './painter';
 import { newestShootFirst } from '../domain/shootOrder';
 

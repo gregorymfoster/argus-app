@@ -8,6 +8,7 @@ Tests check the cases someone thought to write. A model checker checks every cas
 | --- | --- | --- | --- |
 | `formal/ExportRun.tla` | A killed Export finishes each file once, under its own name, never over the person's file, never half written | `export-resume` | 2 bugs (Original exported twice; empty file and `-2`), fixed |
 | `formal/Queue.tla` | No job runs twice at once, one queued job per dedupe key, a cancel sticks, across the app and `argus work` | `queue` | 2 bugs (a second process ran the app's job again; the same work queued twice), fixed |
+| `formal/CloudOriginals.tla` | An original freed to Google Drive and downloaded back, by two processes, killed anywhere, is never lost track of, leaves only after Drive confirms it, and comes back only as its own bytes | `cloud-originals` | Built with the feature (2026-12-12); 6 mutations caught |
 | `formal/ImportRun.tla` | A killed Import with Copy copies each original once, leaves no stray copies, and every file either becomes a Photo or is reported failed (damaged files too) | `import-resume` | 2 bugs, fixed: a copy renamed in before its row was saved, copied again as `-2`; a damaged file's copy left behind and its failure never reported (2026-11-07) |
 
 Every finding was reproduced by a test in `engine/tests/resume.rs` before it was fixed, and the old behaviour stays in the model's `.mutations` file.

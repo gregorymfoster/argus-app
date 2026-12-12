@@ -11,7 +11,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useHotkeys } from '@/ui/hotkeys';
 import { ChevronLeft, ChevronRight, Flag, Layers, Merge, Repeat, Sparkles, X } from 'lucide-react';
-import { PHOTOS, PHOTO_BY_ID } from '../data/dummy';
+import { PHOTOS, PHOTO_BY_ID } from '../data/shoot';
 import type { Photo, Verdict } from '../domain/types';
 import { fitGrid, keptOnEnter, moments, pageSize, pages, type Moment } from '../domain/moments';
 import { logMoment, mergeStacks } from '../data/moments';

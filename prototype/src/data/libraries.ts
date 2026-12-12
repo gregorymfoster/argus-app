@@ -22,6 +22,8 @@ export interface Storage {
   originals_in_library: Usage;
   originals_elsewhere: Usage;
   missing: number;
+  /** Cloud originals: only in a Google Drive place, not on this disk (ADR 0022). */
+  in_drive?: Usage;
   previews: Usage;
   cache: Usage;
   denoise_cache?: Usage;
@@ -57,10 +59,11 @@ const demoStorage = (): Storage => ({
   originals_in_library: { bytes: 58.4 * GB, files: 1180 },
   originals_elsewhere: { bytes: 11.2 * GB, files: 232 },
   missing: 232,
+  in_drive: { bytes: 53.4 * GB, files: 531 },
   previews: { bytes: 1.06 * GB, files: 1412 },
   cache: { bytes: 6.31 * GB, files: 96 },
   denoise_cache: { bytes: 6.0 * GB, files: 21 },
-  denoise_cap: 20 * 1024 ** 3,
+  denoise_cap: 10 * 1024 ** 3,
   elsewhere_folders: ['/Volumes/gf-storage/2021/2021-06-12_Tahoe', '/Volumes/gf-storage/2021/2021-07-04_Lake'],
   elsewhere_offline: 2,
   database: { bytes: 0.04 * GB, files: 2 },

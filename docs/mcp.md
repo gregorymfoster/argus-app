@@ -57,6 +57,9 @@ claude mcp add argus -- /path/to/argus/target/release/argus mcp --library /Users
 | `estimate_backup` | How big a first backup to a folder, or to a signed-in Google account's Drive (`google_drive_account`), would be, whether it fits, and roughly how long it takes to write or upload |
 | `add_backup_place` / `update_backup_place` / `remove_backup_place` | Set up, change or stop a Backup place (its copy is never deleted); `google_drive_account` makes it a Google Drive place (ADR 0020) |
 | `run_backup` | Queue a backup now (`id`, or every connected place; `shoot_id` for one Shoot; `verify` to re-read the copy) |
+| `free_up_space` / `download_originals` | Queue removing originals whose Google Drive copy checks out against Drive now, or bringing them back checked against the Photo's hash (`photo_ids` or `shoot_id`; ADR 0022) |
+| `set_keep_originals` / `touch_original` | Which originals stay on the Mac (all, the most recently used up to a size, or previews only; the rest freed in the background), and mark one as used now |
+| `cloud_originals` | Originals kept only in Google Drive: count, disk freed, Photo ids, and how many more could be freed now |
 | `library_settings` | Read or change the Library's settings: `preview_long_edge` and `preview_quality` for the previews Import makes |
 | `rebuild_previews` | Re-make every Photo's preview at the current `library_settings` (about a second per RAW) |
 | `clear_cache` | Delete what the Library can rebuild (its cache and unused previews); returns the bytes freed |

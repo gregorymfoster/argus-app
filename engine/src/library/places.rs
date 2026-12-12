@@ -22,7 +22,10 @@
 
 use super::{backup, db_err, resolve_path, time, Library, PhotoId, ShootId, PREVIEWS_DIR};
 
+mod cloud;
 mod drive;
+
+pub use cloud::{CloudReport, CloudSummary, KeepOriginals, AUTO_BATCH};
 
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -542,6 +545,14 @@ impl Library {
             .iter()
             .position(|p| p.id == id)
             .ok_or_else(|| Error(format!("no Backup place {id:?}")))?;
+        let held = self.cloud_originals_in(id)?;
+        if held > 0 {
+            return Err(Error(format!(
+                "{} holds the only copy of {held} original{}. Download them first (Settings › Storage and backup)",
+                places[i].name,
+                if held == 1 { "" } else { "s" }
+            )));
+        }
         let p = places.remove(i);
         self.save_places(&places)?;
         self.db
@@ -662,8 +673,15 @@ impl Library {
         if place.copies == Copies::Edits {
             return Ok(items);
         }
+        let cloud = self.cloud_photos()?;
         for (id, stored, bytes) in self.photo_paths(shoot)? {
             let p = Path::new(&stored);
+            // A cloud original is already in its Drive place and isn't here to copy.
+            if super::Original::of(&resolve_path(&self.root, &stored), cloud.contains(&id))
+                == super::Original::InDrive
+            {
+                continue;
+            }
             let rel = if p.is_absolute() {
                 if !place.include_elsewhere {
                     continue;

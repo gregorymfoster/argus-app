@@ -157,14 +157,14 @@ fn ask_ollama(o: &Ollama, sample: &[&Path]) -> Result<String> {
             "images": images,
         }],
     });
-    let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(300))
-        .build();
+    use crate::http::{Answer, Read};
+    let agent = crate::http::agent(|c| c.timeout_global(Some(Duration::from_secs(300))));
     let resp: Value = agent
         .post(&format!("{}/api/chat", o.base_url))
         .send_json(body)
+        .answer()
         .map_err(|e| Error(format!("local model unavailable ({e})")))?
-        .into_json()
+        .json()
         .map_err(|e| Error(format!("local model reply: {e}")))?;
     let text = resp["message"]["content"].as_str().unwrap_or_default();
     let name = serde_json::from_str::<Value>(text)

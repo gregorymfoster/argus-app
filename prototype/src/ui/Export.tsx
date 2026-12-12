@@ -23,6 +23,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Slider } from '@/components/ui/slider';
 import { Select } from '@/components/ui/select';
 import { errorText } from '../data/errors';
+import { useInDrive } from '../data/cloud';
 
 function bytes(n: number): string {
   if (n >= 1e9) return `${(n / 1e9).toFixed(1)} GB`;
@@ -268,6 +269,9 @@ export function ExportModeBody({ mode }: { mode: ExportMode }) {
   const total = s.format === 'original' || !n ? null : ests.reduce((a, e) => a + (e.bytes ?? 0), 0);
   const each = total != null && n ? total / n : null;
   const first = ests[0]?.out;
+  // Cloud originals (ADR 0022) download from Google Drive before they export.
+  const inDrive = useInDrive();
+  const fromDrive = photos.filter((p) => inDrive(p.id)).length;
   const tight = total != null && free != null && total > free * 0.9;
   const where = `${s.folder}${s.shootFolder ? `/${shootFolder()}` : ''}`;
   const go = () => {
@@ -609,6 +613,12 @@ export function ExportModeBody({ mode }: { mode: ExportMode }) {
                   {total != null ? `about ${bytes(total)} · ` : ''}about {duration(est.secs)}
                 </span>
               </div>
+              {fromDrive > 0 && (
+                <div className="ex-row" data-testid="export-from-drive">
+                  <span className="k">From Drive</span>
+                  <span className="ex-note">{fromDrive.toLocaleString()} {fromDrive === 1 ? 'original downloads' : 'originals download'} from Google Drive first</span>
+                </div>
+              )}
               {free != null && (
                 <div className="ex-row">
                   <span className="k">Free</span>

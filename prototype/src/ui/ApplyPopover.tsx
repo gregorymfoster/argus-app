@@ -11,7 +11,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Check } from 'lucide-react';
 import { Popover as P } from 'radix-ui';
-import { PHOTOS } from '../data/dummy';
+import { PHOTOS } from '../data/shoot';
 import { ProgressBar } from './Progress';
 import { Kbd, Seg } from './kit';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';

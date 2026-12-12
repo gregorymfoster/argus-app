@@ -17,6 +17,7 @@
 //! `ARGUS_GOOGLE_PHOTOS_API` and `ARGUS_GOOGLE_ACCOUNT`.
 
 use crate::google_oauth::{agent, await_redirect, enc, open_in_browser, pkce_challenge, random};
+use crate::http::{Answer, Failed, Read as _};
 use crate::library::Library;
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -232,16 +233,17 @@ pub fn open_console() {
 fn exchange(c: &Config, a: &Account, code: &str, verifier: &str, redirect: &str) -> Result<String> {
     let r: Value = agent()
         .post(&c.token_url)
-        .send_form(&[
-            ("client_id", &a.client_id),
-            ("client_secret", &a.client_secret),
+        .send_form([
+            ("client_id", a.client_id.as_str()),
+            ("client_secret", a.client_secret.as_str()),
             ("code", code),
             ("code_verifier", verifier),
             ("grant_type", "authorization_code"),
             ("redirect_uri", redirect),
         ])
+        .answer()
         .map_err(|e| http_err_photos("sign-in", e))?
-        .into_json()
+        .json()
         .map_err(|e| Error(format!("Google Photos sign-in: {e}")))?;
     r["refresh_token"]
         .as_str()
@@ -255,12 +257,13 @@ fn access_token(c: &Config) -> Result<String> {
     let refresh = a.refresh_token.clone().ok_or_else(not_connected)?;
     let r: Value = agent()
         .post(&c.token_url)
-        .send_form(&[
-            ("client_id", &a.client_id),
-            ("client_secret", &a.client_secret),
-            ("refresh_token", &refresh),
+        .send_form([
+            ("client_id", a.client_id.as_str()),
+            ("client_secret", a.client_secret.as_str()),
+            ("refresh_token", refresh.as_str()),
             ("grant_type", "refresh_token"),
         ])
+        .answer()
         .map_err(|e| {
             let e = http_err_photos("sign-in", e);
             if e.0.contains("invalid_grant") || e.0.contains("expired") || e.0.contains("revoked") {
@@ -269,7 +272,7 @@ fn access_token(c: &Config) -> Result<String> {
                 e
             }
         })?
-        .into_json()
+        .json()
         .map_err(|e| Error(format!("Google Photos sign-in: {e}")))?;
     r["access_token"]
         .as_str()
@@ -277,7 +280,7 @@ fn access_token(c: &Config) -> Result<String> {
         .ok_or_else(|| Error("Google didn't return an access token".into()))
 }
 
-fn http_err_photos(what: &str, e: ureq::Error) -> Error {
+fn http_err_photos(what: &str, e: Failed) -> Error {
     crate::google_oauth::http_err("Google Photos", what, e)
 }
 
@@ -310,10 +313,11 @@ fn albums(lib: &Library) -> serde_json::Map<String, Value> {
 fn create_album(c: &Config, token: &str, lib: &Library, title: &str) -> Result<String> {
     let r: Value = agent()
         .post(&format!("{}/albums", c.api))
-        .set("Authorization", &format!("Bearer {token}"))
+        .header("Authorization", &format!("Bearer {token}"))
         .send_json(json!({ "album": { "title": title } }))
+        .answer()
         .map_err(|e| http_err_photos("album", e))?
-        .into_json()
+        .json()
         .map_err(|e| Error(format!("Google Photos album: {e}")))?;
     let id = r["id"]
         .as_str()
@@ -381,14 +385,15 @@ pub fn send(
         };
         let up = agent()
             .post(&format!("{}/uploads", c.api))
-            .set("Authorization", &format!("Bearer {token}"))
-            .set("Content-Type", "application/octet-stream")
-            .set("X-Goog-Upload-Content-Type", mime(path))
-            .set("X-Goog-Upload-File-Name", &name)
-            .set("X-Goog-Upload-Protocol", "raw")
-            .send_bytes(&bytes)
+            .header("Authorization", &format!("Bearer {token}"))
+            .header("Content-Type", "application/octet-stream")
+            .header("X-Goog-Upload-Content-Type", mime(path))
+            .header("X-Goog-Upload-File-Name", &name)
+            .header("X-Goog-Upload-Protocol", "raw")
+            .send(&bytes[..])
+            .answer()
             .map_err(|e| http_err_photos("upload", e))?
-            .into_string()
+            .text()
             .map_err(|e| Error(format!("Google Photos upload: {e}")))?;
         pending.push((up.trim().to_string(), name));
         if pending.len() == BATCH {
@@ -402,7 +407,6 @@ pub fn send(
 }
 
 /// Turn the uploads in `pending` into Photos in the album.
-#[allow(clippy::result_large_err)] // ureq::Error is big; it is matched on once and dropped
 fn add(
     c: &Config,
     token: &str,
@@ -426,12 +430,13 @@ fn add(
         }
         agent()
             .post(&format!("{}/mediaItems:batchCreate", c.api))
-            .set("Authorization", &format!("Bearer {token}"))
+            .header("Authorization", &format!("Bearer {token}"))
             .send_json(body)
+            .answer()
     };
     let r = match call(album_id) {
         // The album Argus made is gone (deleted in Google Photos): make it again, once.
-        Err(ureq::Error::Status(400 | 403 | 404, _)) if album_id.is_some() => {
+        Err(Failed::Status(400 | 403 | 404, _)) if album_id.is_some() => {
             *album_id = Some(create_album(c, token, lib, album.unwrap_or("Argus"))?);
             call(album_id)
         }
@@ -439,7 +444,7 @@ fn add(
     };
     let r: Value = r
         .map_err(|e| http_err_photos("add", e))?
-        .into_json()
+        .json()
         .map_err(|e| Error(format!("Google Photos add: {e}")))?;
     for (i, res) in r["newMediaItemResults"]
         .as_array()

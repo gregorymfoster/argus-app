@@ -56,39 +56,21 @@ fn resume_export(
     lib: &Library,
     run: &crate::library::Run,
 ) -> Result<Value> {
-    let ids: Vec<PhotoId> = serde_json::from_value(run.args["photo_ids"].clone())
-        .map_err(|e| Error(format!("run {}: bad photo_ids ({e})", run.id)))?;
-    let template = run.args["export"].clone();
     // Ends the run and lets the Mac sleep on every exit, an error part way included.
     let live = lib.drive_run(run.id)?;
-    let total = ids.len();
-    let (mut exported, mut resumed, mut failed) = (0, 0, Vec::new());
-    for (i, &id) in ids.iter().enumerate() {
-        let _ = lib.job_progress(job.id, i as i64, total as i64);
+    let out = crate::tools::run_export(
+        tools,
+        run,
+        &|done, total| {
+            let _ = lib.job_progress(job.id, done as i64, total as i64);
+        },
         // Stopped from the Background work panel: what's whole stays, the rest is cleared.
-        if lib.job(job.id)?.status == JobStatus::Cancelled {
-            live.end(lib, RunEnd::Stopped)?;
-            return Ok(json!({ "run_id": run.id, "stopped": true, "exported": exported }));
-        }
-        let mut args = template.clone();
-        args["photo_ids"] = json!([id]);
-        args["sequence_start"] = json!(i + 1);
-        args["sequence_total"] = json!(total);
-        args["run_id"] = json!(run.id);
-        let out = json_of(tools.call("export_photos", args)?)?;
-        for x in out["exported"].as_array().into_iter().flatten() {
-            if x["resumed"] == true {
-                resumed += 1;
-            } else {
-                exported += 1;
-            }
-        }
-        failed.extend(out["failed"].as_array().into_iter().flatten().cloned());
-        if failed.iter().any(|f| f["disk_full"] == true) {
-            break; // the rest would fail the same way
-        }
+        &|| Ok(lib.job(job.id)?.status == JobStatus::Cancelled),
+    )?;
+    if out.stopped {
+        live.end(lib, RunEnd::Stopped)?;
+        return Ok(json!({ "run_id": run.id, "stopped": true, "exported": out.exported }));
     }
-    let _ = lib.job_progress(job.id, total as i64, total as i64);
     // The window sends the files to Apple Photos or Google Photos once the whole Export is
     // out; a quit before then leaves that to the resumed run.
     let paths: Vec<PathBuf> = lib
@@ -116,16 +98,6 @@ fn resume_export(
     }
     live.end(lib, RunEnd::Done)?;
     Ok(
-        json!({ "run_id": run.id, "exported": exported, "already": resumed, "failed": failed, "sending": sent }),
+        json!({ "run_id": run.id, "exported": out.exported, "already": out.already, "failed": out.failed, "sending": sent }),
     )
-}
-
-fn json_of(parts: Vec<crate::tools::Part>) -> Result<Value> {
-    parts
-        .into_iter()
-        .find_map(|p| match p {
-            crate::tools::Part::Json(v) => Some(v),
-            _ => None,
-        })
-        .ok_or_else(|| Error("no result".into()))
 }

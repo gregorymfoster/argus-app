@@ -1,5 +1,6 @@
-// Deterministic dummy Shoot: 112 Photos with Scenes, capture faults, signals,
-// AI Verdicts with reasons, and Stacks. Same seed, same Shoot, every load.
+// The demo Shoot: 112 Photos with Scenes, capture faults, signals, AI Verdicts with reasons,
+// and Stacks. Same seed, same Shoot, every load. It seeds the open Shoot (data/shoot.ts) when
+// the UI runs without an engine (the design prototype, screenshots, layout checks).
 
 import type { Capture, FaceBox, Person, Photo, Scene, SceneKind, Shoot, Signals, Stack, Verdict } from '../domain/types';
 
@@ -24,9 +25,8 @@ const KINDS: SceneKind[] = ['lake', 'forest', 'cabin', 'dusk', 'street'];
  *  checks (`just layout`, `just ui-gate`) run every screen with it. */
 export const STRESS = typeof location !== 'undefined' && new URLSearchParams(location.search).get('stress') === '1';
 
-// SHOOT, OTHER_SHOOTS, PHOTOS and STACKS are filled in place by data/live.ts in live mode.
-export const SHOOT: Shoot = { id: 'tahoe', name: STRESS ? 'Tahoe with the whole family and the boat, Oct 12' : 'Tahoe, Oct 12', count: 112, live: true };
-export const OTHER_SHOOTS: Shoot[] = [
+export const DEMO_SHOOT: Shoot = { id: 'tahoe', name: STRESS ? 'Tahoe with the whole family and the boat, Oct 12' : 'Tahoe, Oct 12', count: 112, live: true };
+export const DEMO_OTHER_SHOOTS: Shoot[] = [
   { id: 'dinner', name: 'Birthday dinner', count: 86, live: false },
   { id: 'lisbon', name: 'Lisbon', count: 240, live: false },
 ];
@@ -200,12 +200,5 @@ function rate(photos: Photo[]) {
 
 const built = build();
 rate(built.photos);
-export const PHOTOS: Photo[] = built.photos;
-export const STACKS: Stack[] = built.stacks;
-export const PHOTO_BY_ID: Record<string, Photo> = Object.fromEntries(PHOTOS.map((p) => [p.id, p]));
-export const STACK_BY_ID: Record<string, Stack> = Object.fromEntries(STACKS.map((s) => [s.id, s]));
-
-export function stackOf(p: Photo): Photo[] {
-  if (!p.stackId) return [p];
-  return STACK_BY_ID[p.stackId].photoIds.map((id) => PHOTO_BY_ID[id]).sort((a, b) => (a.stackRank ?? 0) - (b.stackRank ?? 0));
-}
+export const DEMO_PHOTOS: Photo[] = built.photos;
+export const DEMO_STACKS: Stack[] = built.stacks;

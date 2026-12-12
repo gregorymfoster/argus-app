@@ -10,7 +10,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { Check, ChevronDown } from 'lucide-react';
-import { PHOTOS, PHOTO_BY_ID, SHOOT } from '../data/dummy';
+import { PHOTOS, PHOTO_BY_ID, SHOOT } from '../data/shoot';
 import { useApplyPreview, type Change } from '../data/applyPreview';
 import { demoAutoRecipe } from '../data/auto';
 import { picksOf } from '../data/modes';

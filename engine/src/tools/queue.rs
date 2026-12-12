@@ -10,7 +10,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
             name: "enqueue_job",
             description: "Queue background AI work. kind: suggest {photo_id, count?, reference_id?, look_id?}, suggest_shoot {shoot_id?, photo_ids?, count?, redo?}, match_hero {photo_id, photo_ids?}, cull_shoot (or rate_shoot) {shoot_id?}, tag_photos {shoot_id?, photo_ids?, redo?} (captions and Keywords), render_previews {shoot_id?}, analyze {shoot_id?, photo_ids?} (the specialist models' Facts). Asking twice for the same thing returns the queued job.",
             input_schema: json!({ "type": "object", "required": ["kind"], "properties": {
-                "kind": { "type": "string", "enum": jobs::KINDS },
+                "kind": { "type": "string", "enum": *jobs::KINDS },
                 "args": { "type": "object" },
                 "priority": { "type": "integer", "description": "Higher runs first" },
                 "dedupe_key": { "type": "string" } } }),

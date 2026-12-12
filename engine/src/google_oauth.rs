@@ -156,18 +156,17 @@ pub(crate) fn await_redirect(listener: &TcpListener, state: &str, product: &str)
     }
 }
 
-pub(crate) fn agent() -> ureq::Agent {
-    ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(20))
-        .timeout_read(Duration::from_secs(120))
-        .timeout_write(Duration::from_secs(300))
-        .build()
+pub(crate) fn agent() -> crate::http::Agent {
+    crate::http::agent(|c| {
+        c.timeout_connect(Some(Duration::from_secs(20)))
+            .timeout_per_read(Some(Duration::from_secs(120)))
+            .timeout_per_write(Some(Duration::from_secs(300)))
+    })
 }
 
-pub(crate) fn http_err(product: &str, what: &str, e: ureq::Error) -> Error {
+pub(crate) fn http_err(product: &str, what: &str, e: crate::http::Failed) -> Error {
     match e {
-        ureq::Error::Status(code, r) => {
-            let body = r.into_string().unwrap_or_default();
+        crate::http::Failed::Status(code, body) => {
             let msg = serde_json::from_str::<Value>(&body)
                 .ok()
                 .and_then(|v| {

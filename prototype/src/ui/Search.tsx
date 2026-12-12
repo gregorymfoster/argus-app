@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from '@/components/ui/menu';
 import { call } from '../data/backend';
 import { LIVE, foundShoots, openAlbum, openQuery, openSearch, openShoot, type Album } from '../data/live';
-import { SHOOT, PHOTOS } from '../data/dummy';
+import { SHOOT, PHOTOS } from '../data/shoot';
 import { usePoll, refreshPolls } from '../data/poll';
 import { keywordCounts, keywordLabel, type KeywordCount } from '../data/tags';
 

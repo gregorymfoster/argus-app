@@ -290,9 +290,9 @@ pub fn queue_on_open(
     photo: crate::library::PhotoId,
 ) -> Result<()> {
     lib.set_setting(FOCUSED, &serde_json::json!(photo))?;
-    // A Pick's precompute for it, queued for an idle moment, runs now instead.
+    // A precompute of its half-size base, queued for an idle moment, runs now instead. Its
+    // full-size base doesn't: editing at Fit never shows it ([`queue_full_for_view`]).
     lib.raise_job(&format!("denoise:{photo}"), crate::jobs::PRIORITY_FOCUS)?;
-    lib.raise_job(&format!("denoise_full:{photo}"), PRIORITY_FULL_OPEN)?;
     let Some(r) = lib.read_recipe(photo)? else {
         return Ok(());
     };
@@ -317,11 +317,12 @@ fn queue_base(
         return Ok(());
     }
     if ready(&p).is_some() {
-        // The half-size base already shows the Amount: the full one follows, behind the
-        // open Photo's own work.
-        return queue_full(lib, photo, PRIORITY_FULL_OPEN, false, false);
+        // The half-size base already shows the Amount at every size the Edit view renders
+        // at Fit. The full one waits for a zoom past half size or an export (2026-12-12:
+        // made on every open it took about a minute of the GPU per Photo while Greg edited).
+        return Ok(());
     }
-    // Nothing yet: the half-size base first, a quarter of the wait. Its job queues the full.
+    // Nothing yet: the half-size base, a quarter of the full one's wait.
     crate::jobs::enqueue(
         lib,
         "denoise",
@@ -337,6 +338,29 @@ fn queue_base(
 /// Priority of the full-size base for a Photo the person has open: right behind that Photo's
 /// own work, ahead of everything in the background, and not held for an idle Mac.
 pub const PRIORITY_FULL_OPEN: i64 = crate::jobs::PRIORITY_FOCUS_NEXT;
+
+/// A render of `photo` at `long_edge` px is on its way to the screen (a zoomed Loupe or Edit
+/// view, `render_detail`): when that is bigger than the half-size base covers and the Recipe
+/// has a Denoise Amount, queue the full-size base right behind the open Photo's work. Until
+/// it lands the view shows the half-size base scaled up. Returns whether it queued one.
+pub fn queue_full_for_view(
+    lib: &mut crate::library::Library,
+    photo: &Photo,
+    recipe: &Recipe,
+    long_edge: u32,
+) -> Result<bool> {
+    // Half the original's long edge (0 while its size is unknown: queue to be safe).
+    let covered = photo.width.max(photo.height) / 2;
+    if base_file(photo).is_none()
+        || amount(recipe) == 0.0
+        || long_edge <= covered
+        || full_ready(photo).is_some()
+    {
+        return Ok(false);
+    }
+    queue_full(lib, photo.id, PRIORITY_FULL_OPEN, false, false)?;
+    Ok(true)
+}
 
 /// Priority of the full-size base that follows a precomputed half-size one: the very last
 /// thing the Queue does, on an idle Mac.
@@ -368,13 +392,19 @@ pub fn queue_full(
 /// Photo.
 pub const PRIORITY_PRECOMPUTE: i64 = 2;
 
-/// How much the Library's cache may hold in denoised bases: about 16 full-size A7R V bases
-/// (~300 MB each) or 65 half-size ones (~75 MB). Was 20 GB until 2026-11-29; Greg's Library
-/// held 6 GB of bases a person could remake by opening the Photo ("Research a 2x faster,
-/// leaner Argus"), and a smaller cap also ends the idle Mac's precomputing sooner.
-/// Precomputes stop at it ([`room_to_precompute`]); past it, a base the person asks for
-/// drops the least recently used ([`evict`]), never the one just made or the open Photo's.
-pub const CACHE_CAP: u64 = 5 * 1024 * 1024 * 1024;
+/// How much the Library's cache may hold in denoised bases: about 130 half-size A7R V bases
+/// (~75 MB), a party Shoot's likely keepers with room to spare, or 33 full-size ones (~300 MB).
+/// 20 GB until 2026-11-29, then 5 GB ("Research a 2x faster, leaner Argus"); 10 GB since
+/// 2026-12-12, when 5 GB of older Shoots' bases left a night's Prepare room for 4 of its 92
+/// keepers and Greg's editing waited on Denoise (**Proposed** size).
+/// A precompute makes room only by dropping bases nobody has looked at for [`STALE`]
+/// ([`make_room_to_precompute`]); past the cap, a base the person asks for drops the least
+/// recently used ([`evict`]), never the one just made or the open Photo's.
+pub const CACHE_CAP: u64 = 10 * 1024 * 1024 * 1024;
+
+/// How long a base goes unread before a precompute may drop it for a newer Shoot's: a night's
+/// Prepare never undoes itself, and last week's Shoot gives way to last night's.
+pub const STALE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 
 /// `photos` were made Picks: queue each RAW's base at [`PRIORITY_PRECOMPUTE`], so moving the
 /// Denoise slider on a Pick is instant. The job decides when it runs whether the frame is
@@ -524,15 +554,42 @@ pub fn cache_bytes(root: &Path) -> u64 {
         .unwrap_or(0)
 }
 
-/// Whether a precompute still fits under [`CACHE_CAP`] (room for one more ~330 MB base).
-/// A precompute never evicts: it fills the cache up to the cap and stops, so an idle Mac
-/// doesn't make bases only to throw them away. Bases the person asks for evict instead.
-pub fn room_to_precompute(root: &Path, size: Size) -> bool {
+/// Whether a precompute fits under [`CACHE_CAP`] (room for one more base), after dropping
+/// the least recently used bases that have gone unread for [`STALE`]. Fresher bases (this
+/// Prepare's, the Shoot being edited) are never dropped for a precompute: once they fill the
+/// cap it stops, so an idle Mac doesn't make bases only to throw them away.
+pub fn make_room_to_precompute(root: &Path, size: Size) -> Result<bool> {
     let need = match size {
         Size::Full => 400,
         Size::Half => 100,
+    } * 1024
+        * 1024;
+    let fits = |root: &Path| cache_bytes(root) + need <= CACHE_CAP;
+    if fits(root) {
+        return Ok(true);
+    }
+    let Some(before) = std::time::SystemTime::now().checked_sub(STALE) else {
+        return Ok(false);
     };
-    cache_bytes(root) + need * 1024 * 1024 <= CACHE_CAP
+    let Ok(entries) = std::fs::read_dir(root.join(CACHE_DIR).join("denoise")) else {
+        return Ok(false);
+    };
+    let mut stale: Vec<(std::time::SystemTime, PathBuf)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let m = e.metadata().ok()?;
+            let t = m.modified().ok()?;
+            (m.is_file() && t < before).then(|| (t, e.path()))
+        })
+        .collect();
+    stale.sort();
+    for (_, path) in stale {
+        if fits(root) {
+            break;
+        }
+        let _ = std::fs::remove_file(path);
+    }
+    Ok(fits(root))
 }
 
 /// The Photo the person has open, if [`queue_on_open`] saw one.
@@ -712,7 +769,7 @@ fn make(
         return Ok(Err(GaveUp("Core ML is busy".into())));
     }
     let t = std::time::Instant::now();
-    let raw = crate::decode(Path::new(&photo.path))?;
+    let raw = crate::decode(&photo.original_file()?)?;
     let (rgb, w, h) = match size {
         Size::Full => {
             let (w, h) = raw.crop_size();
@@ -813,8 +870,17 @@ fn save(file: &Path, rgb: &[f32], w: usize, h: usize) -> Result<()> {
     std::fs::rename(&tmp, file).map_err(io)
 }
 
+/// How many bases have been read from disk, for tests that a render reuses one in memory.
+static LOADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// How many times a base has been read from disk in this process.
+pub fn base_loads() -> usize {
+    LOADS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Read a base back as linear RGB at full size: (rgb, width, height).
 fn load(file: &Path) -> Result<(Vec<f32>, usize, usize)> {
+    LOADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let io = |e: std::io::Error| Error(format!("denoised base {}: {e}", file.display()));
     let mut f = std::io::BufReader::new(std::fs::File::open(file).map_err(io)?);
     let mut head = [0u8; 16];
@@ -869,6 +935,18 @@ fn fit(rgb: Vec<f32>, bw: usize, bh: usize, w: usize, h: usize, what: &str) -> R
     } else {
         (rgb, bw, bh)
     };
+    // A Drag preview shrunk from a bigger render can round its short edge the other way
+    // (768x513 from 1536x1025, where the base comes to 768x512): same long edge, short edge
+    // one off. Resample the base onto it; on a tiny grid one pixel is a real mismatch.
+    let rounded = w.min(h) >= 64
+        && if w >= h {
+            bw == w && bh.abs_diff(h) == 1
+        } else {
+            bh == h && bw.abs_diff(w) == 1
+        };
+    if rounded {
+        return Ok(upscale(&rgb, bw, bh, w, h));
+    }
     if (bw, bh) != (w, h) {
         return Err(Error(format!(
             "denoised base {what} comes to {bw}x{bh}, the image is {w}x{h}"
@@ -1195,6 +1273,17 @@ mod tests {
     }
 
     #[test]
+    fn a_base_fits_a_drag_preview_that_rounded_the_other_way() {
+        // A 768x513 Drag preview shrunk from a 1536x1025 render; the base halves to 768x512.
+        let rgb = vec![0.5f32; 1536 * 1024 * 3];
+        let out = fit(rgb, 1536, 1024, 768, 513, "test").unwrap();
+        assert_eq!(out.len(), 768 * 513 * 3);
+        assert!(out.iter().all(|v| (v - 0.5).abs() < 1e-6));
+        // Anything further off is still an error, not a stretched base.
+        assert!(fit(vec![0.5; 1536 * 1024 * 3], 1536, 1024, 768, 520, "test").is_err());
+    }
+
+    #[test]
     fn evict_drops_the_coldest_bases_past_the_cap() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join(CACHE_DIR).join("denoise");
@@ -1264,6 +1353,36 @@ mod tests {
         assert_eq!(gain(&[0.95; 300]), 1.0);
         assert!((gain(&[0.09; 300]) - 10.0).abs() < 0.2);
         assert_eq!(gain(&[0.0; 300]), 16.0);
+    }
+
+    /// 2026-12-12: 5 GB of older Shoots' bases left last night's Prepare room for 4 of its
+    /// 92 keepers. A precompute now drops bases unread for a day, never fresher ones.
+    #[test]
+    fn a_precompute_drops_stale_bases_for_room_but_never_fresh_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join(CACHE_DIR).join("denoise");
+        std::fs::create_dir_all(&cache).unwrap();
+        let mb = 1024 * 1024;
+        let make = |name: &str, bytes: u64, age_h: u64| {
+            let f = std::fs::File::create(cache.join(name)).unwrap();
+            f.set_len(bytes).unwrap();
+            let t = std::time::SystemTime::now() - std::time::Duration::from_secs(age_h * 3600);
+            f.set_modified(t).unwrap();
+        };
+        // Full but for 50 MB: two stale bases (old Shoots) and a fresh one (tonight's).
+        let fresh = CACHE_CAP - 2 * 2000 * mb - 50 * mb;
+        make("old1.v1.bin", 2000 * mb, 24 * 9);
+        make("old2.v1.bin", 2000 * mb, 30);
+        make("new.v1.half.bin", fresh, 2);
+        assert!(make_room_to_precompute(dir.path(), Size::Half).unwrap());
+        assert!(!cache.join("old1.v1.bin").exists(), "the oldest went first");
+        assert!(cache.join("old2.v1.bin").exists(), "only as much as needed");
+        assert!(cache.join("new.v1.half.bin").exists());
+        // Nothing stale left that frees enough: tonight's bases stay and the precompute stops.
+        std::fs::remove_file(cache.join("old2.v1.bin")).unwrap();
+        make("new2.v1.bin", CACHE_CAP - fresh - 50 * mb, 1);
+        assert!(!make_room_to_precompute(dir.path(), Size::Half).unwrap());
+        assert!(cache.join("new.v1.half.bin").exists() && cache.join("new2.v1.bin").exists());
     }
 
     #[test]

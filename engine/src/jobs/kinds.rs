@@ -12,12 +12,12 @@ pub fn enqueue(
     priority: Option<i64>,
     dedupe_key: Option<&str>,
 ) -> Result<(JobId, bool)> {
-    if !KINDS.contains(&kind) {
+    let Some(known) = Kind::parse(kind) else {
         return Err(Error(format!(
             "unknown job kind {kind:?}; use one of {}",
             KINDS.join(", ")
         )));
-    }
+    };
     let args = if args.is_null() {
         json!({})
     } else {
@@ -197,6 +197,35 @@ pub fn enqueue(
                 PRIORITY_OTHER,
             )
         }
+        "free_up_space" | "download_originals" => {
+            let photos = args
+                .get("photo_ids")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_i64).collect::<Vec<_>>());
+            let what = if kind == "free_up_space" {
+                "Freeing space"
+            } else {
+                "Downloading originals"
+            };
+            let label = match &photos {
+                Some(p) if p.len() == 1 => format!("{what} · {}", name(p.first().copied())),
+                Some(p) => format!("{what} · {} Photos", p.len()),
+                None => shoot(what),
+            };
+            let target = match &photos {
+                Some(p) => p.iter().map(i64::to_string).collect::<Vec<_>>().join(","),
+                None => id("shoot_id").map_or("all".into(), |s| s.to_string()),
+            };
+            (
+                label,
+                format!("{kind}:{target}"),
+                if kind == "download_originals" {
+                    PRIORITY_FOCUS
+                } else {
+                    PRIORITY_OTHER
+                },
+            )
+        }
         "render_previews" => (
             shoot("Previews"),
             format!("render_previews:{}", id("shoot_id").unwrap_or(0)),
@@ -224,11 +253,7 @@ pub fn enqueue(
             PRIORITY_SHOOT,
         ),
     };
-    let kind = if kind == "rate_shoot" {
-        "cull_shoot"
-    } else {
-        kind
-    };
+    let kind = known.as_str();
     lib.enqueue_job(
         kind,
         &args,
@@ -371,6 +396,56 @@ pub(super) fn execute(tools: &Tools, job: &Job, compute: Compute) -> Result<Valu
                 )?;
             }
             serde_json::to_value(report).map_err(|e| Error(format!("backup: {e}")))
+        }
+        "free_up_space" | "download_originals" => {
+            #[derive(Deserialize)]
+            struct A {
+                photo_ids: Option<Vec<PhotoId>>,
+                shoot_id: Option<ShootId>,
+            }
+            let a: A = args(job)?;
+            let lib = Library::open(tools.library())?;
+            let progress = Library::open(tools.library())?;
+            let ids = match a.photo_ids {
+                Some(p) => p,
+                None => lib.photo_ids_in(a.shoot_id)?,
+            };
+            let id = job.id;
+            const MB: u64 = 1 << 20;
+            let free = job.kind == "free_up_space";
+            let report = if free {
+                lib.free_up_space(&ids, Some(BACKUP_SLICE), &|done, total| {
+                    let _ = progress.job_progress(id, done as i64, total as i64);
+                })?
+            } else {
+                lib.download_originals(&ids, Some(BACKUP_SLICE), &|done, total| {
+                    let _ = progress.job_progress(
+                        id,
+                        done.div_ceil(MB) as i64,
+                        total.div_ceil(MB) as i64,
+                    );
+                })?
+            };
+            if report.moved == 0 && !report.failed.is_empty() {
+                return Err(Error(format!(
+                    "{} failed for {} Photo{}; each original is where it was. First: {}",
+                    if free { "Freeing space" } else { "Downloading" },
+                    report.failed.len(),
+                    if report.failed.len() == 1 { "" } else { "s" },
+                    report.failed[0]
+                )));
+            }
+            if !report.done {
+                let mut lib = lib;
+                enqueue(
+                    &mut lib,
+                    &job.kind,
+                    &job.args,
+                    Some(job.priority),
+                    Some(&format!("{}-rest:{}", job.kind, job.id)),
+                )?;
+            }
+            serde_json::to_value(report).map_err(|e| Error(format!("{}: {e}", job.kind)))
         }
         "compress_originals" => {
             #[derive(Deserialize)]
@@ -594,7 +669,7 @@ pub(super) fn execute(tools: &Tools, job: &Job, compute: Compute) -> Result<Valu
             }
             if a.precompute
                 && job.priority < crate::denoise::PRIORITY_FULL_OPEN
-                && !crate::denoise::room_to_precompute(tools.library(), size)
+                && !crate::denoise::make_room_to_precompute(tools.library(), size)?
             {
                 return Ok(json!({ "photo_id": a.photo_id, "skipped": "denoise cache full" }));
             }
@@ -646,15 +721,20 @@ pub(super) fn execute(tools: &Tools, job: &Job, compute: Compute) -> Result<Valu
                 .collect();
             let dropped = crate::denoise::evict(tools.library(), crate::denoise::CACHE_CAP, &keep)?;
             if size == Size::Half {
-                // The full-size base follows: right behind the open Photo's work when the
-                // person asked for this one, else the last thing an idle Mac does.
-                let priority = if job.priority >= PRIORITY_FOCUS {
-                    crate::denoise::PRIORITY_FULL_OPEN
-                } else {
-                    crate::denoise::PRIORITY_FULL_IDLE
-                };
-                let mut lib = Library::open(tools.library())?;
-                crate::denoise::queue_full(&mut lib, a.photo_id, priority, a.precompute, a.keeper)?;
+                // Made ahead, the full-size base follows as the last thing an idle Mac does
+                // (only a Pick's is made). Asked for by the person, the half-size base covers
+                // the Edit view; the full one waits for a zoom past half size or an export
+                // (crate::denoise::queue_full_for_view).
+                if a.precompute {
+                    let mut lib = Library::open(tools.library())?;
+                    crate::denoise::queue_full(
+                        &mut lib,
+                        a.photo_id,
+                        crate::denoise::PRIORITY_FULL_IDLE,
+                        true,
+                        a.keeper,
+                    )?;
+                }
             } else if let Some(half) = crate::denoise::half_file(&photo) {
                 // The full base covers every size: the half one has done its job. (An export
                 // that makes a full base for itself drops it after, so it leaves the half.)

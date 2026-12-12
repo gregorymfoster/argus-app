@@ -85,25 +85,19 @@ impl Claude {
     /// [`crate::chat::Chat`] reach the API. `beta` names an `anthropic-beta` feature the
     /// body uses.
     pub(crate) fn send(&self, body: Value, beta: Option<&str>) -> Result<Value> {
-        let agent = ureq::AgentBuilder::new()
-            .timeout(Duration::from_secs(600))
-            .build();
+        use crate::http::{Answer, Failed, Read};
+        let agent = crate::http::agent(|c| c.timeout_global(Some(Duration::from_secs(600))));
         let mut req = agent
             .post(&format!("{}/v1/messages", self.base_url))
-            .set("x-api-key", &self.api_key)
-            .set("anthropic-version", "2023-06-01")
-            .set("content-type", "application/json");
+            .header("x-api-key", &self.api_key)
+            .header("anthropic-version", "2023-06-01")
+            .header("content-type", "application/json");
         if let Some(b) = beta {
-            req = req.set("anthropic-beta", b);
+            req = req.header("anthropic-beta", b);
         }
-        match req.send_json(body) {
-            Ok(r) => r
-                .into_json()
-                .map_err(|e| Error(format!("Claude response: {e}"))),
-            Err(ureq::Error::Status(code, r)) => Err(Error(format!(
-                "Claude API {code}: {}",
-                r.into_string().unwrap_or_default()
-            ))),
+        match req.send_json(body).answer() {
+            Ok(r) => r.json().map_err(|e| Error(format!("Claude response: {e}"))),
+            Err(Failed::Status(code, body)) => Err(Error(format!("Claude API {code}: {body}"))),
             Err(e) => Err(Error(format!("Claude API: {e}"))),
         }
     }

@@ -311,3 +311,20 @@ CREATE TABLE run_items (
   done     INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (run_id, photo_id)
 );
+
+-- Cloud originals (ADR 0022): originals freed from this Mac, kept only in a Google Drive
+-- Backup place. Saved before the file is removed and dropped after it is downloaded back,
+-- so a row with the file still here means a step stopped halfway (treated as local).
+CREATE TABLE cloud_originals (
+  photo_id INTEGER PRIMARY KEY REFERENCES photos(id),
+  place    TEXT NOT NULL,          -- the Backup place's id
+  file_id  TEXT NOT NULL,          -- the original's Drive file id
+  md5      TEXT NOT NULL,          -- what Drive reported when the file left
+  at       TEXT NOT NULL
+);
+-- When the person last used each original (opened it in Edit, downloaded it), so the
+-- space limit for originals on this Mac keeps the recent ones (ADR 0022).
+CREATE TABLE originals_used (
+  photo_id INTEGER PRIMARY KEY REFERENCES photos(id),
+  at       TEXT NOT NULL
+);

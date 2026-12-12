@@ -1,16 +1,18 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { useHotkeys } from '@/ui/hotkeys';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { Award, Check, ChevronDown, CircleHelp, Columns2, Copy, Download, Flag, FileWarning, Folder, FolderInput, FolderPlus, Grid2x2, Grid3x3, Layers, RotateCcwSquare, RotateCwSquare, Scissors, SlidersHorizontal, Sparkles, Square, Star, Trash2, Upload, Wand2, X } from 'lucide-react';
+import { Award, Check, Cloud, ChevronDown, CircleHelp, Columns2, Copy, Download, Flag, FileWarning, Folder, FolderInput, FolderPlus, Grid2x2, Grid3x3, Layers, RotateCcwSquare, RotateCwSquare, Scissors, SlidersHorizontal, Sparkles, Square, Star, Trash2, Upload, Wand2, X } from 'lucide-react';
 import { toast } from 'sonner';
-import { LIVE, importingBytes, inCollection, movePhotos, revealInFinder } from '../data/live';
+import { LIVE, inCollection, movePhotos, revealInFinder } from '../data/live';
+import { importingBytes } from '../data/import';
 import { call } from '../data/backend';
 import { type AiState } from '../data/aiStatus';
 import { useEyeFlags, type EyeFlags } from '../data/facts';
 import { EyeBadges } from '../ui/EyeBadges';
 import { damagedTitle, useDamaged, type DamagedPhoto } from '../data/damaged';
+import { IN_DRIVE_TITLE, useInDrive } from '../data/cloud';
 import { askRemove } from '../ui/Remove';
-import { OTHER_SHOOTS, PHOTOS, PHOTO_BY_ID, SHOOT, STACK_BY_ID, stackOf } from '../data/dummy';
+import { OTHER_SHOOTS, PHOTOS, PHOTO_BY_ID, SHOOT, STACK_BY_ID, stackOf } from '../data/shoot';
 import type { Photo, Suggestion, Verdict } from '../domain/types';
 import { recipeOf, roundIn, starsOf, useLibrary, verdictOf } from '../store/library';
 import { autoAction, runAuto } from '../data/auto';
@@ -75,6 +77,8 @@ interface TileProps {
   eyes?: EyeFlags | null;
   /** The RAW is partly noise or another photo (a failing card). */
   damaged?: DamagedPhoto | null;
+  /** The original is only in Google Drive (ADR 0022). */
+  inDrive?: boolean;
   onStars: (n: number) => void;
   selected: boolean;
   current: boolean;
@@ -197,7 +201,7 @@ function useArrivals(imported: number, importing: boolean) {
   return map;
 }
 
-const Tile = memo(function Tile({ p, arrive, v, you, stars, best, round, hero, takes, ai, eyes, damaged, onStars, selected, current, stackSize, expanded, stackPos, stackFirst, stackLast, stackCover, culling, onToggleStack, onClick, onSet, menu, small }: TileProps) {
+const Tile = memo(function Tile({ p, arrive, v, you, stars, best, round, hero, takes, ai, eyes, damaged, inDrive, onStars, selected, current, stackSize, expanded, stackPos, stackFirst, stackLast, stackCover, culling, onToggleStack, onClick, onSet, menu, small }: TileProps) {
   const stk = stackSize > 1 ? ['stk', expanded ? 'stk-open' : 'stk-shut', stackCover && 'stk-cover', stackFirst && 'stk-first', stackLast && 'stk-last'] : [];
   const cls = ['tile', arrive != null && 'arrive', hero && 'hero', selected && 'sel', current && 'cur', v === 'reject' && 'faded', ...stk].filter(Boolean).join(' ');
   return (
@@ -208,6 +212,14 @@ const Tile = memo(function Tile({ p, arrive, v, you, stars, best, round, hero, t
             <PhotoView photo={p} size={small ? 'tile' : 'thumb'} edits style={{ width: '100%', height: '100%', borderRadius: 0 }} />
             <VerdictChip v={v} you={you} />
             <div className="tile-tr">
+              {inDrive && (
+                <Tip label={IN_DRIVE_TITLE}>
+                  <span className="best-badge drive-badge" data-testid="drive-badge" aria-label="In Drive">
+                    <Cloud size={10} strokeWidth={2.2} />
+                    {!small && <span className="drive-text">In Drive</span>}
+                  </span>
+                </Tip>
+              )}
               {stackSize > 1 && (
                 <Tip label={expanded ? `Collapse Stack (frame ${stackPos} of ${stackSize}${stackCover ? ', the cover' : ''})` : `Expand Stack of ${stackSize}`} keys="S">
                   <button
@@ -440,6 +452,7 @@ export function CullScreen({ onExport, onCull }: { onExport: (ids?: string[]) =>
   );
   const eyesOf = useEyeFlags();
   const damagedOf = useDamaged();
+  const inDrive = useInDrive();
   // A collapsed Stack shows the frame that was kept (its best Pick, the one that went furthest in
   // the Cull Rounds), else its best frame.
   const cover = useMemo(() => {
@@ -972,6 +985,7 @@ export function CullScreen({ onExport, onCull }: { onExport: (ids?: string[]) =>
                 ai={aiOf(p.id)}
                 eyes={eyesOf(p.id)}
                 damaged={damagedOf(p.id)}
+                inDrive={inDrive(p.id)}
                 best={p.best}
                 hero={i === 0}
                 onStars={(n) => act.current.stars(p.id, n)}
@@ -1022,6 +1036,7 @@ export function CullScreen({ onExport, onCull }: { onExport: (ids?: string[]) =>
                 ai={aiOf(p.id)}
                 eyes={eyesOf(p.id)}
                 damaged={damagedOf(p.id)}
+                inDrive={inDrive(p.id)}
                 best={culled ? p.best : undefined}
                 round={roundIn(state, p.id).round}
                 onStars={(n) => act.current.stars(p.id, n)}

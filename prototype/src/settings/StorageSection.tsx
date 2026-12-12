@@ -39,6 +39,7 @@ import {
 } from '../data/backups';
 import { Seg } from '../ui/kit';
 import { ProgressBar, eta } from '../ui/Progress';
+import { SpaceOnMac } from './SpaceOnMac';
 import { errorText } from '../data/errors';
 
 interface RunningJob {
@@ -118,6 +119,14 @@ export function StorageSection() {
       color: 'var(--text-3)',
       why: disk.elsewhere_offline ? `Outside the Library · ${disk.elsewhere_offline} folders offline` : 'Outside the Library folder',
     },
+    {
+      key: 'drive',
+      label: 'Originals only in Drive',
+      where: 'Google Drive',
+      u: disk.in_drive ?? { bytes: 0, files: 0 },
+      color: 'var(--border-strong)',
+      why: 'Not on this disk · downloads when you edit or export',
+    },
     { key: 'db', label: 'Edits and Library database', where: 'library.db', u: disk.database, color: 'var(--done)', why: 'Every Verdict, Recipe and Look' },
     { key: 'snapshots', label: 'Database backups', where: 'backups/', u: disk.backups, color: 'var(--shoot)', why: 'Daily copies of the database, same disk' },
     { key: 'previews', label: 'Previews', where: 'previews/', u: disk.previews, color: 'var(--pick)', why: 'Rebuildable from the originals' },
@@ -161,7 +170,7 @@ export function StorageSection() {
         </div>
       </div>
       <div className="lib-bar" role="img" aria-label="Disk use">
-        {parts.map((p) => (
+        {parts.filter((p) => p.key !== 'drive').map((p) => (
           <span key={p.key} style={{ width: `${(p.u.bytes / whole) * 100}%`, background: p.color }} />
         ))}
       </div>
@@ -173,7 +182,7 @@ export function StorageSection() {
           <span>Files</span>
           <span>If this disk dies</span>
         </div>
-        {parts.map((p) => (
+        {parts.filter((p) => p.key !== 'drive' || p.u.files > 0).map((p) => (
           <div key={p.key} role="row" data-testid={`part-${p.key}`}>
             <span>
               <i className="lib-swatch" style={{ background: p.color }} />
@@ -208,6 +217,8 @@ export function StorageSection() {
         <span className="grow" />
         <span className="faint lib-note">Clearing never touches originals, edits or backups.</span>
       </div>
+
+      <SpaceOnMac hasDrive={places.places.some((p) => p.google_drive && p.copies !== 'edits')} onChange={() => void refresh()} />
 
       <h3 className="store-h">
         Backups

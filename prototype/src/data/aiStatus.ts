@@ -6,7 +6,7 @@ import { useMemo } from 'react';
 import { usePoll } from './poll';
 import { useJobs } from './jobs';
 import { LIVE, liveShootId } from './live';
-import { PHOTOS } from './dummy';
+import { PHOTOS } from './shoot';
 
 /** `working`: the AI is on it now. `queued`: waiting its turn. `null`: nothing pending. */
 export type AiState = 'working' | 'queued' | null;

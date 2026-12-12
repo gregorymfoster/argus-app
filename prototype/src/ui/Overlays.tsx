@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { LIVE } from '../data/live';
 import { FlaskConical, X } from 'lucide-react';
-import { PHOTOS } from '../data/dummy';
+import { PHOTOS, PHOTO_BY_ID } from '../data/shoot';
 import { useLibrary } from '../store/library';
 import { DECISIONS, feedbackMarkdown, useVariants, type Screen } from '../store/variants';
 import { go } from '../router';
@@ -10,7 +10,6 @@ import { CommandDialog, CommandGroup, CommandInput, CommandFooter, CommandItem, 
 import { Button } from '@/components/ui/button';
 import { Kbd, MenuKeys } from './kit';
 import { openSearch } from '../data/live';
-import { PHOTO_BY_ID } from '../data/dummy';
 import { libraryUrl } from '../data/backend';
 import { PhotoView } from './PhotoView';
 import { keywordLabel } from '../data/tags';

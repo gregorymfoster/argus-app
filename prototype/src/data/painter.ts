@@ -2,7 +2,7 @@
 // data URL. Stands in for the Engine's preview path.
 
 import type { Capture, Person, Photo, Scene } from '../domain/types';
-import { GROUND_Y, personGeometry, rng } from './dummy';
+import { GROUND_Y, personGeometry, rng } from './demo';
 
 type Ctx = CanvasRenderingContext2D;
 

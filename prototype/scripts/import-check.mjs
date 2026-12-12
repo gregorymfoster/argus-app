@@ -88,8 +88,10 @@ try {
   const name = await p.getByTestId('import-name').inputValue();
   check(/^\d{4}-\d{2}-\d{2}_Boat-Tour$/.test(name) && namingCalls >= 1, `the local model names the Shoot (${name})`);
   await p.waitForTimeout(1500);
+  // A narrow dialog hides the disk bar and free space (0f2ba29e5); the tooltip always says it.
   const space = await p.getByTestId('import-space').innerText();
-  check(new RegExp(`${raws.length} photos · .+ · (about|a few|~).+\\s.+ free`).test(space), `time and space before starting ("${space}")`);
+  const free = (await p.getByTestId('import-space').getAttribute('title')) ?? '';
+  check(new RegExp(`^${raws.length} photos · .+ · (about|a few|~).+`).test(space) && / of .+ free$/.test(free), `time and space before starting ("${space}", "${free}")`);
   await p.screenshot({ path: `${out}import-dialog.png` });
   await p.getByTestId('import-source').click();
   await p.waitForTimeout(300);

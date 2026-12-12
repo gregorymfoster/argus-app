@@ -237,9 +237,7 @@ impl Chat for OllamaChat {
     }
 
     fn next(&self, system: &str, convo: &[Msg]) -> Result<String> {
-        let agent = ureq::AgentBuilder::new()
-            .timeout(Duration::from_secs(3 * 3600))
-            .build();
+        let agent = crate::http::agent(|c| c.timeout_global(Some(Duration::from_secs(3 * 3600))));
         // lock-lint: ok, Throttle::start spawns its own thread (the name matches a parallel `start`).
         let mut throttle = self.throttle.lock().unwrap();
         if throttle.is_none() {

@@ -6,7 +6,7 @@
 // a horizon or architecture to level by, a punch-in where the people sit loose.
 
 import { useMemo, useState, type ReactNode } from 'react';
-import { PHOTOS, SHOOT } from '../data/dummy';
+import { PHOTOS, SHOOT } from '../data/shoot';
 import { LIVE, aiError } from '../data/live';
 import { useFraming } from '../data/framing';
 import { picksOf } from '../data/modes';

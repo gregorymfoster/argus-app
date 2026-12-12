@@ -364,6 +364,7 @@ pub fn export_to(
             std::io::Error::from(std::io::ErrorKind::StorageFull),
         ));
     }
+    // Where the original is meant to be: a render never writes over it (checked below).
     let original = Path::new(&item.photo.path);
     let stem_of = |ext: &str| {
         let name = file_name(item, opts.naming, index, total, ext);
@@ -373,12 +374,7 @@ pub fn export_to(
     };
     match opts.format {
         Format::Original => {
-            if !original.exists() {
-                return Err(Error(format!(
-                    "the original of Photo {} is not reachable at {} (drive offline?)",
-                    item.photo.id, item.photo.path
-                )));
-            }
+            let original = &item.photo.original_file()?;
             let ext = original
                 .extension()
                 .map(|e| e.to_string_lossy().to_string())

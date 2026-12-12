@@ -197,7 +197,8 @@ fn signs_in_and_sends_exports_into_the_shoots_album() {
     let wrong = ureq::get(&format!("{redirect}/?code=good-code&state=nope"))
         .call()
         .unwrap()
-        .into_string()
+        .into_body()
+        .read_to_string()
         .unwrap();
     assert!(wrong.contains("another request"), "{wrong}");
     must_finish(10, "sign-in failure", {
@@ -223,7 +224,8 @@ fn signs_in_and_sends_exports_into_the_shoots_album() {
     ))
     .call()
     .unwrap()
-    .into_string()
+    .into_body()
+    .read_to_string()
     .unwrap();
     assert!(page.contains("connected to Google Photos"), "{page}");
     must_finish(10, "sign-in", {
@@ -293,9 +295,10 @@ fn signs_in_and_sends_exports_into_the_shoots_album() {
             .iter()
             .find(|c| c.1 == "/v1/mediaItems:batchCreate")
             .unwrap();
+        let sent: Value = serde_json::from_str(&batch.3).unwrap();
+        assert_eq!(sent["albumId"], json!("album-1"), "{}", batch.3);
         assert!(
-            batch.3.contains("\"albumId\":\"album-1\"")
-                && batch.3.contains("2026-11-02_Boat-Trip_DSC01.jpg"),
+            batch.3.contains("2026-11-02_Boat-Trip_DSC01.jpg"),
             "{}",
             batch.3
         );

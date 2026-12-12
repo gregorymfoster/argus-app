@@ -8,6 +8,7 @@ use crate::compute::{Compute, OllamaProcesses, Throttle};
 use crate::cull::{
     ask, schema, system, ContactSheet, CullResult, Provider, Streamed, SHEET_LONG_EDGE,
 };
+use crate::http::{Agent, Answer, Failed, Read as _, Response};
 use crate::{Error, Result};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -257,13 +258,12 @@ impl Ollama {
     /// The names of the models Ollama has pulled (`/api/tags` alone). Err when Ollama
     /// isn't running.
     pub fn model_names(&self) -> Result<Vec<String>> {
-        let tags: Value = ureq::AgentBuilder::new()
-            .timeout(Duration::from_secs(3))
-            .build()
+        let tags: Value = crate::http::agent(|c| c.timeout_global(Some(Duration::from_secs(3))))
             .get(&format!("{}/api/tags", self.base_url))
             .call()
+            .answer()
             .map_err(|e| Error(format!("can't reach Ollama at {} ({e})", self.base_url)))?
-            .into_json()
+            .json()
             .map_err(|e| Error(format!("Ollama /api/tags: {e}")))?;
         Ok(tags["models"]
             .as_array()
@@ -277,15 +277,14 @@ impl Ollama {
     /// The models Ollama has pulled, largest first, and which are loaded now (`/api/tags`,
     /// `/api/ps`). Err when Ollama isn't running.
     pub fn installed(&self) -> Result<Vec<InstalledModel>> {
-        let agent = ureq::AgentBuilder::new()
-            .timeout(Duration::from_secs(3))
-            .build();
+        let agent = crate::http::agent(|c| c.timeout_global(Some(Duration::from_secs(3))));
         let get = |path: &str| -> Result<Value> {
             agent
                 .get(&format!("{}{path}", self.base_url))
                 .call()
+                .answer()
                 .map_err(|e| Error(format!("can't reach Ollama at {} ({e})", self.base_url)))?
-                .into_json()
+                .json()
                 .map_err(|e| Error(format!("Ollama {path}: {e}")))
         };
         let tags = get("/api/tags")?;
@@ -316,21 +315,16 @@ impl Ollama {
 
     /// One request, once no other Argus process is using the model (a waiting job says
     /// on whom through [`crate::progress::waiting_here`]).
-    pub(crate) fn post(&self, agent: &ureq::Agent, body: Value) -> Result<Value> {
+    pub(crate) fn post(&self, agent: &Agent, body: Value) -> Result<Value> {
         let _turn = crate::model_lock::take(&crate::progress::waiting_here);
         send_chat(agent, &self.base_url, &self.model, body)?
-            .into_json()
+            .json()
             .map_err(|e| Error(format!("Ollama response: {e}")))
     }
 
     /// Send a streaming /api/chat request and gather the reply's content, telling `seen`
     /// after every piece how far it has got. Public for tests.
-    pub fn stream(
-        &self,
-        agent: &ureq::Agent,
-        body: Value,
-        seen: &dyn Fn(Streamed),
-    ) -> Result<String> {
+    pub fn stream(&self, agent: &Agent, body: Value, seen: &dyn Fn(Streamed)) -> Result<String> {
         self.stream_within(
             agent,
             body,
@@ -344,7 +338,7 @@ impl Ollama {
     /// started fails where the person sees it, instead of a bar that waits all night.
     pub fn stream_within(
         &self,
-        agent: &ureq::Agent,
+        agent: &Agent,
         body: Value,
         stall: Stall,
         seen: &dyn Fn(Streamed),
@@ -363,7 +357,7 @@ impl Ollama {
                     Ok(r) => r,
                     Err(e) => return drop(tx.send(Err(e))),
                 };
-                for line in std::io::BufReader::new(r.into_reader()).lines() {
+                for line in std::io::BufReader::new(r.into_body().into_reader()).lines() {
                     let line = line.map_err(|e| Error(format!("Ollama stream: {e}")));
                     let end = line.is_err();
                     if tx.send(line).is_err() || end {
@@ -447,16 +441,14 @@ impl Ollama {
     }
 }
 
-fn send_chat(
-    agent: &ureq::Agent,
-    base_url: &str,
-    model: &str,
-    body: Value,
-) -> Result<ureq::Response> {
-    match agent.post(&format!("{base_url}/api/chat")).send_json(body) {
+fn send_chat(agent: &Agent, base_url: &str, model: &str, body: Value) -> Result<Response> {
+    match agent
+        .post(&format!("{base_url}/api/chat"))
+        .send_json(body)
+        .answer()
+    {
         Ok(r) => Ok(r),
-        Err(ureq::Error::Status(code, r)) => {
-            let text = r.into_string().unwrap_or_default();
+        Err(Failed::Status(code, text)) => {
             let hint = if text.contains("not found") {
                 format!(" (run `ollama pull {model}`)")
             } else {
@@ -566,17 +558,17 @@ impl Provider for Ollama {
         // Argus processes start nothing new meanwhile, so they don't share the model.
         let _foreground = crate::compute::Foreground::begin();
         let stall = Stall::for_cull(sheet, self.compute);
-        let agent = ureq::AgentBuilder::new()
-            .timeout(Duration::from_secs(12 * 3600)) // slow is fine; Gentle can take hours
-            // Ends a reading thread that `stream_within` gave up on.
-            .timeout_read(stall.first.max(stall.gap) + Duration::from_secs(60))
-            .build();
+        let agent = crate::http::agent(|c| {
+            c.timeout_global(Some(Duration::from_secs(12 * 3600))) // slow is fine; Gentle can take hours
+                // Ends a reading thread that `stream_within` gave up on.
+                .timeout_per_read(Some(stall.first.max(stall.gap) + Duration::from_secs(60)))
+        });
         // Load the model at full speed first: pausing a loading model makes the load
         // crawl, and the throttle is only meant for the cull itself. Loading waits behind
         // whatever else Ollama is running, so it gets the same limit as the first token.
-        let loader = ureq::AgentBuilder::new().timeout(stall.first).build();
+        let loader = crate::http::agent(|c| c.timeout_global(Some(stall.first)));
         self.post(&loader, self.load_body()).map_err(|e| {
-            if e.0.contains("timed out") || e.0.contains("Timeout") {
+            if e.0.contains("timed out") || e.0.contains("timeout") {
                 Error(format!(
                     "Ollama didn't load {} within {}: another app may be using it; try again",
                     self.model,

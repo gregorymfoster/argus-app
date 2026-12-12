@@ -14,6 +14,7 @@ mod backup;
 mod culling;
 mod edit;
 mod exports;
+pub use exports::{run_export, RunOutcome};
 pub mod import;
 pub use import::{import_files, ImportOutcome, ImportRequest};
 mod keywords;
@@ -222,8 +223,19 @@ impl Tools {
     /// meant for the caller (a model), so it can correct itself.
     /// `render_photo` for the app's zoomed Loupe and Edit: the same render, up to the
     /// original's full size (the tool caps it so MCP replies stay small).
+    /// A zoom past half size wants the full-size denoised base: it is queued here, behind
+    /// the open Photo's work, and this render shows the half-size one scaled up meanwhile.
     pub fn render_detail(&self, args: Value) -> Result<Vec<Part>> {
-        render_parts(&Library::open(&self.library)?, parse(args)?, u32::MAX)
+        let a: RenderPhoto = parse(args)?;
+        let mut lib = Library::open(&self.library)?;
+        let photo = lib.find_photo(a.photo_id)?;
+        let recipe = match &a.recipe {
+            Some(v) => Recipe::from_value(v)?,
+            None => lib.current_recipe(a.photo_id)?,
+        };
+        let edge = a.long_edge.unwrap_or(1024);
+        crate::denoise::queue_full_for_view(&mut lib, &photo, &recipe, edge)?;
+        render_parts(&lib, a, u32::MAX)
     }
 
     pub fn call(&self, name: &str, args: Value) -> Result<Vec<Part>> {

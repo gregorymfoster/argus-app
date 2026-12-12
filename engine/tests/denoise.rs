@@ -343,10 +343,10 @@ fn picks_get_their_base_precomputed_when_noisy() {
     assert!(denoise::ready(&c).is_none(), "the clean Pick was skipped");
 }
 
-/// The half-size base comes first (a quarter of the tiles), shows the Amount at once at
-/// every size, and the full-size base follows behind the open Photo's work and replaces it.
+/// The half-size base comes first (a quarter of the tiles) and shows the Amount at once at
+/// every size; the full-size base follows only when a zoom needs it, and replaces it.
 #[test]
-fn the_half_size_base_comes_first_and_the_full_one_follows() {
+fn the_half_size_base_comes_first_and_a_zoom_brings_the_full_one() {
     let raws = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/raw");
     let Some(raw) = std::fs::read_dir(&raws).ok().and_then(|d| {
         d.flatten()
@@ -414,7 +414,21 @@ fn the_half_size_base_comes_first_and_the_full_one_follows() {
         .unwrap();
     assert!(big.iter().any(|p| matches!(p, Part::Jpeg(_))));
 
-    // The full base was queued behind the open Photo's own work, ahead of the background.
+    // Editing at Fit never needs more: no full-size base is queued for an open Photo
+    // (2026-12-12: one on every open cost Greg's editing about a minute of GPU each).
+    assert_eq!(of("denoise_full").as_array().unwrap().len(), 0);
+    // A zoom past half size asks for it, behind the open Photo's own work.
+    tools
+        .render_detail(json!({ "photo_id": id, "long_edge": 1024 }))
+        .unwrap();
+    assert_eq!(
+        of("denoise_full").as_array().unwrap().len(),
+        0,
+        "a zoom the half base covers"
+    );
+    tools
+        .render_detail(json!({ "photo_id": id, "long_edge": photo.width.max(photo.height) }))
+        .unwrap();
     let next = of("denoise_full");
     assert_eq!(next.as_array().unwrap().len(), 1, "{next}");
     assert_eq!(next[0]["status"], "queued", "{next}");
@@ -429,7 +443,7 @@ fn the_half_size_base_comes_first_and_the_full_one_follows() {
         &tools,
         Compute::Full,
         i64::MIN,
-        jobs::MODEL_KINDS,
+        &jobs::MODEL_KINDS,
         &[],
         &[],
         jobs::Lane::Side,
@@ -735,4 +749,68 @@ fn half_size_base_quality() {
             );
         }
     }
+}
+
+/// Dragging a slider on a denoised Photo re-renders from memory: the base is read from disk
+/// once, not on every Drag preview. Reading a base marks it recently used (its modified
+/// time, for [`denoise::evict`]), and the render cache used to take that new time for a new
+/// file, so every slider move decoded the ~370 MB base again (seconds per frame on a 61 MP
+/// RAW, Greg 2026-12-12).
+#[test]
+fn slider_renders_read_the_denoise_base_once() {
+    let raws = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/raw");
+    let Some(raw) = std::fs::read_dir(&raws).ok().and_then(|d| {
+        d.flatten()
+            .map(|e| e.path())
+            .find(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("arw")))
+    }) else {
+        eprintln!("denoise drag: no fixtures/raw/*.ARW, skipping");
+        return;
+    };
+    let _env = crate::env_lock();
+    std::env::set_var("ARGUS_DENOISE_FAKE", "1");
+    let tmp = tempfile::tempdir().unwrap();
+    let card = tmp.path().join("card");
+    std::fs::create_dir_all(&card).unwrap();
+    std::fs::copy(&raw, card.join(raw.file_name().unwrap())).unwrap();
+    let tools = Tools::new(tmp.path().join("Argus.library"));
+    json1(
+        &tools,
+        "import_folder",
+        json!({ "folder": card.to_str().unwrap(), "shoot_name": "2026-12-12_Drag" }),
+    );
+    let id = 1;
+    argus_engine::commands::dispatch(&tools, "focus_photo", json!({ "photo_id": id })).unwrap();
+    json1(
+        &tools,
+        "edit_recipe",
+        json!({ "photo_ids": [id], "set": { "denoise": 60 } }),
+    );
+    jobs::drain(&tools, Compute::Full).unwrap();
+    let lib = Library::open(tools.library()).unwrap();
+    assert!(denoise::ready(&lib.photo(id).unwrap().unwrap()).is_some());
+    let recipe = json1(&tools, "read_recipe", json!({ "photo_id": id }))["recipe"].clone();
+
+    // What the Edit screen sends during a drag: full renders and Drag previews, each with a
+    // slightly different Recipe.
+    let loads = denoise::base_loads();
+    let mut times = vec![];
+    for (i, edge) in [1536, 768, 768, 1536, 768, 1536].into_iter().enumerate() {
+        let mut r = recipe.clone();
+        r["exposure"] = json!(0.1 * i as f64);
+        let t = std::time::Instant::now();
+        tools
+            .call(
+                "render_photo",
+                json!({ "photo_id": id, "recipe": r, "long_edge": edge }),
+            )
+            .unwrap();
+        times.push(format!("{edge}: {} ms", t.elapsed().as_millis()));
+    }
+    eprintln!("denoised drag renders: {}", times.join(", "));
+    assert_eq!(
+        denoise::base_loads() - loads,
+        1,
+        "the base is read once for the whole drag"
+    );
 }

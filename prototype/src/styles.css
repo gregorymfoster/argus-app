@@ -274,7 +274,10 @@ kbd.quiet.quiet { background: none; border: 0; color: var(--text-3); min-width: 
 .grid-v.tiles-photo figcaption, .grid-v.tiles-photo .takes-badge, .grid-v.tiles-photo .ai-mark, .grid-v.tiles-photo .eye-badges, .grid-v.tiles-photo .best-badge { display: none; }
 /* Cull Rounds: how far a Pick got stays visible on compact tiles, like its flag. */
 .grid-v.tiles-compact .best-badge.round-badge { display: inline-flex; }
+.grid-v.tiles-compact .best-badge.drive-badge { display: inline-flex; }
+.grid-v.tiles-compact .drive-badge .drive-text { display: none; }
 .best-badge.round-badge { color: var(--pick); }
+.best-badge.drive-badge { color: var(--text-2); }
 .best-badge { position: absolute; top: 8px; right: 8px; z-index: 2; display: inline-flex; align-items: center; gap: 2px; font-family: var(--mono); font-size: 10.5px; padding: 2px 5px; border-radius: 6px; background: rgba(13, 13, 14, 0.72); color: var(--shoot); backdrop-filter: blur(6px); }
 /* In the grid the corner marks are icons, like Lightroom's flags: the photo is the content. */
 .tile .chip, .tile .badge, .tile .best-badge, .tile .takes-badge { height: 18px; padding: 0 5px; border-radius: 4px; font-size: 10.5px; top: 5px; }
@@ -518,6 +521,11 @@ pre.recipe { margin: 0; padding: 16px; font: 11.5px/1.5 var(--mono); color: var(
 .store-table > div > span { display: block; line-height: 26px; min-width: 0; padding-right: 10px; border-bottom: 1px solid var(--border); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .store-table > .store-head > span { line-height: 22px; font-size: 11px; color: var(--text-3); }
 .store-h { display: flex; align-items: center; gap: 8px; }
+.store-space { display: flex; flex-direction: column; gap: 10px; }
+.store-space .store-stats { align-items: flex-start; }
+.store-space .store-stat.grow { flex: 1; max-width: 46ch; }
+.store-limit { width: 220px; flex: none; }
+.store-space .nowrap { white-space: nowrap; }
 .store-h .faint { font-weight: 400; }
 .store-places { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; }
 .store-place { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--raised); text-align: left; font-size: 12px; color: var(--text); min-width: 0; }
@@ -1028,7 +1036,7 @@ pre.recipe { margin: 0; padding: 16px; font: 11.5px/1.5 var(--mono); color: var(
 .set-slider { width: 180px; }
 .set-num { min-width: 48px; text-align: right; }
 .set-path { max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.remove-dialog { width: min(440px, calc(100% - 32px)); padding: 18px 18px 14px; gap: 10px; }
+.remove-dialog { width: min(560px, calc(100% - 32px)); padding: 18px 18px 14px; gap: 10px; }
 .remove-title { font-size: 13px; font-weight: 500; }
 .remove-note { font-size: 12px; color: var(--text-2); line-height: 1.5; }
 .remove-check { display: flex; gap: 8px; align-items: flex-start; font-size: 12.5px; color: var(--text); cursor: pointer; padding: 8px 0 2px; }
@@ -1252,3 +1260,7 @@ html[data-zoom='out'] .tile .ph img { animation: none; }
 
 /* Another Shoot is loading (data/live.ts openShoot): the screen stays up, the pointer says it's working. */
 html[data-opening], html[data-opening] * { cursor: progress !important; }
+/* Edit on a cloud original: the download bar over the preview (ADR 0022). */
+.drive-dl { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 3; width: min(560px, calc(100% - 32px)); display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 7px; background: var(--raised); box-shadow: 0 0 0 1px var(--border-strong); font-size: 12px; color: var(--text-2); }
+.drive-dl .progress { flex: 1; min-width: 0; }
+.drive-dl > span { flex: 1; min-width: 0; }

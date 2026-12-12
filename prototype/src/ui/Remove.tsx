@@ -9,7 +9,7 @@ import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { removePhotos, removeShoot, undoRemoval, type Removed } from '../data/remove';
 import { useLibrary } from '../store/library';
-import { PHOTOS } from '../data/dummy';
+import { PHOTOS } from '../data/shoot';
 import { Kbd } from './kit';
 import { errorText } from '../data/errors';
 

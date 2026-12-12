@@ -7,7 +7,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { LIVE, liveShootId, readCull, type CullState } from './live';
 import { call } from './backend';
-import { PHOTOS } from './dummy';
+import { PHOTOS } from './shoot';
 import { keepersOrder } from './keepers';
 import type { Action, State } from '../store/library';
 

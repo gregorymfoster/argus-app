@@ -1,7 +1,7 @@
 // A card split into Shoots at Import (engine `scan_folder` proposes the Splits): which
 // Splits the person kept, and which photos they dragged to another Shoot.
 
-import type { ScannedPhoto, ScanShoot } from '../data/live';
+import type { ScannedPhoto, ScanShoot } from '../data/import';
 
 export interface ShootGroup {
   /** The proposal it starts from; stable while Splits are removed around it. */

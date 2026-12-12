@@ -15,6 +15,7 @@ mod jobs;
 mod keywords;
 mod looks;
 mod migrate;
+mod original;
 mod passes;
 mod people;
 mod places;
@@ -50,11 +51,13 @@ pub use jobs::{Claim, Job, JobId, JobStatus, QueueSummary, ShootJobs};
 pub use keywords::{Caption, KeywordCount, PhotoKeyword, TagReport, Tags};
 pub use looks::{Look, SyncPlan};
 pub use migrate::LATEST as SCHEMA_VERSION;
+pub use original::Original;
 pub use passes::{round_of, Round, MAX_PASS};
 pub use people::{FaceName, FaceRef, Person, PersonId};
 pub use places::{
-    find_places, Copies, DriveAccount, Estimate as BackupEstimate, Found as FoundPlace,
-    Kind as PlaceKind, Place, PlaceStatus, Report as BackupReport, When as BackupWhen,
+    find_places, CloudReport, CloudSummary, Copies, DriveAccount, Estimate as BackupEstimate,
+    Found as FoundPlace, KeepOriginals, Kind as PlaceKind, Place, PlaceStatus,
+    Report as BackupReport, When as BackupWhen, AUTO_BATCH,
 };
 pub use previews::{DamagedPhoto, PreviewReport};
 pub use ratings::{BestPhoto, CullState};
@@ -139,6 +142,9 @@ pub struct Photo {
     pub path: String,
     /// The original was copied into the Library's `originals/` folder on Import.
     pub in_library: bool,
+    /// The original is a cloud original (ADR 0022): kept in Google Drive, and gone from this
+    /// Mac unless it was downloaded again. [`Photo::original`] says where it is now.
+    pub in_drive: bool,
     pub kind: String,
     pub captured_at: String,
     pub width: u32,
@@ -327,8 +333,9 @@ impl Library {
                 "SELECT p.id, p.shoot_id, p.file_name, p.path, p.kind, p.captured_at, p.width,
                         p.height, p.camera, p.preview, COALESCE(v.verdict, 'unflagged'), v.author, v.reason,
                         m.stack_id, m.rank, p.jpeg, COALESCE(r.stars, 0), r.author, b.rank,
-                        p.shutter, p.aperture, p.iso, p.focal, p.lens
+                        p.shutter, p.aperture, p.iso, p.focal, p.lens, c.photo_id IS NOT NULL
                  FROM photos p LEFT JOIN verdicts v ON v.photo_id = p.id
+                 LEFT JOIN cloud_originals c ON c.photo_id = p.id
                  LEFT JOIN stack_members m ON m.photo_id = p.id
                  LEFT JOIN ratings r ON r.photo_id = p.id
                  LEFT JOIN best_photos b ON b.photo_id = p.id
@@ -352,6 +359,7 @@ impl Library {
                         file_name: r.get(2)?,
                         path: self.resolve(&stored).to_string_lossy().into_owned(),
                         in_library: Path::new(&stored).is_relative(),
+                        in_drive: r.get(24)?,
                         kind: r.get(4)?,
                         captured_at: r.get(5)?,
                         width: r.get(6)?,

@@ -1,5 +1,5 @@
 import { Clock, Download, Flag, Images, Plus, Search, Users } from 'lucide-react';
-import { OTHER_SHOOTS, PHOTOS, SHOOT } from '../data/dummy';
+import { OTHER_SHOOTS, PHOTOS, SHOOT } from '../data/shoot';
 import { useRef, useState, type MouseEvent } from 'react';
 import { LIVE, inCollection, openShoot, openShootToExport } from '../data/live';
 import { ShootItem } from './ShootItem';

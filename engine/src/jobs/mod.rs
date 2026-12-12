@@ -23,6 +23,7 @@ use std::time::Duration;
 
 mod fanout;
 mod focus;
+mod kind;
 mod kinds;
 mod policy;
 mod resume;
@@ -31,75 +32,62 @@ mod worker;
 
 pub use fanout::*;
 pub use focus::*;
+pub use kind::*;
 pub use kinds::*;
 pub use policy::*;
 pub use resume::queue_orphaned_runs;
 pub use run::*;
 pub use worker::*;
 
-/// Kinds of job, and what their `args` are.
-/// - `suggest` {photo_id, count?, reference_id?, look_id?, provider?}: Suggestions for one Photo
-/// - `suggest_shoot` {shoot_id?, photo_ids?, count?, provider?, redo?}: a `suggest` per Photo,
-///   rejects skipped, Picks first (and Photos that already have Suggestions skipped unless `redo`)
-/// - `match_hero` {photo_id, photo_ids?, provider?}: the hero Photo's style becomes a Look and
-///   every other Photo (or `photo_ids`) gets matched Suggestions under it
-/// - `cull_shoot` (alias `rate_shoot`) {shoot_id?, provider?, check?}: the AI cull
-/// - `check_shoot` {shoot_id?}: the AI cull with the rules' Technical check (no model, seconds),
-///   so it is never held for an idle Mac; Import queues it
-/// - `render_previews` {shoot_id?}: Argus's own previews over the camera's, queued by `import_folder`
-/// - `analyze` {shoot_id?, photo_ids?}: the specialist models' Facts (ADR 0013), queued after Import
-/// - `rank_presets` {shoot_id, provider?}: the AI's suggested order of the Presets for a Shoot
-/// - `tag_photos` {shoot_id?, photo_ids?, provider?, redo?}: the AI's suggested caption and
-///   Keywords for each Photo ([`crate::tagging`]), rejects skipped; Import queues it with the cull
-/// - `learn_edits` {}: the Library's own Edit head from the person's exported RAWs
-///   ([`crate::edit_head::learn_library`]), queued after an export
-/// - `download_model` {}: the search-by-meaning model into the models folder
-///   ([`crate::meaning::download`], progress in MB), then an `analyze` of the whole Library
-/// - `denoise` {photo_id}: AI Denoise's base for one RAW ([`crate::denoise`]), queued when the
-///   person saves a Denoise Amount, or opens a Photo whose AI edit has one; with `precompute`,
-///   queued for each RAW Pick at the lowest priority so it runs while the Mac is idle, kept
-///   under [`crate::denoise::CACHE_CAP`]; with `half`, the half-size base, a quarter of the
-///   work, which then queues
-/// - `denoise_full` {photo_id}: the full-size base, behind the open Photo's work or, for a
-///   precompute, last of all
-/// - `pre_edit_shoot` {shoot_id, every?}: edit as you cull, a Shoot match Suggestion for each Pick and
-///   likely keeper from the Shoot's hand edits ([`crate::pre_edit`], no model), queued when the
-///   person saves an edit of a RAW and when the AI's stars refresh; with `every` (Lock look) for
-///   every frame that isn't a Reject
-/// - `backup` {place, shoot_id?, verify?, why?}: copy the Library to a Backup place
-///   ([`crate::library::Place`]), or with `verify` re-read the copy; progress in MB. Runs at
-///   most [`BACKUP_SLICE`] at a time and queues the rest, so a first backup of a big Library
-///   never holds the AI work up for hours
-/// - `send_photos` {to: apple_photos|google_photos, paths, album?, shoot_id?}: exported files
-///   into the person's photo app, in an album named after the Shoot ([`crate::google_photos`],
-///   [`crate::export::add_to_apple_photos`]); progress in files. Runs at most [`SEND_SLICE`]
-///   at a time and queues the rest, like `backup`
-/// - `compress_originals` {shoot_id?}: keep the Library's own RAW originals compressed on
-///   disk, byte for byte the same file ([`crate::disk_compression`], ADR 0021); progress in
-///   MB, at most [`BACKUP_SLICE`] at a time, then the rest is queued. Mac only
-/// - `resume_run` {run_id}: finish an Export or Import that a quit or crash interrupted
-///   ([`crate::library::Run`]), from the Photo it reached; queued when Argus starts
-pub const KINDS: &[&str] = &[
-    "resume_run",
-    "send_photos",
-    "backup",
-    "learn_edits",
-    "rank_presets",
-    "tag_photos",
-    "analyze",
-    "denoise",
-    "denoise_full",
-    "pre_edit_shoot",
-    "download_model",
-    "suggest",
-    "suggest_shoot",
-    "match_hero",
-    "cull_shoot",
-    "rate_shoot",
-    "check_shoot",
-    "render_previews",
-    "compress_originals",
-];
+// Kinds of job ([`Kind`]), and what their `args` are.
+// - `suggest` {photo_id, count?, reference_id?, look_id?, provider?}: Suggestions for one Photo
+// - `suggest_shoot` {shoot_id?, photo_ids?, count?, provider?, redo?}: a `suggest` per Photo,
+//   rejects skipped, Picks first (and Photos that already have Suggestions skipped unless `redo`)
+// - `match_hero` {photo_id, photo_ids?, provider?}: the hero Photo's style becomes a Look and
+//   every other Photo (or `photo_ids`) gets matched Suggestions under it
+// - `cull_shoot` (alias `rate_shoot`) {shoot_id?, provider?, check?}: the AI cull
+// - `check_shoot` {shoot_id?}: the AI cull with the rules' Technical check (no model, seconds),
+//   so it is never held for an idle Mac; Import queues it
+// - `render_previews` {shoot_id?}: Argus's own previews over the camera's, queued by `import_folder`
+// - `analyze` {shoot_id?, photo_ids?}: the specialist models' Facts (ADR 0013), queued after Import
+// - `rank_presets` {shoot_id, provider?}: the AI's suggested order of the Presets for a Shoot
+// - `tag_photos` {shoot_id?, photo_ids?, provider?, redo?}: the AI's suggested caption and
+//   Keywords for each Photo ([`crate::tagging`]), rejects skipped; Import queues it with the cull
+// - `learn_edits` {}: the Library's own Edit head from the person's exported RAWs
+//   ([`crate::edit_head::learn_library`]), queued after an export
+// - `download_model` {}: the search-by-meaning model into the models folder
+//   ([`crate::meaning::download`], progress in MB), then an `analyze` of the whole Library
+// - `denoise` {photo_id}: AI Denoise's base for one RAW ([`crate::denoise`]), queued when the
+//   person saves a Denoise Amount, or opens a Photo whose AI edit has one; with `precompute`,
+//   queued for each RAW Pick at the lowest priority so it runs while the Mac is idle, kept
+//   under [`crate::denoise::CACHE_CAP`]; with `half`, the half-size base, a quarter of the
+//   work, which then queues
+// - `denoise_full` {photo_id}: the full-size base, behind the open Photo's work when a zoom
+//   past half size asks for it ([`crate::denoise::queue_full_for_view`]) or, for a Pick's
+//   precompute, last of all
+// - `pre_edit_shoot` {shoot_id, every?}: edit as you cull, a Shoot match Suggestion for each Pick and
+//   likely keeper from the Shoot's hand edits ([`crate::pre_edit`], no model), queued when the
+//   person saves an edit of a RAW and when the AI's stars refresh; with `every` (Lock look) for
+//   every frame that isn't a Reject
+// - `backup` {place, shoot_id?, verify?, why?}: copy the Library to a Backup place
+//   ([`crate::library::Place`]), or with `verify` re-read the copy; progress in MB. Runs at
+//   most [`BACKUP_SLICE`] at a time and queues the rest, so a first backup of a big Library
+//   never holds the AI work up for hours
+// - `send_photos` {to: apple_photos|google_photos, paths, album?, shoot_id?}: exported files
+//   into the person's photo app, in an album named after the Shoot ([`crate::google_photos`],
+//   [`crate::export::add_to_apple_photos`]); progress in files. Runs at most [`SEND_SLICE`]
+//   at a time and queues the rest, like `backup`
+// - `compress_originals` {shoot_id?}: keep the Library's own RAW originals compressed on
+//   disk, byte for byte the same file ([`crate::disk_compression`], ADR 0021); progress in
+//   MB, at most [`BACKUP_SLICE`] at a time, then the rest is queued. Mac only
+// - `free_up_space` {photo_ids?, shoot_id?}: remove originals from the Mac whose copy in a
+//   Google Drive place checks out against Drive now (cloud originals, ADR 0022); progress in
+//   Photos, [`BACKUP_SLICE`] at a time
+// - `download_originals` {photo_ids?, shoot_id?}: bring cloud originals back from Drive,
+//   each checked against the Photo's blake3; progress in MB, ahead of other work when the
+//   person is waiting on it (Edit, Export)
+// - `resume_run` {run_id}: finish an Export or Import that a quit or crash interrupted
+//   ([`crate::library::Run`]), from the Photo it reached; queued when Argus starts
 
 /// The longest one `backup` job copies before it queues the rest.
 pub const BACKUP_SLICE: Duration = Duration::from_secs(10 * 60);

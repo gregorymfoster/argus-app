@@ -3,7 +3,7 @@
 // and the arguments the engine's `export_photos` takes. The dialog, Export mode, Settings ›
 // Export and the Status bar all read them here.
 
-import { SHOOT } from './dummy';
+import { SHOOT } from './shoot';
 import type { Photo } from '../domain/types';
 
 type Format = 'jpeg' | 'heic' | 'tiff' | 'original';

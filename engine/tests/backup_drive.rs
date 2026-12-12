@@ -193,6 +193,8 @@ fn handle(s: TcpStream, fake: &Mutex<Fake>) {
     }
     let json_body = || serde_json::from_str::<Value>(&text).unwrap_or(Value::Null);
     let ok = |v: Value| (200, Vec::<(String, String)>::new(), v.to_string());
+    // A download's bytes, which aren't text.
+    let mut raw: Option<Vec<u8>> = None;
     let (code, headers, reply) = match (method.as_str(), path) {
         ("POST", "/token") if text.contains("grant_type=authorization_code") => {
             assert!(text.contains("code=good-code"), "{text}");
@@ -246,8 +248,8 @@ fn handle(s: TcpStream, fake: &Mutex<Fake>) {
                     json!({ "error": { "message": "File not found" } }).to_string(),
                 ),
                 Some(file) if query.contains("alt=media") => {
-                    let data = String::from_utf8_lossy(&file.data).into_owned();
-                    (200, vec![], data)
+                    raw = Some(file.data.clone());
+                    (200, vec![], String::new())
                 }
                 Some(_) => ok(f.meta(id)),
             }
@@ -365,6 +367,7 @@ fn handle(s: TcpStream, fake: &Mutex<Fake>) {
         ),
     };
     drop(f);
+    let reply = raw.unwrap_or_else(|| reply.into_bytes());
     let mut s = s;
     let mut head = format!(
         "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
@@ -375,7 +378,7 @@ fn handle(s: TcpStream, fake: &Mutex<Fake>) {
     }
     head.push_str("\r\n");
     let _ = s.write_all(head.as_bytes());
-    let _ = s.write_all(reply.as_bytes());
+    let _ = s.write_all(&reply);
 }
 
 fn write_jpeg(path: &Path, seed: u8) {
@@ -717,4 +720,226 @@ fn a_bad_upload_goes_to_the_bin_and_up_again_and_a_full_drive_stops_before_start
         .run_backup(&p.id, None, false, "Signed out", None, &|_, _| {})
         .unwrap_err();
     assert!(err.0.contains("sign in again"), "{}", err.0);
+}
+
+/// Cloud originals (ADR 0022): free the Mac's disk of originals that are safe in Drive, and
+/// bring them back, each step checked against Drive and the Photo's own hash.
+#[test]
+fn frees_originals_only_once_drive_has_them_and_downloads_them_back_byte_for_byte() {
+    let _env = env_lock();
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = Arc::new(Mutex::new(Fake::default()));
+    let base = serve(fake.clone());
+    point_at(&base, tmp.path());
+    let root = library(tmp.path());
+    let lib = Library::open(&root).unwrap();
+    sign_in(&root);
+    let p = lib.add_backup_place(drive_place()).unwrap();
+    let ids = lib.photo_ids_in(None).unwrap();
+    let path = |id: i64| lib.resolve(&lib.photo(id).unwrap().unwrap().path);
+    let bytes: Vec<Vec<u8>> = ids
+        .iter()
+        .map(|&i| std::fs::read(path(i)).unwrap())
+        .collect();
+
+    // Not backed up yet: nothing leaves.
+    let r = lib.free_up_space(&ids, None, &|_, _| {}).unwrap();
+    assert_eq!(r.moved, 0);
+    assert_eq!(r.skipped.len(), 2, "{:?}", r.skipped);
+    assert!(ids.iter().all(|&i| path(i).exists()));
+
+    lib.run_backup(&p.id, None, false, "First", None, &|_, _| {})
+        .unwrap();
+    let s = lib.cloud_summary().unwrap();
+    assert_eq!((s.photos, s.can_free), (0, 2));
+
+    // The person bins one copy in Drive after the backup: the manifest still lists it, but
+    // Drive is asked again now, so that original stays.
+    {
+        let mut f = fake.lock().unwrap();
+        let name = std::path::Path::new(&lib.photo(ids[1]).unwrap().unwrap().file_name)
+            .to_string_lossy()
+            .into_owned();
+        f.files
+            .values_mut()
+            .find(|x| x.name == name)
+            .unwrap()
+            .trashed = true;
+    }
+    let r = lib.free_up_space(&ids, None, &|_, _| {}).unwrap();
+    assert_eq!(r.moved, 1);
+    assert_eq!(r.failed.len(), 1, "{:?}", r.failed);
+    assert!(!path(ids[0]).exists(), "freed");
+    assert!(path(ids[1]).exists(), "its Drive copy is in the bin: kept");
+    assert!(lib.is_cloud_original(ids[0]).unwrap());
+    assert!(!lib.is_cloud_original(ids[1]).unwrap());
+    assert!(
+        fake.lock().unwrap().binned.is_empty(),
+        "nothing in Drive touched"
+    );
+    let s = lib.cloud_summary().unwrap();
+    assert_eq!((s.photos, s.bytes), (1, bytes[0].len() as u64));
+    // The freed Photo isn't missing, and a backup still runs without its file.
+    assert!(lib.missing_originals().unwrap().is_empty());
+    let again = lib
+        .run_backup(&p.id, None, false, "Again", None, &|_, _| {})
+        .unwrap();
+    assert!(again.failed.is_empty(), "{:?}", again.failed);
+    // The place holds the only copy now: it can't be removed.
+    let err = lib.remove_backup_place(&p.id).unwrap_err();
+    assert!(err.0.contains("only copy"), "{}", err.0);
+
+    // A copy in Drive that isn't the Photo's bytes never takes the original's place.
+    let id = {
+        let mut f = fake.lock().unwrap();
+        let name = lib.photo(ids[0]).unwrap().unwrap().file_name;
+        let (id, file) = f.files.iter_mut().find(|(_, x)| x.name == name).unwrap();
+        file.data[20] ^= 0xff;
+        id.clone()
+    };
+    let r = lib.download_originals(&ids[..1], None, &|_, _| {}).unwrap();
+    assert_eq!((r.moved, r.failed.len()), (0, 1), "{:?}", r);
+    assert!(!path(ids[0]).exists());
+    assert!(
+        lib.is_cloud_original(ids[0]).unwrap(),
+        "still known to be in Drive"
+    );
+    let dir = path(ids[0]).parent().unwrap().to_path_buf();
+    assert!(
+        std::fs::read_dir(&dir).unwrap().all(|e| !e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .contains("argus-download")),
+        "no download left behind"
+    );
+    fake.lock().unwrap().files.get_mut(&id).unwrap().data[20] ^= 0xff;
+
+    // Downloaded back: the same bytes, the row gone.
+    let r = lib.download_originals(&ids, None, &|_, _| {}).unwrap();
+    assert_eq!((r.moved, r.already), (1, 1), "{:?}", r);
+    assert_eq!(std::fs::read(path(ids[0])).unwrap(), bytes[0]);
+    assert!(lib.cloud_photos().unwrap().is_empty());
+
+    // A free killed between its row and its unlink leaves both: that reads as local, a
+    // download just forgets the row, and the next free finishes.
+    lib.free_up_space(&ids[..1], None, &|_, _| {}).unwrap();
+    let tmpcopy = tmp.path().join("kept");
+    std::fs::write(&tmpcopy, &bytes[0]).unwrap();
+    std::fs::rename(&tmpcopy, path(ids[0])).unwrap();
+    assert!(!lib.is_cloud_original(ids[0]).unwrap(), "file here: local");
+    let r = lib.download_originals(&ids[..1], None, &|_, _| {}).unwrap();
+    assert_eq!(r.already, 1);
+    assert!(lib.cloud_photos().unwrap().is_empty());
+}
+
+/// The Queue's jobs and the tools the app calls.
+#[test]
+fn free_up_space_and_download_run_on_the_queue() {
+    let _env = env_lock();
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = Arc::new(Mutex::new(Fake::default()));
+    let base = serve(fake.clone());
+    point_at(&base, tmp.path());
+    let root = library(tmp.path());
+    let lib = Library::open(&root).unwrap();
+    sign_in(&root);
+    let p = lib.add_backup_place(drive_place()).unwrap();
+    lib.run_backup(&p.id, None, false, "First", None, &|_, _| {})
+        .unwrap();
+    let tools = Tools::new(root.clone());
+    let run = |cmd: &str, a: Value| dispatch(&tools, cmd, a).unwrap();
+    let drain = || {
+        argus_engine::jobs::drain(&tools, argus_engine::compute::Compute::Full).unwrap();
+    };
+    run("free_up_space", json!({}));
+    drain();
+    let c = run("cloud_originals", json!({}));
+    assert_eq!(c["photos"], json!(2), "{c}");
+    assert_eq!(c["photo_ids"].as_array().unwrap().len(), 2);
+    let places = run("backup_places", json!({}));
+    assert_eq!(places["cloud"]["photos"], json!(2));
+
+    run(
+        "download_originals",
+        json!({ "photo_ids": [c["photo_ids"][0]] }),
+    );
+    drain();
+    assert_eq!(run("cloud_originals", json!({}))["photos"], json!(1));
+}
+
+/// Automatic, like Lightroom (Greg 2026-12-12): under a space limit the originals used
+/// most recently stay on the Mac; the rest go to Drive only, in the background.
+#[test]
+fn a_space_limit_keeps_the_most_recently_used_originals_and_frees_the_rest() {
+    let _env = env_lock();
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = Arc::new(Mutex::new(Fake::default()));
+    let base = serve(fake.clone());
+    point_at(&base, tmp.path());
+    let root = library(tmp.path());
+    let mut lib = Library::open(&root).unwrap();
+    sign_in(&root);
+    let ids = lib.photo_ids_in(None).unwrap();
+    let paths: Vec<std::path::PathBuf> = ids
+        .iter()
+        .map(|&i| lib.resolve(&lib.photo(i).unwrap().unwrap().path))
+        .collect();
+    let path = |id: i64| paths[ids.iter().position(|&i| i == id).unwrap()].clone();
+    // Room for either one, not both.
+    let one = ids
+        .iter()
+        .map(|&i| std::fs::metadata(path(i)).unwrap().len())
+        .max()
+        .unwrap();
+    let tools = Tools::new(root.clone());
+    let run = |cmd: &str, a: Value| dispatch(&tools, cmd, a).unwrap();
+
+    // The default keeps everything, and nothing leaves before Drive holds it.
+    assert!(lib.originals_to_free().unwrap().is_empty());
+    run(
+        "set_keep_originals",
+        json!({ "keep": "limit", "limit_bytes": one }),
+    );
+    assert!(
+        lib.originals_to_free().unwrap().is_empty(),
+        "no Drive place yet: everything stays"
+    );
+    let p = lib.add_backup_place(drive_place()).unwrap();
+    lib.run_backup(&p.id, None, false, "First", None, &|_, _| {})
+        .unwrap();
+
+    // Room for one: the one used last stays.
+    run("touch_original", json!({ "photo_id": ids[0] }));
+    assert_eq!(lib.originals_to_free().unwrap(), vec![ids[1]]);
+    assert_eq!(argus_engine::jobs::queue_due_cloud(&mut lib).unwrap(), 1);
+    assert_eq!(
+        argus_engine::jobs::queue_due_cloud(&mut lib).unwrap(),
+        0,
+        "one job at a time"
+    );
+    argus_engine::jobs::drain(&tools, argus_engine::compute::Compute::Full).unwrap();
+    assert!(path(ids[0]).exists());
+    assert!(!path(ids[1]).exists());
+    assert!(
+        lib.originals_to_free().unwrap().is_empty(),
+        "within the limit now"
+    );
+
+    // Downloaded back, it counts as used: now the other one goes. (Times are to the second,
+    // so the first touch is moved back a day rather than waited out.)
+    rusqlite::Connection::open(root.join("library.db"))
+        .unwrap()
+        .execute("UPDATE originals_used SET at = '2026-01-01T00:00:00Z'", [])
+        .unwrap();
+    lib.download_originals(&ids[1..], None, &|_, _| {}).unwrap();
+    assert_eq!(lib.originals_to_free().unwrap(), vec![ids[0]]);
+
+    // Previews only: every original Drive holds; Keep all: none.
+    run("set_keep_originals", json!({ "keep": "previews" }));
+    assert_eq!(lib.originals_to_free().unwrap().len(), 2);
+    run("set_keep_originals", json!({ "keep": "all" }));
+    assert!(lib.originals_to_free().unwrap().is_empty());
+    let c = run("cloud_originals", json!({}));
+    assert_eq!(c["keep"], json!({ "keep": "all" }), "{c}");
 }

@@ -9,7 +9,8 @@ import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { toast } from 'sonner';
 import type { Shoot } from '../domain/types';
 import { LIVE, aiName, renameShoot, revealInFinder, suggestShootName } from '../data/live';
-import { Upload, Folder, FolderOpen, Merge, Pencil, Sparkles, Wand2, Trash2 } from 'lucide-react';
+import { Upload, Folder, FolderOpen, Merge, Pencil, Sparkles, Wand2, Trash2, CloudUpload, CloudDownload } from 'lucide-react';
+import { downloadOriginals, freeUpSpace, useDriveHolds } from '../data/cloud';
 import { askRemove } from './Remove';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from '@/components/ui/menu';
 import { Kbd, MenuKeys } from './kit';
@@ -110,6 +111,17 @@ export function ShootItem({
     }
   };
 
+  const drive = useDriveHolds();
+  const onDrive = async (what: 'free' | 'download') => {
+    try {
+      const shoot_id = Number(shoot.id);
+      await (what === 'free' ? freeUpSpace({ shoot_id }) : downloadOriginals({ shoot_id }));
+      toast(what === 'free' ? `Freeing space from ${shoot.name} on the Queue` : `Downloading ${shoot.name}'s originals on the Queue`, { id: 'argus' });
+    } catch (e) {
+      toast(errorText(e), { id: 'argus' });
+    }
+  };
+
   if (draft != null) {
     return (
       <div className="shoot-editing">
@@ -200,6 +212,17 @@ export function ShootItem({
         <ContextMenuItem onSelect={onExport}>
           <Upload size={13} /> Export Picks… <MenuKeys keys={['⌘', '⇧', 'E']} />
         </ContextMenuItem>
+        {drive && (
+          <>
+            <ContextMenuSeparator />
+            <ContextMenuItem onSelect={() => void onDrive('free')} data-testid="shoot-free-up-space">
+              <CloudUpload size={13} /> Free up space on this Mac
+            </ContextMenuItem>
+            <ContextMenuItem onSelect={() => void onDrive('download')} data-testid="shoot-download-originals">
+              <CloudDownload size={13} /> Download originals
+            </ContextMenuItem>
+          </>
+        )}
         <ContextMenuSeparator />
         <ContextMenuItem onSelect={() => askRemove({ shoot: { id: shoot.id, name: shoot.name, count: shoot.count } })} data-testid="shoot-remove">
           <Trash2 size={13} /> Remove from Library…

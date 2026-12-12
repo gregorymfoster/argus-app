@@ -222,6 +222,15 @@ fn export_photos(lib: &Library, a: ExportPhotos) -> Result<Vec<Part>> {
             intent: &intent,
             claimed: &claimed,
         };
+        // A cloud original comes back from Google Drive first (ADR 0022); the Export's own
+        // bar shows the Photo it is on meanwhile.
+        if photo.original() == crate::library::Original::InDrive {
+            let got = lib.download_originals(&[photo.id], None, &|_, _| {})?;
+            if let Some(e) = got.failed.first() {
+                failed.push(json!({ "photo_id": photo.id, "error": e }));
+                continue;
+            }
+        }
         // One Photo failing (its drive offline, say) doesn't stop the rest, as in Lightroom.
         match export::export_to(&item, &opts, opts.sequence_start + i, total, slot) {
             Ok(x) => {
@@ -258,6 +267,87 @@ fn export_photos(lib: &Library, a: ExportPhotos) -> Result<Vec<Part>> {
         }
     }
     one(json!({ "exported": exported, "failed": failed }))
+}
+
+/// What [`run_export`] did with an Export run's Photos.
+#[derive(Debug, Default)]
+pub struct RunOutcome {
+    /// Photos written now.
+    pub exported: usize,
+    /// Photos an earlier go at the run had finished, kept as they were.
+    pub already: usize,
+    /// One `{ photo_id, error }` per Photo that failed; a full disk ends the run at the first.
+    pub failed: Vec<Value>,
+    /// The person stopped it part way.
+    pub stopped: bool,
+}
+
+/// Export the Photos of the Export run `run` ([`crate::library::Run`]) one at a time, in
+/// order, each through `export_photos` with the run's settings: the one loop for an Export's
+/// Photos. A Photo the run finished before is kept as it is. It stops at a full disk (every
+/// later Photo would fail the same way) or when `stop` says so. Once the loop ends with
+/// anything newly written, it queues `learn_edits` once, as a whole Export does, whatever
+/// the run's settings say per Photo.
+pub fn run_export(
+    tools: &Tools,
+    run: &crate::library::Run,
+    progress: &dyn Fn(usize, usize),
+    stop: &dyn Fn() -> Result<bool>,
+) -> Result<RunOutcome> {
+    let ids: Vec<PhotoId> = serde_json::from_value(run.args["photo_ids"].clone())
+        .map_err(|e| Error(format!("run {}: bad photo_ids ({e})", run.id)))?;
+    let template = run.args["export"].clone();
+    let total = ids.len();
+    let mut out = RunOutcome::default();
+    for (i, &id) in ids.iter().enumerate() {
+        progress(i, total);
+        if stop()? {
+            out.stopped = true;
+            return Ok(out);
+        }
+        let mut args = template.clone();
+        args["photo_ids"] = json!([id]);
+        args["sequence_start"] = json!(i + 1);
+        args["sequence_total"] = json!(total);
+        args["run_id"] = json!(run.id);
+        args["learn"] = json!(false);
+        let one = json_of(tools.call("export_photos", args)?)?;
+        for x in one["exported"].as_array().into_iter().flatten() {
+            if x["resumed"] == true {
+                out.already += 1;
+            } else {
+                out.exported += 1;
+            }
+        }
+        out.failed
+            .extend(one["failed"].as_array().into_iter().flatten().cloned());
+        if out.failed.iter().any(|f| f["disk_full"] == true) {
+            break;
+        }
+    }
+    progress(total, total);
+    let record = template["record"].as_bool().unwrap_or(true);
+    if out.exported > 0 && record {
+        let mut lib = Library::open(tools.library())?;
+        jobs::enqueue(
+            &mut lib,
+            "learn_edits",
+            &json!({}),
+            None,
+            Some("learn_edits"),
+        )?;
+    }
+    Ok(out)
+}
+
+fn json_of(parts: Vec<Part>) -> Result<Value> {
+    parts
+        .into_iter()
+        .find_map(|p| match p {
+            Part::Json(v) => Some(v),
+            _ => None,
+        })
+        .ok_or_else(|| Error("no result".into()))
 }
 
 #[derive(Deserialize)]

@@ -8,7 +8,7 @@ import { useHotkeys } from '@/ui/hotkeys';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
-import { PHOTO_BY_ID } from '../data/dummy';
+import { PHOTO_BY_ID } from '../data/shoot';
 import { LIVE } from '../data/live';
 import { DEFAULT_GROUPS, GROUPS, groupsLabel, pasteRecipe, type GroupId } from '../domain/settings';
 import { recipeOf, useLibrary, type Action, type State } from '../store/library';

@@ -5,7 +5,7 @@
 import { toast } from 'sonner';
 import { aiError, liveCull, openShoot, type CullReport } from '../data/live';
 import { call } from '../data/backend';
-import { PHOTOS, SHOOT } from '../data/dummy';
+import { PHOTOS, SHOOT } from '../data/shoot';
 import type { Verdict } from '../domain/types';
 import type { Action, State } from '../store/library';
 import { TaskProgress, wasStopped } from './Progress';

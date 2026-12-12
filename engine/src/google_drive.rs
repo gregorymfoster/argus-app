@@ -20,6 +20,7 @@
 //! `ARGUS_GOOGLE_DRIVE_UPLOAD` and `ARGUS_GOOGLE_DRIVE_TOKENS`.
 
 use crate::google_oauth::{await_redirect, enc, open_in_browser, pkce_challenge, random};
+use crate::http::{Agent, Answer, Failed, Read as _, Response};
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -314,10 +315,11 @@ pub fn connect(c: &Config, open: bool) -> Result<Value> {
             let (refresh, access) = exchange(&c2, &code, &verifier, &redirect)?;
             let about: Value = agent()
                 .get(&format!("{}/about?fields=user(emailAddress)", c2.api))
-                .set("Authorization", &format!("Bearer {access}"))
+                .header("Authorization", &format!("Bearer {access}"))
                 .call()
+                .answer()
                 .map_err(|e| http_err("sign-in", e))?
-                .into_json()
+                .json()
                 .map_err(|e| Error(format!("{PRODUCT} sign-in: {e}")))?;
             let email = about["user"]["emailAddress"]
                 .as_str()
@@ -349,32 +351,33 @@ pub fn disconnect(c: &Config, account: &str) -> Result<Value> {
 
 /// A Drive agent: no redirects followed, because a resumable upload answers 308 to say
 /// how much it has.
-fn agent() -> ureq::Agent {
-    ureq::AgentBuilder::new()
-        .redirects(0)
-        .timeout_connect(Duration::from_secs(20))
-        .timeout_read(Duration::from_secs(120))
-        .timeout_write(Duration::from_secs(300))
-        .build()
+fn agent() -> Agent {
+    crate::http::agent(|c| {
+        c.max_redirects(0)
+            .timeout_connect(Some(Duration::from_secs(20)))
+            .timeout_per_read(Some(Duration::from_secs(120)))
+            .timeout_per_write(Some(Duration::from_secs(300)))
+    })
 }
 
-fn http_err(what: &str, e: ureq::Error) -> Error {
+fn http_err(what: &str, e: Failed) -> Error {
     crate::google_oauth::http_err(PRODUCT, what, e)
 }
 
 fn exchange(c: &Config, code: &str, verifier: &str, redirect: &str) -> Result<(String, String)> {
     let r: Value = agent()
         .post(&c.token_url)
-        .send_form(&[
-            ("client_id", &c.client_id),
-            ("client_secret", &c.client_secret),
+        .send_form([
+            ("client_id", c.client_id.as_str()),
+            ("client_secret", c.client_secret.as_str()),
             ("code", code),
             ("code_verifier", verifier),
             ("grant_type", "authorization_code"),
             ("redirect_uri", redirect),
         ])
+        .answer()
         .map_err(|e| http_err("sign-in", e))?
-        .into_json()
+        .json()
         .map_err(|e| Error(format!("{PRODUCT} sign-in: {e}")))?;
     let refresh = r["refresh_token"].as_str().ok_or_else(|| {
         Error(format!(
@@ -473,12 +476,13 @@ impl Drive {
         }
         let r: Value = agent()
             .post(&self.c.token_url)
-            .send_form(&[
-                ("client_id", &self.c.client_id),
-                ("client_secret", &self.c.client_secret),
-                ("refresh_token", &self.refresh),
+            .send_form([
+                ("client_id", self.c.client_id.as_str()),
+                ("client_secret", self.c.client_secret.as_str()),
+                ("refresh_token", self.refresh.as_str()),
                 ("grant_type", "refresh_token"),
             ])
+            .answer()
             .map_err(|e| {
                 let e = http_err("sign-in", e);
                 if e.0.contains("invalid_grant") || e.0.contains("revoked") {
@@ -490,7 +494,7 @@ impl Drive {
                     e
                 }
             })?
-            .into_json()
+            .json()
             .map_err(|e| Error(format!("{PRODUCT} sign-in: {e}")))?;
         let t = r["access_token"]
             .as_str()
@@ -500,25 +504,25 @@ impl Drive {
         Ok(t)
     }
 
-    fn call(&self, method: &str, url: &str) -> Result<ureq::Request> {
-        Ok(agent()
-            .request(method, url)
-            .set("Authorization", &format!("Bearer {}", self.token()?)))
+    /// `req` signed in as this account.
+    fn auth<B>(&self, req: ureq::RequestBuilder<B>) -> Result<ureq::RequestBuilder<B>> {
+        Ok(req.header("Authorization", &format!("Bearer {}", self.token()?)))
     }
 
-    fn json(
-        &self,
-        what: &str,
-        r: std::result::Result<ureq::Response, ureq::Error>,
-    ) -> Result<Value> {
-        r.map_err(|e| http_err(what, e))?
-            .into_json()
+    fn get(&self, url: &str) -> Result<ureq::RequestBuilder<ureq::typestate::WithoutBody>> {
+        self.auth(agent().get(url))
+    }
+
+    fn json(&self, what: &str, r: std::result::Result<Response, ureq::Error>) -> Result<Value> {
+        r.answer()
+            .map_err(|e| http_err(what, e))?
+            .json()
             .map_err(|e| Error(format!("{PRODUCT} {what}: {e}")))
     }
 
     pub fn quota(&self) -> Result<Quota> {
         let url = format!("{}/about?fields=storageQuota", self.c.api);
-        let v = self.json("storage", self.call("GET", &url)?.call())?;
+        let v = self.json("storage", self.get(&url)?.call())?;
         let n = |k: &str| {
             v["storageQuota"][k]
                 .as_str()
@@ -545,7 +549,7 @@ impl Drive {
             if let Some(p) = &page {
                 url.push_str(&format!("&pageToken={}", enc(p)));
             }
-            let v = self.json("list", self.call("GET", &url)?.call())?;
+            let v = self.json("list", self.get(&url)?.call())?;
             out.extend(v["files"].as_array().into_iter().flatten().map(remote));
             match v["nextPageToken"].as_str() {
                 Some(p) => page = Some(p.to_string()),
@@ -566,7 +570,7 @@ impl Drive {
             self.c.api,
             enc(&q)
         );
-        let v = self.json("find", self.call("GET", &url)?.call())?;
+        let v = self.json("find", self.get(&url)?.call())?;
         Ok(v["files"].as_array().and_then(|a| a.first()).map(remote))
     }
 
@@ -578,7 +582,7 @@ impl Drive {
         let url = format!("{}/files?fields=id", self.c.api);
         let v = self.json(
             "new folder",
-            self.call("POST", &url)?.send_json(json!({
+            self.auth(agent().post(&url))?.send_json(json!({
                 "name": name, "mimeType": FOLDER_MIME, "parents": [parent]
             })),
         )?;
@@ -591,12 +595,12 @@ impl Drive {
     /// A file's metadata; None when it is gone.
     pub fn file(&self, id: &str) -> Result<Option<RemoteFile>> {
         let url = format!("{}/files/{}?fields={FIELDS}", self.c.api, enc(id));
-        match self.call("GET", &url)?.call() {
+        match self.get(&url)?.call().answer() {
             Ok(r) => Ok(Some(remote(
-                &r.into_json()
+                &r.json()
                     .map_err(|e| Error(format!("{PRODUCT} file: {e}")))?,
             ))),
-            Err(ureq::Error::Status(404, _)) => Ok(None),
+            Err(Failed::Status(404, _)) => Ok(None),
             Err(e) => Err(http_err("file", e)),
         }
     }
@@ -604,13 +608,60 @@ impl Drive {
     pub fn download(&self, id: &str) -> Result<Vec<u8>> {
         let url = format!("{}/files/{}?alt=media", self.c.api, enc(id));
         let mut out = Vec::new();
-        self.call("GET", &url)?
+        self.get(&url)?
             .call()
+            .answer()
             .map_err(|e| http_err("download", e))?
+            .into_body()
             .into_reader()
             .read_to_end(&mut out)
             .map_err(|e| Error(format!("{PRODUCT} download: {e}")))?;
         Ok(out)
+    }
+
+    /// Stream a file's content into `to` (created or truncated), with its MD5, blake3 and
+    /// size from the same read. `progress(bytes)` follows the download about every 4 MB.
+    pub fn download_to(
+        &self,
+        id: &str,
+        to: &Path,
+        progress: &dyn Fn(u64),
+    ) -> Result<(String, String, u64)> {
+        use md5::Digest;
+        use std::io::Write;
+        let url = format!("{}/files/{}?alt=media", self.c.api, enc(id));
+        let resp = self
+            .get(&url)?
+            .call()
+            .answer()
+            .map_err(|e| http_err("download", e))?;
+        let io = |e: std::io::Error| Error(format!("{}: {e}", to.display()));
+        let mut out = std::fs::File::create(to).map_err(io)?;
+        let mut body = resp.into_body();
+        let mut r = body.as_reader();
+        let (mut md, mut b3) = (md5::Md5::new(), blake3::Hasher::new());
+        let mut buf = vec![0u8; 1 << 20];
+        let (mut n, mut told) = (0u64, 0u64);
+        loop {
+            let k = r
+                .read(&mut buf)
+                .map_err(|e| Error(format!("{PRODUCT} download: {e}")))?;
+            if k == 0 {
+                break;
+            }
+            out.write_all(&buf[..k]).map_err(io)?;
+            md.update(&buf[..k]);
+            b3.update(&buf[..k]);
+            n += k as u64;
+            if n - told >= 4 << 20 {
+                progress(n);
+                told = n;
+            }
+        }
+        out.sync_all().map_err(io)?;
+        progress(n);
+        let hex: String = md.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        Ok((hex, b3.finalize().to_hex().to_string(), n))
     }
 
     /// Move a file Argus made to the person's bin (Drive keeps it 30 days).
@@ -618,7 +669,7 @@ impl Drive {
         let url = format!("{}/files/{}?fields=id", self.c.api, enc(id));
         self.json(
             "bin",
-            self.call("PATCH", &url)?
+            self.auth(agent().patch(&url))?
                 .send_json(json!({ "trashed": true })),
         )
         .map(|_| ())
@@ -666,14 +717,19 @@ impl Drive {
         let io = |e: std::io::Error| Error(format!("{}: {e}", path.display()));
         let mut f = std::fs::File::open(path).map_err(io)?;
         let total = f.metadata().map_err(io)?.len();
+        let start = match method {
+            "PATCH" => agent().patch(url),
+            _ => agent().post(url),
+        };
         let start = self
-            .call(method, url)?
-            .set("X-Upload-Content-Type", "application/octet-stream")
-            .set("X-Upload-Content-Length", &total.to_string())
+            .auth(start)?
+            .header("X-Upload-Content-Type", "application/octet-stream")
+            .header("X-Upload-Content-Length", &total.to_string())
             .send_json(meta)
+            .answer()
             .map_err(|e| http_err("upload", e))?;
         let session = start
-            .header("Location")
+            .header_str("Location")
             .ok_or_else(|| Error(format!("{PRODUCT} gave no upload address")))?
             .to_string();
         let mut at = 0u64;
@@ -691,14 +747,15 @@ impl Drive {
             let mut tries = 0;
             let answer = loop {
                 let r = self
-                    .call("PUT", &session)?
-                    .set("Content-Range", &range)
-                    .send_bytes(&buf[..want]);
+                    .auth(agent().put(&session))?
+                    .header("Content-Range", &range)
+                    .send(&buf[..want])
+                    .answer();
                 match r {
                     Ok(r) => break Ok(r),
                     // Drive says to retry these; anything else is an answer.
-                    Err(ureq::Error::Status(c, r)) if !matches!(c, 500 | 502 | 503 | 504) => {
-                        break Err(http_err("upload", ureq::Error::Status(c, r)))
+                    Err(Failed::Status(c, body)) if !matches!(c, 500 | 502 | 503 | 504) => {
+                        break Err(http_err("upload", Failed::Status(c, body)))
                     }
                     Err(e) => {
                         tries += 1;
@@ -708,9 +765,10 @@ impl Drive {
                         std::thread::sleep(Duration::from_secs(1 << tries));
                         // Ask how much arrived; carry on from there.
                         if let Ok(r) = self
-                            .call("PUT", &session)?
-                            .set("Content-Range", &format!("bytes */{total}"))
-                            .send_bytes(&[])
+                            .auth(agent().put(&session))?
+                            .header("Content-Range", &format!("bytes */{total}"))
+                            .send_empty()
+                            .answer()
                         {
                             // A 308 here says how far it got, read below like any other.
                             break Ok(r);
@@ -718,7 +776,7 @@ impl Drive {
                     }
                 }
             }?;
-            match answer.status() {
+            match answer.status().as_u16() {
                 308 => {
                     at = received(&answer);
                     progress(at);
@@ -726,7 +784,7 @@ impl Drive {
                 200 | 201 => {
                     progress(total);
                     let v: Value = answer
-                        .into_json()
+                        .json()
                         .map_err(|e| Error(format!("{PRODUCT} upload: {e}")))?;
                     return Ok(remote(&v));
                 }
@@ -737,8 +795,8 @@ impl Drive {
 }
 
 /// From a 308's `Range: bytes=0-N`, how many bytes Drive has.
-fn received(r: &ureq::Response) -> u64 {
-    r.header("Range")
+fn received(r: &Response) -> u64 {
+    r.header_str("Range")
         .and_then(|h| h.rsplit('-').next())
         .and_then(|n| n.trim().parse::<u64>().ok())
         .map_or(0, |n| n + 1)

@@ -3,16 +3,19 @@
 
 import { Fragment, useEffect, useRef } from 'react';
 import { Sparkles } from 'lucide-react';
-import { PHOTO_BY_ID } from '../data/dummy';
+import { PHOTO_BY_ID } from '../data/shoot';
 import { useLibrary, verdictOf } from '../store/library';
 import { PhotoView } from './PhotoView';
 import { useChanged } from './motion';
+import { FlagMenu } from './Flags';
+import type { Verdict } from '../domain/types';
 
 const SPAN = 40;
 
 /** `upNext`: Keepers first is on, so a mark after the open Photo says where the re-ordered
- * frames start; `moved` rings the ones that just moved up. */
-export function Filmstrip({ order, pos, stackIds = [], upNext = false, moved, open }: { order: string[]; pos: number; stackIds?: string[]; upNext?: boolean; moved?: Set<string>; open: (id: string) => void }) {
+ * frames start; `moved` rings the ones that just moved up. `onFlag` gives each frame a
+ * right-click flag menu (`onRemove` adds Remove from Library to it). */
+export function Filmstrip({ order, pos, stackIds = [], upNext = false, moved, open, onFlag, onRemove }: { order: string[]; pos: number; stackIds?: string[]; upNext?: boolean; moved?: Set<string>; open: (id: string) => void; onFlag?: (id: string, v: Verdict) => void; onRemove?: (id: string) => void }) {
   const { state } = useLibrary();
   const ref = useRef<HTMLDivElement>(null);
   const ids = order.slice(Math.max(0, pos - SPAN), pos + SPAN + 1);
@@ -28,11 +31,18 @@ export function Filmstrip({ order, pos, stackIds = [], upNext = false, moved, op
         // Every Stack's frames sit on one band, as in the grid; the open Photo's Stack is underlined.
         const stk = s.stackId ? ['stk', PHOTO_BY_ID[ids[i - 1]]?.stackId !== s.stackId && 'stk-first', PHOTO_BY_ID[ids[i + 1]]?.stackId !== s.stackId && 'stk-last'] : [];
         const cls = [id === order[pos] && 'on', stackIds.includes(id) && 'in-stack', v === 'reject' && 'rejected', moved?.has(id) && 'moved-up', ...stk].filter(Boolean).join(' ');
-        const thumb = (
-          <button key={id} className={cls} onClick={() => open(id)} aria-label={`${s.file}, ${s.reason}`}>
+        const button = (
+          <button key={id} className={cls} onClick={() => open(id)} aria-label={`${s.file}, ${s.reason}`} data-testid={`film-${id}`}>
             <PhotoView photo={s} size="tile" edits style={{ width: '100%', height: '100%', borderRadius: 0 }} />
             <PickDot on={v === 'pick'} />
           </button>
+        );
+        const thumb = onFlag ? (
+          <FlagMenu key={id} v={v} onSet={(x) => onFlag(id, x)} onRemove={onRemove && (() => onRemove(id))}>
+            {button}
+          </FlagMenu>
+        ) : (
+          button
         );
         if (!upNext || id !== order[pos] || pos === order.length - 1) return thumb;
         return (

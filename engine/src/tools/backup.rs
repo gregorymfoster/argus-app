@@ -67,6 +67,42 @@ pub(super) fn specs() -> Vec<ToolSpec> {
             read_only: false,
         },
         ToolSpec {
+            name: "free_up_space",
+            description: "Free disk on this Mac: remove originals whose copy in a Google Drive Backup place checks out against Drive right now (same size and MD5, not in the bin). Their Photos keep previews, Verdicts and Recipes; the original downloads back when Edit, Export or Denoise needs it. Only originals copied into the Library; nothing in Drive is touched. photo_ids or shoot_id (default every Photo). On the Queue; returns the job.",
+            input_schema: json!({ "type": "object", "properties": {
+                "photo_ids": { "type": "array", "items": { "type": "integer" } },
+                "shoot_id": { "type": "integer" } } }),
+            read_only: false,
+        },
+        ToolSpec {
+            name: "download_originals",
+            description: "Bring cloud originals (kept only in Google Drive) back to this Mac, each checked against the Photo's own hash before it takes its place. photo_ids or shoot_id (default every cloud original). On the Queue ahead of other work, progress in MB; returns the job.",
+            input_schema: json!({ "type": "object", "properties": {
+                "photo_ids": { "type": "array", "items": { "type": "integer" } },
+                "shoot_id": { "type": "integer" } } }),
+            read_only: false,
+        },
+        ToolSpec {
+            name: "set_keep_originals",
+            description: "Choose which originals stay on this Mac once a Google Drive place holds them: keep \"all\" (default), \"limit\" with limit_bytes (the most recently used originals up to that size stay; the rest live only in Drive, freed in the background), or \"previews\" (every original Drive holds leaves). Queues the first free at once.",
+            input_schema: json!({ "type": "object", "required": ["keep"], "properties": {
+                "keep": { "type": "string", "enum": ["all", "limit", "previews"] },
+                "limit_bytes": { "type": "integer", "minimum": 0 } } }),
+            read_only: false,
+        },
+        ToolSpec {
+            name: "touch_original",
+            description: "Note that the person is using this Photo's original now (opened it in Edit), so the space limit on originals keeps it on this Mac.",
+            input_schema: json!({ "type": "object", "required": ["photo_id"], "properties": { "photo_id": { "type": "integer" } } }),
+            read_only: false,
+        },
+        ToolSpec {
+            name: "cloud_originals",
+            description: "Originals kept only in Google Drive: how many, the disk they freed, their Photo ids, how many more could be freed now (on this Mac and checked in a Drive place), the keep setting (set_keep_originals) and how many it would free next.",
+            input_schema: json!({ "type": "object", "properties": {} }),
+            read_only: true,
+        },
+        ToolSpec {
             name: "run_backup",
             description: "Back the Library up now, on the Queue (progress and ETA in list_jobs). id: one place (default every connected place that copies). shoot_id: only that Shoot's originals plus the database (Finish Shoot). verify: re-read every file in the copy and check it instead. Returns the queued jobs.",
             input_schema: json!({ "type": "object", "properties": {
@@ -193,6 +229,7 @@ impl Tools {
                     "photos": lib.photo_count()?,
                     "two_copies": lib.photos_backed_up(2)?,
                     "one_copy": lib.photos_backed_up(1)?,
+                    "cloud": lib.cloud_summary()?,
                 }))
             }
             "find_backup_places" => {
@@ -282,6 +319,46 @@ impl Tools {
             "run_backup" => {
                 let a: RunBackup = parse(args)?;
                 one(queue_backups(&mut lib, &a)?)
+            }
+            "free_up_space" | "download_originals" => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct A {
+                    photo_ids: Option<Vec<i64>>,
+                    shoot_id: Option<ShootId>,
+                }
+                let a: A = parse(args)?;
+                let mut job = json!({});
+                match (a.photo_ids, a.shoot_id) {
+                    (Some(p), _) => job["photo_ids"] = json!(p),
+                    (None, Some(s)) => job["shoot_id"] = json!(s),
+                    (None, None) => {}
+                }
+                let (job_id, created) = jobs::enqueue(&mut lib, name, &job, None, None)?;
+                one(json!({ "job_id": job_id, "queued": created }))
+            }
+            "cloud_originals" => {
+                let ids: Vec<i64> = lib.cloud_photos()?.into_iter().collect();
+                let mut summary = serde_json::to_value(lib.cloud_summary()?)
+                    .map_err(|e| Error(format!("cloud_originals: {e}")))?;
+                summary["photo_ids"] = json!(ids);
+                summary["keep"] = to_json(lib.keep_originals()?)?;
+                summary["to_free"] = json!(lib.originals_to_free()?.len());
+                one(summary)
+            }
+            "set_keep_originals" => {
+                let k: crate::library::KeepOriginals = parse(args)?;
+                lib.set_keep_originals(k)?;
+                // Start at once rather than at the next few-minute look.
+                let queued = jobs::queue_due_cloud(&mut lib)?;
+                one(json!({ "keep": k, "queued": queued }))
+            }
+            "touch_original" => {
+                let id = args["photo_id"]
+                    .as_i64()
+                    .ok_or_else(|| Error("touch_original needs photo_id".into()))?;
+                lib.touch_original(id)?;
+                one(json!({ "photo_id": id }))
             }
             other => Err(unknown_tool(other)),
         }

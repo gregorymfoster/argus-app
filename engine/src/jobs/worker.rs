@@ -29,6 +29,29 @@ pub fn queue_due_compression(lib: &mut Library) -> Result<bool> {
     Ok(true)
 }
 
+/// Queue a `free_up_space` job for originals past the space limit on this Mac (ADR 0022),
+/// unless one is already queued or running.
+pub fn queue_due_cloud(lib: &mut Library) -> Result<usize> {
+    let mut ids = lib.originals_to_free()?;
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    for status in [JobStatus::Queued, JobStatus::Running] {
+        if !lib.jobs(Some(status), Some("free_up_space"), 1)?.is_empty() {
+            return Ok(0);
+        }
+    }
+    ids.truncate(crate::library::AUTO_BATCH);
+    enqueue(
+        lib,
+        "free_up_space",
+        &json!({ "photo_ids": ids, "auto": true }),
+        None,
+        None,
+    )?;
+    Ok(ids.len())
+}
+
 /// What one round of the queue did ([`Rounds::tick`]).
 #[derive(Debug)]
 pub enum Tick {
@@ -91,6 +114,10 @@ impl Rounds {
             // Old RAWs get compressed on disk in the background, a pass a day (ADR 0021).
             if let Err(e) = queue_due_compression(&mut lib) {
                 crate::logs::note(&format!("argus compress: {e}"));
+            }
+            // Originals past the space limit move to Google Drive only (ADR 0022).
+            if let Err(e) = queue_due_cloud(&mut lib) {
+                crate::logs::note(&format!("argus cloud originals: {e}"));
             }
             // A job another Argus process left running when it died (`argus work` killed
             // while the app goes on): queued again, not stuck as running.

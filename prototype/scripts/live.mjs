@@ -178,11 +178,17 @@ try {
     throw new Error(`${step}: ${why}. Row: ${row}. Tasks: ${tasks}. Jobs: ${jobs}. Shot: out/shots/live-fail-${step}.png`);
   };
   const state = async (id) => (await api(`/api/photos?shoot_id=${shoot.id}`)).find((x) => x.id === id);
+  // The page says when it's idle (data/live.ts: no write queued, no engine call in flight);
+  // up to 10 s, then the check runs anyway and reports what it reads.
+  const idle = async () => {
+    for (const t0 = Date.now(); !(await p.evaluate(() => window.__argusIdle?.() ?? true).catch(() => true)) && Date.now() - t0 < 10000; ) await p.waitForTimeout(100);
+  };
   // After a key or click: the pause a person would take, then keep asking until `ok` holds or
   // 10 s pass, instead of reading once after a fixed pause (those lost races under ui-gate's
   // load, 2026-11-02). The check that follows reads again and reports what it found.
   const settle = async (ms, ok) => {
     await p.waitForTimeout(ms);
+    await idle();
     for (const t0 = Date.now(); !(await ok().catch(() => false)) && Date.now() - t0 < 10000; ) await p.waitForTimeout(150);
   };
   // A screen read right after an action: ask again for up to `ms` until it holds, so a close

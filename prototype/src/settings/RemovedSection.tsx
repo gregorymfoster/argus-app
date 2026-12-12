@@ -6,7 +6,7 @@ import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { emptyRemoved, listRemoved, restoreRemoved, type Removal } from '../data/remove';
 import { openShoot } from '../data/live';
-import { SHOOT } from '../data/dummy';
+import { SHOOT } from '../data/shoot';
 import { errorText } from '../data/errors';
 
 export function RemovedSection() {

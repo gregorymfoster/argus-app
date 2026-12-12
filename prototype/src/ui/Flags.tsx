@@ -1,9 +1,11 @@
 // Lightroom-style flags: a Pick flag and a Reject cross. Flags stick: Pick on a Picked Photo keeps
 // it Picked (Greg, 2026-11-01); U or Unflagged clears.
 
-import { Flag, X } from 'lucide-react';
+import type { ReactNode } from 'react';
+import { CircleSlash, Flag, Trash2, X } from 'lucide-react';
 import type { Verdict } from '../domain/types';
-import { Tip, VERDICT_LABEL } from './kit';
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from '@/components/ui/menu';
+import { MenuKeys, Tip, VERDICT_LABEL } from './kit';
 import { useChanged } from './motion';
 
 export function FlagButtons({ v, onSet, size = 'sm' }: { v: Verdict | null; onSet: (v: Verdict) => void; size?: 'sm' | 'lg' }) {
@@ -44,5 +46,35 @@ export function VerdictChip({ v, you }: { v: Verdict | null; you?: boolean }) {
       <span className="label">{VERDICT_LABEL[v]}</span>
       {you && <span className="you">· you</span>}
     </span>
+  );
+}
+
+/** A Photo's right-click menu: Pick, Reject, Unflag and, when `onRemove` is given, Remove from
+ * Library, with the same keys as everywhere else (Z, X, U). Edit's photo, filmstrip and Picks rail
+ * use it, so a frame can be culled without leaving Edit (Greg, 2026-12-12). */
+export function FlagMenu({ v, onSet, onRemove, children }: { v: Verdict | null; onSet: (v: Verdict) => void; onRemove?: () => void; children: ReactNode }) {
+  return (
+    <ContextMenu>
+      <ContextMenuTrigger asChild>{children}</ContextMenuTrigger>
+      <ContextMenuContent data-testid="flag-menu">
+        <ContextMenuItem onSelect={() => onSet('pick')} disabled={v === 'pick'} data-testid="flag-menu-pick">
+          <Flag size={13} /> Pick <MenuKeys keys={['Z']} />
+        </ContextMenuItem>
+        <ContextMenuItem onSelect={() => onSet('reject')} disabled={v === 'reject'} data-testid="flag-menu-reject">
+          <X size={13} /> Reject <MenuKeys keys={['X']} />
+        </ContextMenuItem>
+        <ContextMenuItem onSelect={() => onSet('unflagged')} disabled={v !== 'pick' && v !== 'reject'} data-testid="flag-menu-unflag">
+          <CircleSlash size={13} /> Unflag <MenuKeys keys={['U']} />
+        </ContextMenuItem>
+        {onRemove && (
+          <>
+            <ContextMenuSeparator />
+            <ContextMenuItem onSelect={onRemove} data-testid="flag-menu-remove">
+              <Trash2 size={13} /> Remove from Library…
+            </ContextMenuItem>
+          </>
+        )}
+      </ContextMenuContent>
+    </ContextMenu>
   );
 }

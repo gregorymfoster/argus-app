@@ -4,6 +4,7 @@
 //! See ADR 0011.
 
 use super::import::{frames, kind_of, walk, write_preview, ImportFailure};
+use super::Original;
 use super::{
     db_err, store_path, Library, PhotoId, CACHE_DIR, DB_FILE, ORIGINALS_DIR, PREVIEWS_DIR,
 };
@@ -63,6 +64,8 @@ pub struct Storage {
     /// Photos whose original can't be found right now (moved, deleted, or on a disk that
     /// isn't connected). Previews still work; relink with `relink_originals`.
     pub missing: i64,
+    /// Cloud originals: kept only in a Google Drive Backup place, not on this Mac (ADR 0022).
+    pub in_drive: Usage,
     pub previews: Usage,
     /// Safe to clear at any time: rebuildable files and previews no Photo uses.
     pub cache: Usage,
@@ -265,17 +268,25 @@ impl Library {
     pub fn storage(&self) -> Result<Storage> {
         let mut elsewhere = Usage::default();
         let mut missing = 0;
+        let mut in_drive = Usage::default();
+        let cloud = self.cloud_photos()?;
         let mut q = self
             .db
-            .prepare("SELECT path, bytes FROM photos")
+            .prepare("SELECT path, bytes, id FROM photos")
             .map_err(db_err)?;
         let rows = q
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })
             .map_err(db_err)?;
         let mut photos = 0;
         let mut folders: HashMap<PathBuf, usize> = HashMap::new();
         for row in rows {
-            let (stored, bytes) = row.map_err(db_err)?;
+            let (stored, bytes, id) = row.map_err(db_err)?;
             photos += 1;
             let path = self.resolve(&stored);
             if Path::new(&stored).is_absolute() {
@@ -287,8 +298,13 @@ impl Library {
                     files: 1,
                 });
             }
-            if !path.is_file() {
-                missing += 1;
+            match Original::of(&path, cloud.contains(&id)) {
+                Original::Here(_) => {}
+                Original::InDrive => in_drive.add(Usage {
+                    bytes: bytes as u64,
+                    files: 1,
+                }),
+                Original::Missing(_) => missing += 1,
             }
         }
         let mut cache = usage(&self.root.join(CACHE_DIR));
@@ -325,6 +341,7 @@ impl Library {
             originals_in_library: usage(&self.root.join(ORIGINALS_DIR)),
             originals_elsewhere: elsewhere,
             missing,
+            in_drive,
             previews,
             cache,
             database,
@@ -354,10 +371,16 @@ impl Library {
 
     /// Photos whose original isn't where the Library expects it.
     pub fn missing_originals(&self) -> Result<Vec<MissingOriginal>> {
+        let cloud = self.cloud_photos()?;
         Ok(self
             .originals()?
             .into_iter()
-            .filter(|(_, stored, ..)| !self.resolve(stored).is_file())
+            .filter(|(id, stored, ..)| {
+                matches!(
+                    Original::of(&self.resolve(stored), cloud.contains(id)),
+                    Original::Missing(_)
+                )
+            })
             .map(|(id, stored, file_name, _)| MissingOriginal {
                 photo_id: id,
                 file_name,

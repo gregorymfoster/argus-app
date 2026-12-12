@@ -22,7 +22,7 @@ impl Analyzer for Noise {
         if input.photo.kind != "raw" {
             return Ok(Fact::json(serde_json::Value::Null));
         }
-        let raw = crate::decode(std::path::Path::new(&input.photo.path))?;
+        let raw = crate::decode(&input.photo.original_file()?)?;
         let model = crate::noise::measure(&raw);
         Ok(Fact::json(
             serde_json::to_value(model).expect("noise serialises"),

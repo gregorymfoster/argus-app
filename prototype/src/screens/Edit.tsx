@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { useHotkeys } from '@/ui/hotkeys';
 import { Bandage, Copy, Crop as CropIcon, History, Layers, SlidersHorizontal, SquareDashedMousePointer } from 'lucide-react';
-import { PHOTOS, PHOTO_BY_ID } from '../data/dummy';
-import type { Crop, LocalAdjust, NumKey, Recipe, Spot, Version } from '../domain/types';
-import { fmt, recipeOf, useLibrary } from '../store/library';
+import { PHOTOS, PHOTO_BY_ID } from '../data/shoot';
+import type { Crop, LocalAdjust, NumKey, Recipe, Spot, Verdict, Version } from '../domain/types';
+import { fmt, recipeOf, useLibrary, verdictOf } from '../store/library';
 import { go, routeNow } from '../router';
 import { SidePanel } from '../ui/SidePanel';
 import { LIVE, focusPhoto } from '../data/live';
@@ -18,7 +18,9 @@ import { picksOf } from '../data/modes';
 import { ApplyLook, ApplyLookOffer, useOfferCount } from '../ui/ApplyLook';
 import { Framing } from '../ui/Framing';
 import { cancelTakes, dismissSuggestion, requestSuggestions, useQueue, useSuggestionImage, useSuggestions, useTakesProgress } from '../data/suggestions';
-import { Kbd, Tip, ESC_OUTSIDE_DIALOGS } from '../ui/kit';
+import { Kbd, Tip, ESC_OUTSIDE_DIALOGS, VERDICT_HOTKEYS, VERDICT_KEYS } from '../ui/kit';
+import { FlagMenu } from '../ui/Flags';
+import { askRemove } from '../ui/Remove';
 import { ToolStrip } from '../ui/Develop';
 import { autoAction, fixesLine } from '../data/auto';
 import { PresetsPanel } from '../ui/Presets';
@@ -36,6 +38,8 @@ import { sideways, useRotateKeys } from '../ui/rotate';
 import { useCreatePresetKey } from '../ui/CreatePreset';
 import { brushRadius, useDepth, type Refine } from '../ui/LensBlur';
 import { errorText } from '../data/errors';
+import { DriveDownloadBar } from '../ui/DriveDownload';
+import { useDownload } from '../data/cloud';
 
 // Every slider's panel name, so a take's diff says "Clarity" and "Vignette midpoint", not the Recipe key.
 const SLIDERS = [...GLOBAL, ...EFFECTS, ...VIGNETTE, ...GRAIN, ...DENOISE, ...SHARPEN, ...NOISE, ...COLOR_NOISE, ...DEFRINGE, ...LENS];
@@ -136,11 +140,34 @@ export function EditScreen({ id }: { id: string }) {
     t!.blur();
     return false;
   };
+  // Cull from Edit, as in Lightroom's Develop (Greg, 2026-12-12: "I'm unable to cull from the edit
+  // window"): Z or P Picks, X Rejects, U clears, and a right-click on the photo, filmstrip or Picks
+  // rail does the same. A Pick that stops being one drops out of the Picks, so Edit moves on to the
+  // next Pick rather than falling back to the whole Shoot.
+  const leavePicks = (id: string) => {
+    if (!onPick || id !== p.id) return;
+    const next = picks[pos + 1] ?? picks[pos - 1];
+    if (next) go({ name: 'edit', id: next });
+  };
+  const flag = (id: string, v: Verdict) => {
+    if (verdictOf(state, id) === v || (v === 'unflagged' && !verdictOf(state, id))) return;
+    dispatch({ type: 'verdict/set', id, verdict: v, by: 'you' });
+    const file = PHOTO_BY_ID[id]?.file ?? 'the Photo';
+    dispatch({ type: 'toast', text: `${v === 'pick' ? 'Picked' : v === 'reject' ? 'Rejected' : 'Unflagged'} ${file}. ⌘Z undoes it.` });
+    if (v !== 'pick') leavePicks(id);
+  };
+  const remove = (id: string) => {
+    const next = id !== p.id ? null : order[pos + 1] ?? order[pos - 1];
+    askRemove({ photos: [id], after: () => id === p.id && go(next ? { name: 'edit', id: next } : { name: 'cull' }) });
+  };
+  useHotkeys(VERDICT_HOTKEYS, (e) => flag(p.id, VERDICT_KEYS[e.key.toLowerCase()]), [p.id, pos, onPick, state]);
   useHotkeys('mod+right', () => step(1), { preventDefault: true }, [pos, onPick, order.length]);
   useHotkeys('mod+left', () => step(-1), { preventDefault: true }, [pos, onPick, order.length]);
   useHotkeys('right', (e) => !arrowsTaken(e) && (e.preventDefault(), step(1)), [pos, onPick, order.length]);
   useHotkeys('left', (e) => !arrowsTaken(e) && (e.preventDefault(), step(-1)), [pos, onPick, order.length]);
   const recipe = recipeOf(state, p.id);
+  // A cloud original downloads from Google Drive first; renders wait for it.
+  const dl = useDownload(p.id);
   // Which tool the strip has open: Edit, Crop, Masking, Presets, History (design pass v2).
   const [tab, setTab] = useState('edit');
   const versions = useVersions(p.id, tab, state.versions[p.id] ?? []);
@@ -280,7 +307,7 @@ export function EditScreen({ id }: { id: string }) {
   useEffect(() => setFramingOpen(false), [p.id]);
   useHotkeys('mod+alt+r', (e) => (e.preventDefault(), setFramingOpen(true)), [p.id]);
   useHotkeys('g', back);
-  useHotkeys('escape', () => (rulerOut() ? setRuler(false) : brush ? setBrush(false) : refine !== 'off' ? setRefine('off') : depthView ? setDepthView(false) : tab === 'heal' && selSpot ? setSelSpot(null) : back()), ESC_OUTSIDE_DIALOGS, [brush, state.look, tab, selSpot, refine, depthView]);
+  useHotkeys('escape', () => (dl.waiting && dl.state === 'downloading' ? dl.stop() : rulerOut() ? setRuler(false) : brush ? setBrush(false) : refine !== 'off' ? setRefine('off') : depthView ? setDepthView(false) : tab === 'heal' && selSpot ? setSelSpot(null) : back()), ESC_OUTSIDE_DIALOGS, [brush, state.look, tab, selSpot, refine, depthView, dl.waiting, dl.state]);
   // Saved by the store as one batch (live: one engine batch), so ⌘Z undoes it.
   const restore = (v: Version) => dispatch({ type: 'recipe/set', id: p.id, recipe: v.recipe, label: `Restored v${v.n}`, by: 'you' });
   useSettingsKeys(p.id, []);
@@ -343,7 +370,7 @@ export function EditScreen({ id }: { id: string }) {
   // upright, where its handles and brush land true.
   const uprightMasks = tab === 'masking' && !!recipe.crop?.turns;
   if (tab === 'heal' || wholeFrame || uprightMasks) live = { ...live, crop: undefined };
-  const render = useLiveRender(p.id, loaded ? live : null, LIVE);
+  const render = useLiveRender(p.id, loaded ? live : null, LIVE && !dl.waiting);
   const depth = useDepth(p.id, recipe.lensBlur, lensOn);
   const engineMasks = useEngineMasks(p.id, recipe.local, LIVE && (masks || brush || tab === 'masking'), uprightMasks);
   const selLocal = tab === 'masking' ? recipe.local.find((l) => l.id === selMask) : undefined;
@@ -362,7 +389,7 @@ export function EditScreen({ id }: { id: string }) {
   const painting = lensOn && refine !== 'off';
   const zp = useZoomPan({ photoKey: p.id, natural: longEdge(p), click: !brush && !painting && tab !== 'crop' && tab !== 'heal' });
   const need = useNeed(zp.z);
-  const detail = useDetailRender(p.id, live, need, 1536, longEdge(p), LIVE && loaded && !take && !before);
+  const detail = useDetailRender(p.id, live, need, 1536, longEdge(p), LIVE && loaded && !take && !before && !dl.waiting);
 
   const at = (e: React.PointerEvent) => {
     const b = (e.currentTarget as HTMLElement).getBoundingClientRect();
@@ -522,7 +549,7 @@ export function EditScreen({ id }: { id: string }) {
 
   return (
     <>
-      {onPick && <PicksRail open={p.id} />}
+      {onPick && <PicksRail open={p.id} onFlag={flag} onRemove={remove} />}
       <main className="panel main" style={{ flexDirection: 'column' }}>
         <header className="panel-head toolbar" data-testid="edit-head">
           {/* Stands in for the Picks rail when it's hidden (a narrow window, or a Photo that isn't a Pick). */}
@@ -552,7 +579,9 @@ export function EditScreen({ id }: { id: string }) {
             </Button>
           </Framing>
         </header>
+        <FlagMenu v={verdictOf(state, p.id)} onSet={(v) => flag(p.id, v)} onRemove={() => remove(p.id)}>
         <div className="stage" data-testid="edit-stage" {...zp.stageProps}>
+          <DriveDownloadBar dl={dl} file={p.file} />
           <div className="stage-fit"><PhotoView photo={p} size="full" recipe={view && !before ? view.recipe : live} look={state.look} original={before && !view} rendered={view ? (before ? render.url : viewUrl) : (detail.url ?? render.url)} engineMasks={view ? undefined : engineMasks} showMasks={(masks || brush || tab === 'masking') && !before && !view} maskFocus={tab === 'masking' && selMask && !masks ? selMask : null} className={brush || painting ? 'brushing' : ''} {...(brush ? brushHandlers : refineHandlers)}>
             {before && !view && <span className="compare-flag">Before</span>}
             {view && <span className="compare-flag" data-testid="previewing">{before ? 'Your edit' : `Previewing · ${view.title}`}</span>}
@@ -616,7 +645,8 @@ export function EditScreen({ id }: { id: string }) {
           </PhotoView></div>
           <ZoomReadout z={zp.z} loading={detail.loading} />
         </div>
-        <Filmstrip order={order} pos={pos} open={(n) => go({ name: 'edit', id: n })} />
+        </FlagMenu>
+        <Filmstrip order={order} pos={pos} open={(n) => go({ name: 'edit', id: n })} onFlag={flag} onRemove={remove} />
       </main>
       <SidePanel label="Edit" strip={strip}>
         {controls}

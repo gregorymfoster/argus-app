@@ -34,6 +34,45 @@ await check('smoke-edit-arrow-keys', async () => {
   await ctx.close();
 });
 
+// Cull from Edit, as in Lightroom's Develop (Greg, 2026-12-12): Z Picks, X Rejects, U clears, and a
+// right-click on the photo or filmstrip does the same. Rejecting a Pick moves on to the next Pick.
+await check('smoke-edit-cull', async () => {
+  const { p, ctx } = await page('#/edit/p15');
+  await p.getByTestId('edit-stage').waitFor();
+  const at = () => p.evaluate(() => location.hash);
+  // p15 is a Pick in the dummy Library.
+  await p.getByTestId('pick-row-p15').waitFor({ timeout: 3000 });
+  await p.keyboard.press('x');
+  await p.getByText(/Rejected .*⌘Z undoes it/).first().waitFor({ timeout: 3000 });
+  await settled(p, 300, async () => {
+    if (await p.getByTestId('pick-row-p15').count()) throw new Error('p15 stayed in the Picks rail after X');
+    if ((await at()) === '#/edit/p15') throw new Error('Rejecting the open Pick did not move on to the next Pick');
+  });
+  // Right-click the photo: the flag menu, and Reject from it.
+  const here = (await at()).replace('#/edit/', '');
+  await p.getByTestId('edit-stage').click({ button: 'right' });
+  await p.getByTestId('flag-menu').waitFor({ timeout: 3000 });
+  await p.screenshot({ path: `${out}/edit-flag-menu.png` });
+  await p.getByTestId('flag-menu-reject').click();
+  await settled(p, 300, async () => {
+    if (await p.getByTestId(`pick-row-${here}`).count()) throw new Error(`${here} stayed a Pick after Reject from the menu`);
+  });
+  // ⌘Z brings it back.
+  await p.keyboard.press(process.platform === 'darwin' ? 'Meta+z' : 'Control+z');
+  await p.getByTestId(`pick-row-${here}`).waitFor({ timeout: 3000 });
+  // Z on a Photo that isn't a Pick Picks it.
+  await p.evaluate(() => (location.hash = '#/edit/p15'));
+  await p.getByTestId('edit-stage').waitFor();
+  await p.keyboard.press('z');
+  await p.getByText(/Picked .*⌘Z undoes it/).first().waitFor({ timeout: 3000 });
+  await p.getByTestId('pick-row-p15').waitFor({ timeout: 3000 });
+  // A frame in the filmstrip has the same menu.
+  await p.locator('[data-testid^="film-"]').first().click({ button: 'right' });
+  await p.getByTestId('flag-menu-pick').waitFor({ timeout: 3000 });
+  await p.keyboard.press('Escape');
+  await ctx.close();
+});
+
 await check('smoke-apply-look', async () => {
   const { p, ctx } = await page('#/edit/p15');
   await p.getByRole('slider', { name: 'Temp' }).first().focus();
@@ -285,7 +324,24 @@ await check('smoke-zoom-pan', async () => {
   const sel = '[data-testid=edit-stage] .stage-fit > .photo';
   const readout = async () => (await p.getByTestId('zoom-readout').textContent()).trim();
   const rect = () => p.locator(sel).evaluate((el) => { const r = el.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; });
-  const settle = () => p.waitForTimeout(320);
+  // Settled = the beat a Space tap or click takes to land, then the photo still for 200 ms. The beat
+  // alone read the crop box mid-zoom on a loaded box (ui-gate 2026-12-12: "crop moved -267px while
+  // zoomed, wanted 60").
+  const settle = async () => {
+    await p.waitForTimeout(320);
+    await p.waitForFunction(
+      (sel) => {
+        const r = document.querySelector(sel)?.getBoundingClientRect();
+        if (!r) return false;
+        const k = `${r.left},${r.top},${r.width},${r.height}`;
+        const now = performance.now();
+        if (window.__settleKey !== k) return ((window.__settleKey = k), (window.__settleAt = now), false);
+        return now - window.__settleAt > 200;
+      },
+      sel,
+      { polling: 50, timeout: 10000 },
+    );
+  };
   const fire = (type, init) =>
     p.locator('[data-testid=edit-stage]').evaluate((el, [type, init]) => {
       const e = type === 'wheel' ? new WheelEvent('wheel', { bubbles: true, cancelable: true, ...init }) : Object.assign(new Event(type, { bubbles: true, cancelable: true }), init);
@@ -382,8 +438,15 @@ await check('smoke-zoom-pan', async () => {
   await p.getByRole('tab', { name: 'Crop' }).click();
   await p.getByRole('radio', { name: '4:5' }).click();
   await p.getByTestId('zoom-fit').click();
-  await settle();
+  await settled(p, 0, async () => {
+    if ((await readout()) !== 'Fit') throw new Error('Fit did not land');
+  });
   await p.keyboard.press('Space');
+  // Read the crop box only once the zoom has landed: on a loaded box Space's zoom can arrive after
+  // the beat (ui-gate 2026-12-12: "crop moved -754px while zoomed, wanted 60").
+  await settled(p, 0, async () => {
+    if ((await readout()) !== '100%') throw new Error(`Space from Fit left ${await readout()}`);
+  });
   await settle();
   const shade = p.locator('.crop-shade');
   const s0 = await shade.boundingBox();

@@ -21,11 +21,13 @@
 (*   Rename   export.rs put: std::fs::rename(tmp, path)                    *)
 (*   Finish   tools/exports.rs: Library::finish_run_item                   *)
 (*   End      jobs/resume.rs resume_export / end_run(id, false)            *)
-(*   Stop     jobs/resume.rs: job cancelled -> Library::end_run(id, true)  *)
+(*   Stop     tools/exports.rs run_export: stop() between Photos ->        *)
+(*            jobs/resume.rs Library::end_run(id, true)                    *)
 (*            -> export::clear_unfinished on each claimed, unfinished name *)
 (*   Crash    the process dies (lid, quit, crash): local state is lost     *)
-(*   Restart  jobs/resume.rs queue_orphaned_runs -> resume_export, which   *)
-(*            calls export_photos for every Photo of the run, in order     *)
+(*   Restart  jobs/resume.rs queue_orphaned_runs -> resume_export ->       *)
+(*            tools/exports.rs run_export, which calls export_photos for   *)
+(*            every Photo of the run, in order                             *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
@@ -41,7 +43,7 @@ Exts   == 1..E
 Slots  == 1..S
 
 (* What a name on disk holds. "empty" is a claimed name not written yet;   *)
-(* "partial" a file half written; "foreign" a file Argus did not write    *)
+(* "partial" a file half written; "foreign" a file Argus did not write     *)
 (* (the person's own).                                                     *)
 FileStates == {"absent", "empty", "partial", "whole", "foreign"}
 TmpStates  == {"absent", "partial", "full"}
@@ -102,21 +104,21 @@ Top ==
                ELSE /\ pc' = "intent" /\ slot' = 1 /\ e' = 1 /\ claimed' = {}
                     /\ UNCHANGED <<file, tmp, item, run, up, i, crashes>>
 
-(* claim_again's reuse: open each missing file, keep what is there. *)
+(* claim_again's reuse: open each missing file, keep what is there.        *)
 Reopen ==
     /\ up /\ pc = "reopen"
     /\ file' = [file EXCEPT ![i][slot][e] = IF @ = "absent" THEN "empty" ELSE @]
     /\ IF e = E THEN pc' = "record" /\ e' = 0 ELSE e' = e + 1 /\ UNCHANGED pc
     /\ UNCHANGED <<tmp, item, run, up, i, slot, claimed, crashes>>
 
-(* claim: record the name about to be tried, before creating anything. *)
+(* claim: record the name about to be tried, before creating anything.     *)
 Intent ==
     /\ up /\ pc = "intent"
     /\ item' = [item EXCEPT ![i] = [slot |-> slot, st |-> "intent"]]
     /\ pc' = "claim"
     /\ UNCHANGED <<file, tmp, run, up, i, slot, e, claimed, crashes>>
 
-(* claim: create_new on stem(-slot).ext; AlreadyExists moves to Undo. *)
+(* claim: create_new on stem(-slot).ext; AlreadyExists moves to Undo.      *)
 Claim ==
     /\ up /\ pc = "claim"
     /\ IF file[i][slot][e] = "absent"
@@ -127,7 +129,7 @@ Claim ==
             /\ UNCHANGED <<file, claimed, e>>
     /\ UNCHANGED <<tmp, item, run, up, i, slot, crashes>>
 
-(* claim: remove what this try created, then try the next name. *)
+(* claim: remove what this try created, then try the next name.            *)
 Undo ==
     /\ up /\ pc = "undo"
     /\ file' = [file EXCEPT ![i][slot] = [x \in Exts |-> IF x \in claimed THEN "absent" ELSE @[x]]]
@@ -136,14 +138,14 @@ Undo ==
                    ELSE pc' = "intent" /\ slot' = slot + 1 /\ e' = 1
     /\ UNCHANGED <<tmp, item, run, up, i, crashes>>
 
-(* Library::claim_run_item: the row now says the name is claimed. *)
+(* Library::claim_run_item: the row now says the name is claimed.          *)
 Record ==
     /\ up /\ pc = "record"
     /\ item' = [item EXCEPT ![i] = [slot |-> slot, st |-> "claimed"]]
     /\ pc' = "tmp" /\ e' = 1
     /\ UNCHANGED <<file, tmp, run, up, i, slot, claimed, crashes>>
 
-(* put: File::create(tmp) truncates any temporary file left before. *)
+(* put: File::create(tmp) truncates any temporary file left before.        *)
 TmpOpen ==
     /\ up /\ pc = "tmp"
     /\ tmp' = [tmp EXCEPT ![i][slot][e] = "partial"]
@@ -151,14 +153,14 @@ TmpOpen ==
     /\ UNCHANGED file
     /\ UNCHANGED <<item, run, up, i, slot, e, claimed, crashes>>
 
-(* put: write_all + sync_all. *)
+(* put: write_all + sync_all.                                              *)
 TmpFull ==
     /\ up /\ pc = "write"
     /\ tmp' = [tmp EXCEPT ![i][slot][e] = "full"]
     /\ pc' = "rename"
     /\ UNCHANGED <<file, item, run, up, i, slot, e, claimed, crashes>>
 
-(* put: rename(tmp, path), atomic on APFS. *)
+(* put: rename(tmp, path), atomic on APFS.                                 *)
 Rename ==
     /\ up /\ pc = "rename"
     /\ file' = [file EXCEPT ![i][slot][e] = "whole"]
@@ -166,22 +168,22 @@ Rename ==
     /\ IF e = E THEN pc' = "finish" /\ e' = 0 ELSE pc' = "tmp" /\ e' = e + 1
     /\ UNCHANGED <<item, run, up, i, slot, claimed, crashes>>
 
-(* Library::finish_run_item. *)
+(* Library::finish_run_item.                                               *)
 Finish ==
     /\ up /\ pc = "finish"
     /\ item' = [item EXCEPT ![i] = [slot |-> slot, st |-> "done"]]
     /\ pc' = "top" /\ i' = i + 1 /\ slot' = 0
     /\ UNCHANGED <<file, tmp, run, up, e, claimed, crashes>>
 
-(* Library::end_run(id, false). *)
+(* Library::end_run(id, false).                                            *)
 End ==
     /\ up /\ pc = "end"
     /\ run' = "done"
     /\ pc' = "idle"
     /\ UNCHANGED <<file, tmp, item, up, i, slot, e, claimed, crashes>>
 
-(* The person stops the run (the Queue checks between Photos):            *)
-(* end_run(id, true) clears each claimed, unfinished name and its tmp.    *)
+(* The person stops the run (the Queue checks between Photos):             *)
+(* end_run(id, true) clears each claimed, unfinished name and its tmp.     *)
 Unfinished(p) == item[p].st \in {"intent", "claimed"}
 
 Stop ==
@@ -202,7 +204,7 @@ Crash ==
     /\ pc' = "down" /\ slot' = 0 /\ e' = 0 /\ claimed' = {}
     /\ UNCHANGED <<file, tmp, item, run, i>>
 
-(* The next start: queue_orphaned_runs -> resume_export from the first Photo. *)
+(* The next start: queue_orphaned_runs -> resume_export from the first Photo.*)
 Restart ==
     /\ ~up /\ run = "running"
     /\ up' = TRUE
@@ -227,10 +229,10 @@ TypeOK ==
     /\ run \in {"running", "done", "stopped"}
     /\ crashes \in 0..MaxCrashes
 
-(* The person's own file at an export's name is never written over. *)
+(* The person's own file at an export's name is never written over.        *)
 ForeignKept == Foreign => file[1][1][1] = "foreign"
 
-(* Each Photo is in the folder at most once: no DSC1.jpg and DSC1-2.jpg. *)
+(* Each Photo is in the folder at most once: no DSC1.jpg and DSC1-2.jpg.   *)
 OneCopy == \A p \in Photos :
     Cardinality({s \in Slots : \E x \in Exts : file[p][s][x] = "whole"}) <= 1
 
@@ -238,28 +240,28 @@ OneCopy == \A p \in Photos :
 (* finds each file whole under its name or not there yet.                  *)
 NeverHalfWritten == \A p \in Photos, s \in Slots, x \in Exts : file[p][s][x] # "partial"
 
-(* A Photo the run counts as done is whole on disk, every file of it. *)
+(* A Photo the run counts as done is whole on disk, every file of it.      *)
 DoneIsWhole == \A p \in Photos :
     item[p].st = "done" => \A x \in Exts : file[p][item[p].slot][x] = "whole"
 
-(* A finished run exported every Photo. *)
+(* A finished run exported every Photo.                                    *)
 AllExportedWhenDone == run = "done" => \A p \in Photos : item[p].st = "done"
 
-(* A resumed Photo keeps the name an uninterrupted run gives it (never -2). *)
+(* A resumed Photo keeps the name an uninterrupted run gives it (never -2).*)
 FirstFree(p) == IF Foreign /\ p = 1 THEN 2 ELSE 1
 KeepsItsName == \A p \in Photos : item[p].st = "done" => item[p].slot = FirstFree(p)
 
 NoTmp == \A p \in Photos, s \in Slots, x \in Exts : tmp[p][s][x] = "absent"
 NoEmptyName == \A p \in Photos, s \in Slots, x \in Exts : file[p][s][x] # "empty"
 
-(* A finished or stopped run leaves no temporary file behind. *)
+(* A finished or stopped run leaves no temporary file behind.              *)
 NoTmpWhenDone == run = "done" => NoTmp
 NoTmpWhenStopped == run = "stopped" => NoTmp
 
-(* A finished or stopped run leaves no empty, claimed name behind. *)
+(* A finished or stopped run leaves no empty, claimed name behind.         *)
 NoEmptyNameWhenDone == run = "done" => NoEmptyName
 NoEmptyNameWhenStopped == run = "stopped" => NoEmptyName
 
-(* claim never ran out of the names the model gives it (S is big enough). *)
+(* claim never ran out of the names the model gives it (S is big enough).  *)
 NamesSuffice == pc # "overflow"
 =============================================================================

@@ -39,6 +39,7 @@ pub mod google_drive;
 mod google_oauth;
 pub mod google_photos;
 pub mod heal;
+pub mod http;
 pub mod icc;
 pub mod integrity;
 pub mod jobs;
@@ -118,6 +119,9 @@ pub enum ErrorKind {
     /// A model's reply hit its output cap before finishing: one unreadable reply, not a
     /// dead model, so it is worth one more (shorter) try.
     ReplyCutShort,
+    /// The Photo's original is only in Google Drive (a cloud original, ADR 0022): download it
+    /// (`download_originals`) and try again.
+    OriginalInDrive,
 }
 
 impl Error {
@@ -133,6 +137,11 @@ impl Error {
         ))
     }
 
+    /// The original of `file_name` is only in Google Drive.
+    pub fn original_in_drive(file_name: &str) -> Self {
+        Error(format!("the original of {file_name} {IN_DRIVE}"))
+    }
+
     /// Which kind of failure this is (see [`ErrorKind`]).
     pub fn kind(&self) -> ErrorKind {
         let m = self.0.as_str();
@@ -142,6 +151,8 @@ impl Error {
             ErrorKind::DiskFull
         } else if m.contains(CUT_SHORT) {
             ErrorKind::ReplyCutShort
+        } else if m.contains(IN_DRIVE) {
+            ErrorKind::OriginalInDrive
         } else {
             ErrorKind::Other
         }
@@ -149,6 +160,7 @@ impl Error {
 }
 
 const CUT_SHORT: &str = "without finishing";
+const IN_DRIVE: &str = "is in Google Drive; download it first (download_originals)";
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// Colour index of a CFA site: 0 = R, 1 = G, 2 = B.
@@ -731,6 +743,10 @@ mod error_kind_tests {
             crate::library::DISK_FULL
         ));
         assert_eq!(full.kind(), ErrorKind::DiskFull);
+        assert_eq!(
+            Error::original_in_drive("DSC0001.ARW").kind(),
+            ErrorKind::OriginalInDrive
+        );
         assert_eq!(Error("no Photo with id 4".into()).kind(), ErrorKind::Other);
         // Only the bare word is a Stop; a sentence that mentions stopping isn't.
         assert_eq!(

@@ -282,7 +282,7 @@ fn white_balance(lib: &mut Library, a: WhiteBalance, batch: Option<BatchId>) -> 
                         "Photo {id} is a JPEG: Kelvin presets need a RAW; use as_shot, auto or the eyedropper"
                     )));
                 }
-                let raw = crate::decode(std::path::Path::new(&photo.path))?;
+                let raw = crate::decode(&photo.original_file()?)?;
                 let k = wb::as_shot_kelvin(raw.wb, raw.xyz_to_cam).ok_or_else(|| {
                     Error(format!(
                         "can't read the camera's white balance for Photo {id}"

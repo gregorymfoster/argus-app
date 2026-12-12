@@ -2,7 +2,7 @@
 // each mode's progress and where Edit opens. Edit and Export work on the Picks (Greg,
 // 2026-11-01: "Picks only").
 
-import { PHOTOS } from './dummy';
+import { PHOTOS } from './shoot';
 import { onShootChange } from './live';
 import { moments, type Moment } from '../domain/moments';
 import { verdictOf, type State } from '../store/library';

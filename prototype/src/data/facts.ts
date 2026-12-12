@@ -6,7 +6,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { usePoll } from './poll';
 import { call } from './backend';
 import { LIVE, liveShootId } from './live';
-import { PHOTOS } from './dummy';
+import { PHOTOS } from './shoot';
 
 export interface FaceFacts {
   /** Index, left to right. */

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useHotkeys } from '@/ui/hotkeys';
 import { askRemove } from '../ui/Remove';
 import { Award, Flag, Sparkles, X } from 'lucide-react';
-import { PHOTOS, PHOTO_BY_ID, SHOOT, stackOf } from '../data/dummy';
+import { PHOTOS, PHOTO_BY_ID, SHOOT, stackOf } from '../data/shoot';
 import type { Photo, Verdict } from '../domain/types';
 import { starsOf, useLibrary, verdictOf } from '../store/library';
 import { go, takeBack } from '../router';

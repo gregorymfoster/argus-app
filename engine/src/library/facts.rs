@@ -168,7 +168,7 @@ impl Library {
                 r.get(0)
             })
             .map_err(db_err)?;
-        let damage = crate::integrity::check(&crate::decode(std::path::Path::new(&p.path))?);
+        let damage = crate::integrity::check(&crate::decode(&p.original_file()?)?);
         self.note_damage(photo, &hash, damage)?;
         Ok(damage)
     }

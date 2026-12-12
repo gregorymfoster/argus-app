@@ -134,10 +134,10 @@ pub fn download_to(
     use std::io::{Read, Write};
     std::fs::create_dir_all(d).map_err(|e| Error(format!("models folder {}: {e}", d.display())))?;
     let total: u64 = files.iter().map(|f| f.bytes).sum();
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(std::time::Duration::from_secs(20))
-        .timeout_read(std::time::Duration::from_secs(60))
-        .build();
+    let agent = crate::http::agent(|c| {
+        c.timeout_connect(Some(std::time::Duration::from_secs(20)))
+            .timeout_per_read(Some(std::time::Duration::from_secs(60)))
+    });
     let mut before = 0u64;
     for f in files {
         let done = d.join(&f.file);
@@ -155,10 +155,9 @@ pub fn download_to(
             let url = format!("{base}/{}", f.file);
             let mut req = agent.get(&url);
             if have > 0 {
-                req = req.set("Range", &format!("bytes={have}-"));
+                req = req.header("Range", &format!("bytes={have}-"));
             }
-            let resp = req
-                .call()
+            let resp = crate::http::Answer::answer(req.call())
                 .map_err(|e| Error(format!("download {url}: {e}")))?;
             // A server that ignores the Range sends the whole file again.
             if resp.status() != 206 {
@@ -171,7 +170,7 @@ pub fn download_to(
                 .truncate(have == 0)
                 .open(&part)
                 .map_err(|e| Error(format!("{}: {e}", part.display())))?;
-            let mut body = resp.into_reader();
+            let mut body = resp.into_body().into_reader();
             let mut buf = vec![0u8; 1 << 16];
             let mut last = std::time::Instant::now();
             loop {

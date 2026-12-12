@@ -27,7 +27,7 @@ const RULES = {
 };
 
 // Files that draw fake photos for the dummy Library, not UI, so their colors aren't chrome.
-const PAINTERS = new Set(['src/data/dummy.ts', 'src/data/painter.ts', 'src/domain/render.ts']);
+const PAINTERS = new Set(['src/data/demo.ts', 'src/data/painter.ts', 'src/domain/render.ts']);
 // Primitives allowed to write a bare <kbd>: the kit's Kbd itself and the ⌘K palette's footer.
 const KBD_OK = new Set(['src/ui/kit.tsx', 'src/components/ui/command.tsx']);
 

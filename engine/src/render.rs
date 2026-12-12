@@ -69,6 +69,9 @@ pub fn render_in(
     recipe: &Recipe,
     long_edge: Option<usize>,
 ) -> Result<RgbImage> {
+    if photo.original() == crate::library::Original::InDrive {
+        return Err(Error::original_in_drive(&photo.file_name));
+    }
     render_photo(photo, recipe, long_edge, masks_for(lib, photo, recipe))
 }
 
@@ -263,14 +266,24 @@ fn blended(d: &Demosaiced, den: &[f32], amount: f32) -> Result<Demosaiced> {
     })
 }
 
-/// Which RAW (or denoised base) at which size: the file's length and modified time stand in
-/// for its content.
+/// Which RAW (or denoised base) at which size: the file's length, inode and modified time
+/// stand in for its content. A denoised base's modified time moves on every read (it marks
+/// the base recently used for [`crate::denoise::evict`]), so a base goes by its inode
+/// alone: a base is only ever replaced by a rename, which brings a new inode.
 #[derive(PartialEq, Eq, Clone)]
 struct Key {
     path: PathBuf,
     len: u64,
+    inode: u64,
     modified: Option<SystemTime>,
     long_edge: usize,
+}
+
+/// Whether reading the file moves its modified time, so the cache must not key on it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Touched {
+    No,
+    OnRead,
 }
 
 /// Recent RAWs taken through stages 1-3, newest first. Decoding a 61 MP RAW costs ~0.2 s
@@ -283,7 +296,7 @@ const CACHE_BYTES: usize = 160 << 20;
 /// RAW is no bigger than `long_edge`.
 fn demosaiced(path: &Path, long_edge: usize) -> Result<Option<Arc<Demosaiced>>> {
     // Decode outside the lock, so other Photos render meanwhile.
-    cached(path, long_edge, || {
+    cached(path, long_edge, Touched::No, || {
         Ok(Demosaiced::new(&decode(path)?, long_edge))
     })
 }
@@ -291,7 +304,7 @@ fn demosaiced(path: &Path, long_edge: usize) -> Result<Option<Arc<Demosaiced>>> 
 /// The denoised base `file` at the size of a [`demosaiced`] image with long edge
 /// `long_edge` (only `rgb`, `width` and `height` are meaningful).
 fn denoised(file: &Path, width: usize, height: usize) -> Result<Arc<Demosaiced>> {
-    cached(file, width.max(height), || {
+    cached(file, width.max(height), Touched::OnRead, || {
         let rgb = crate::denoise::base_for(file, width, height)?;
         Ok(Some(Demosaiced {
             width,
@@ -310,13 +323,19 @@ fn denoised(file: &Path, width: usize, height: usize) -> Result<Arc<Demosaiced>>
 fn cached(
     path: &Path,
     long_edge: usize,
+    touched: Touched,
     make: impl FnOnce() -> Result<Option<Demosaiced>>,
 ) -> Result<Option<Arc<Demosaiced>>> {
+    use std::os::unix::fs::MetadataExt;
     let meta = std::fs::metadata(path).map_err(|e| Error(format!("{}: {e}", path.display())))?;
     let key = Key {
         path: path.to_path_buf(),
         len: meta.len(),
-        modified: meta.modified().ok(),
+        inode: meta.ino(),
+        modified: match touched {
+            Touched::No => meta.modified().ok(),
+            Touched::OnRead => None,
+        },
         long_edge,
     };
     {
@@ -339,6 +358,7 @@ fn cached(
         .filter(|(k, _)| {
             k.path == key.path
                 && k.len == key.len
+                && k.inode == key.inode
                 && k.modified == key.modified
                 && long_edge > 0
                 && k.long_edge > long_edge

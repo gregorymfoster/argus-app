@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { useHotkeys } from '@/ui/hotkeys';
 import { useKeyEcho } from './ui/motion';
 import { toast } from 'sonner';
-import { PHOTOS, SHOOT } from './data/dummy';
+import { PHOTOS, SHOOT } from './data/shoot';
 import { lastRemovalAt, takeRemovedToast, undoRemoval } from './data/remove';
 import { RemoveDialog, askRemove, showRemoved } from './ui/Remove';
 import { MergeDialog } from './ui/Merge';
@@ -11,7 +11,8 @@ import { ApplyEditHost, askAuto } from './ui/ApplyEdit';
 import { CreatePresetDialog } from './ui/CreatePreset';
 import { AiGuideDialog, openAiGuide } from './ui/AiGuide';
 import { useDamagedWarning } from './data/damaged';
-import { LIVE, inCollection, exportAfterLoad, noteImportFinished, watchImportEnd, importFailureText, importDoneText, takeNoteAfterLoad, refreshLivePhotos, runningImport, takeCullAfterLoad, noteAnalyzeJobs, type AnalyzeJob } from './data/live';
+import { LIVE, inCollection, exportAfterLoad, takeNoteAfterLoad, refreshLivePhotos, takeCullAfterLoad, noteAnalyzeJobs, type AnalyzeJob } from './data/live';
+import { noteImportFinished, watchImportEnd, importFailureText, importDoneText, runningImport } from './data/import';
 import { useJobs } from './data/jobs';
 import { zoom } from './ui/zoom';
 import { runDemoCull, runLiveCull } from './ui/CullRun';

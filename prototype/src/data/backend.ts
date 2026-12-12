@@ -60,8 +60,13 @@ function watch<T>(command: string, run: Promise<T>): Promise<T> {
 }
 
 /** Run an engine command, e.g. `call('photos', { shoot: 1 })`. Rejects with the engine's message. */
+let inFlight = 0;
+/** Engine calls sent and not yet answered (the idle probe in data/live.ts reads it). */
+export const callsInFlight = () => inFlight;
+
 export async function call<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
   const start = performance.now();
+  inFlight++;
   try {
     const out = await watch(command, send<T>(command, args));
     trackCommand(command, args, true, performance.now() - start, out);
@@ -72,6 +77,8 @@ export async function call<T>(command: string, args: Record<string, unknown> = {
     trackCommand(command, args, false, performance.now() - start);
     analytics().error(e, `engine:${command}`);
     throw e;
+  } finally {
+    inFlight--;
   }
 }
 

@@ -7,7 +7,7 @@ import { Columns2, LayoutGrid, SlidersHorizontal, Square } from 'lucide-react';
 import { go } from '../router';
 import { useLibrary } from '../store/library';
 import { cullProgress, currentPass, editTarget, isEdited, picksOf, type Mode } from '../data/modes';
-import { SHOOT } from '../data/dummy';
+import { SHOOT } from '../data/shoot';
 import { Kbd, Tip } from './kit';
 
 export type View = 'grid' | 'loupe' | 'compare' | 'edit';

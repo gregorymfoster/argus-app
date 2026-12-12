@@ -113,19 +113,6 @@ pub fn boost(c: &QueueConfig) -> Option<&'static str> {
     boost_at(c, idle_seconds(), local_hour())
 }
 
-/// The kinds that run a big model (the local LLM, or AI Denoise's minutes per Photo), which
-/// wait for an idle Mac ([`QueueConfig::idle_only`]). The open Photo's always run.
-pub const MODEL_KINDS: &[&str] = &[
-    "suggest",
-    "suggest_shoot",
-    "match_hero",
-    "cull_shoot",
-    "rank_presets",
-    "tag_photos",
-    "denoise",
-    "denoise_full",
-];
-
 /// Which of a process's two workers takes a job. Denoise is long and needs only the RAW, so
 /// it has a lane of its own: previews, the Analyzers and Suggestions for a new Shoot never
 /// sit behind a minute of Denoise, and Denoise never sits behind a Shoot's Suggestions
@@ -142,22 +129,16 @@ pub enum Lane {
     Side,
 }
 
-/// The kinds the side lane runs beside the main lane's job.
-pub const SIDE_KINDS: &[&str] = &["denoise", "denoise_full"];
-
 impl Lane {
     /// The lane as a claim filter ([`crate::library::Claim::lane`]).
     pub fn kinds(self) -> Option<(&'static [&'static str], bool)> {
         match self {
             Lane::All => None,
-            Lane::Main => Some((SIDE_KINDS, false)),
-            Lane::Side => Some((SIDE_KINDS, true)),
+            Lane::Main => Some((SIDE_KINDS.as_slice(), false)),
+            Lane::Side => Some((SIDE_KINDS.as_slice(), true)),
         }
     }
 }
-
-/// Long model jobs: a whole-Shoot cull, a Shoot's Suggestions fanning out, or its tagging.
-pub(super) const LONG_KINDS: &[&str] = &["suggest_shoot", "cull_shoot", "tag_photos"];
 
 /// The most per-Photo model jobs (a few minutes each on a local model) the idle boost runs
 /// back to back; a bigger backlog is a long run and waits for overnight, like a cull.
@@ -183,26 +164,17 @@ pub fn held_kinds(
     let model: &[&str] = if !c.idle_only || boost == Some("overnight") {
         &[]
     } else if boost == Some("idle") && backlog <= IDLE_BATCH {
-        LONG_KINDS
+        LONG_KINDS.as_slice()
     } else {
-        return MODEL_KINDS;
+        return MODEL_KINDS.as_slice();
     };
     match (denoise_waits, model.is_empty()) {
         (false, true) => &[],
-        (false, false) => LONG_KINDS,
-        (true, true) => SIDE_KINDS,
-        (true, false) => LONG_AND_SIDE_KINDS,
+        (false, false) => LONG_KINDS.as_slice(),
+        (true, true) => SIDE_KINDS.as_slice(),
+        (true, false) => LONG_AND_SIDE_KINDS.as_slice(),
     }
 }
-
-/// [`LONG_KINDS`] and [`SIDE_KINDS`]: what an idle but busy Mac holds.
-pub(super) const LONG_AND_SIDE_KINDS: &[&str] = &[
-    "suggest_shoot",
-    "cull_shoot",
-    "tag_photos",
-    "denoise",
-    "denoise_full",
-];
 
 /// Whether Denoise made ahead (a Pick's or a likely keeper's base, nobody waiting for it)
 /// should wait now: the Mac is busy with other work ([`power::busy`]), or Core ML has a
@@ -367,17 +339,17 @@ mod tests {
         let c = QueueConfig::default();
         assert_eq!(
             held_kinds(&c, None, 0, false),
-            MODEL_KINDS,
+            &*MODEL_KINDS,
             "nothing while the person works"
         );
         assert_eq!(
             held_kinds(&c, Some("idle"), IDLE_BATCH, false),
-            LONG_KINDS,
+            &*LONG_KINDS,
             "a few Photos at idle"
         );
         assert_eq!(
             held_kinds(&c, Some("idle"), 95, false),
-            MODEL_KINDS,
+            &*MODEL_KINDS,
             "a big batch waits"
         );
         assert!(held_kinds(&c, Some("overnight"), 95, false).is_empty());
@@ -406,24 +378,24 @@ mod tests {
     #[test]
     fn a_busy_mac_holds_denoise_made_ahead() {
         let c = QueueConfig::default();
-        assert_eq!(held_kinds(&c, None, 0, true), MODEL_KINDS);
+        assert_eq!(held_kinds(&c, None, 0, true), &*MODEL_KINDS);
         assert_eq!(
             held_kinds(&c, Some("idle"), 0, true),
-            LONG_AND_SIDE_KINDS,
+            &*LONG_AND_SIDE_KINDS,
             "idle, but the Mac is busy with something else"
         );
-        assert_eq!(held_kinds(&c, Some("overnight"), 95, true), SIDE_KINDS);
+        assert_eq!(held_kinds(&c, Some("overnight"), 95, true), &*SIDE_KINDS);
         let always = QueueConfig {
             idle_only: false,
             ..c
         };
-        assert_eq!(held_kinds(&always, None, 0, true), SIDE_KINDS);
+        assert_eq!(held_kinds(&always, None, 0, true), &*SIDE_KINDS);
         let asked = QueueConfig {
             go_ahead: true,
             ..c
         };
         assert!(held_kinds(&asked, None, 0, true).is_empty(), "Run it all");
-        for k in LONG_KINDS.iter().chain(SIDE_KINDS) {
+        for k in LONG_KINDS.iter().chain(&*SIDE_KINDS) {
             assert!(LONG_AND_SIDE_KINDS.contains(k));
         }
         // The Queue says so only when being busy is what holds it.

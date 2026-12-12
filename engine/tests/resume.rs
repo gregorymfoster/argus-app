@@ -176,6 +176,24 @@ fn an_export_killed_part_way_finishes_on_the_next_start_writing_each_file_once()
 }
 
 #[test]
+fn a_resumed_export_learns_from_its_edits_once_like_one_that_ran_whole() {
+    // The window passes learn: false on every Photo and queues learn_edits once at the end;
+    // a run it left part way kept that in its arguments, so its resume never learned.
+    let l = library(2);
+    let out = l.tmp.path().join("out");
+    let settings = json!({ "folder": out, "long_edge": 64, "shoot_folder": false, "learn": false });
+    let run = start_export(&l, &settings);
+    orphan(&l.root, run);
+    assert_eq!(start_again(&l.root), 1);
+    let job = jobs::run_next(&l.tools, Compute::Gentle).unwrap().unwrap();
+    assert_eq!(job.kind, "resume_run");
+    assert_eq!(job.status, JobStatus::Done, "{:?}", job.error);
+    assert_eq!(job.result.unwrap()["exported"], 2);
+    let learn = json1(&l.tools, "list_jobs", json!({ "kind": "learn_edits" }));
+    assert_eq!(learn.as_array().map(Vec::len), Some(1), "{learn}");
+}
+
+#[test]
 fn a_file_renamed_into_place_just_before_the_kill_is_not_written_twice() {
     let l = library(1);
     let out = l.tmp.path().join("out");

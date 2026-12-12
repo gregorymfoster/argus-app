@@ -1373,7 +1373,7 @@ fn model_work_waits_for_an_idle_mac_unless_told_to_run_now() {
 
     // While the person works, model jobs stay queued; the open Photo's still runs.
     let held = |t: &Tools| {
-        jobs::run_next_holding(t, Compute::Gentle, i64::MIN, jobs::MODEL_KINDS).unwrap()
+        jobs::run_next_holding(t, Compute::Gentle, i64::MIN, &jobs::MODEL_KINDS).unwrap()
     };
     assert!(held(&tools).is_none(), "Suggestions wait for an idle Mac");
     let mut lib = Library::open(tools.library()).unwrap();
@@ -1983,8 +1983,14 @@ fn prepare_runs_the_new_shoots_heavy_work_first_and_past_the_idle_holds() {
     drop(lib);
     // Even with every model kind held, the new Shoot's jobs run, the old one's wait.
     let mut ran = Vec::new();
-    while let Some(j) =
-        jobs::run_next_claim(&tools, Compute::Gentle, i64::MIN, jobs::MODEL_KINDS, &first).unwrap()
+    while let Some(j) = jobs::run_next_claim(
+        &tools,
+        Compute::Gentle,
+        i64::MIN,
+        &jobs::MODEL_KINDS,
+        &first,
+    )
+    .unwrap()
     {
         ran.push((j.kind.clone(), j.args.clone()));
         assert!(ran.len() < 50, "runs out");

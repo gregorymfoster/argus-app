@@ -127,6 +127,11 @@ impl Library {
                 break;
             }
             let path = resolve_path(&self.root, &stored);
+            if !path.exists() {
+                // A cloud original (only in Google Drive) or a missing one: nothing to do.
+                done += bytes;
+                continue;
+            }
             match compress(&path) {
                 Ok(Outcome::Compressed { saved }) => {
                     r.compressed += 1;

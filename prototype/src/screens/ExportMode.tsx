@@ -7,7 +7,7 @@
 import { useState } from 'react';
 import { useHotkeys } from '@/ui/hotkeys';
 import { AlertCircle, Check, Upload, Flag, Undo2 } from 'lucide-react';
-import { PHOTOS, SHOOT } from '../data/dummy';
+import { PHOTOS, SHOOT } from '../data/shoot';
 import { useLibrary } from '../store/library';
 import { isEdited, picksOf } from '../data/modes';
 import { go } from '../router';

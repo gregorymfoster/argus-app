@@ -9,7 +9,7 @@
 
 import { useMemo, useState, type ReactNode } from 'react';
 import { Sparkles } from 'lucide-react';
-import { PHOTOS, SHOOT } from '../data/dummy';
+import { PHOTOS, SHOOT } from '../data/shoot';
 import { LIVE, aiError } from '../data/live';
 import { useShootLook } from '../data/shootLook';
 import { picksOf } from '../data/modes';

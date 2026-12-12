@@ -20,10 +20,9 @@ flate2 = "1"
 kamadak-exif = "0.6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# Held on ureq 2 (2026-11-23): ureq 3 has no per-read timeout, which ends the reading thread
-# that Ollama's stream_within gives up on; under 3 that thread and its socket would live until
-# the 12-hour cull limit. Move when ureq 3 gains an idle-read timeout or streaming moves off it.
-ureq = { version = "2", features = ["json"] }
+# ureq 3.6 brought back a per-read timeout (`timeout_per_read`), which ends the reading
+# thread Ollama's stream_within gives up on. `src/http.rs` is the one place agents are built.
+ureq = { version = "3.6", features = ["json"] }
 sha2 = "0.11"
 # Drive v3 reports md5Checksum, so a Google Drive backup checks each upload against it (ADR 0020).
 md5 = { package = "md-5", version = "0.11" }

@@ -10,7 +10,7 @@
 
 import { createContext, useCallback, useContext, useMemo, useReducer, useRef, type ReactNode } from 'react';
 import { LIVE, acceptTakes, asPerson, liveShootId, readCull, saveRecipe, undoBatch, writeCull, type CullState, type CullWrite, type Written } from '../data/live';
-import { PHOTOS, PHOTO_BY_ID } from '../data/dummy';
+import { PHOTOS, PHOTO_BY_ID } from '../data/shoot';
 import { addAdjust, emptyRecipe } from '../domain/render';
 import { roundOf, marksFrom, type Marks, type Round } from '../domain/rounds';
 import type { Actor, Adjust, Correction, NumKey, LocalAdjust, Look, Recipe, Suggestion, Verdict, Version } from '../domain/types';

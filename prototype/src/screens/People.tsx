@@ -11,7 +11,7 @@ import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } 
 import { Kbd, Seg } from '../ui/kit';
 import { go } from '../router';
 import { LIVE, openShoot } from '../data/live';
-import { PHOTO_BY_ID } from '../data/dummy';
+import { PHOTO_BY_ID } from '../data/shoot';
 import { previewUrl } from '../data/painter';
 import { useLibrary } from '../store/library';
 import { StatusFoot } from '../ui/StatusBar';

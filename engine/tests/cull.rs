@@ -805,7 +805,7 @@ fn a_request_ollama_never_answers_fails_instead_of_waiting_all_night() {
     use argus_engine::providers::Stall;
     use std::time::{Duration, Instant};
     let o = ollama_at(silent_ollama(STREAM_HEAD, Duration::from_secs(5)));
-    let agent = ureq::AgentBuilder::new().build();
+    let agent = argus_engine::http::agent(|c| c);
     let t = Instant::now();
     let stall = Stall {
         first: Duration::from_millis(300),
@@ -821,6 +821,30 @@ fn a_request_ollama_never_answers_fails_instead_of_waiting_all_night() {
     );
 }
 
+/// The cull's agent sets a per-read timeout so the reading thread a stalled stream leaves
+/// behind ends with its socket, instead of living to the 12-hour limit (why Argus waited
+/// for ureq 3.6, 2026-12-07). With a stall longer than that timeout, the read gives up first.
+#[test]
+fn a_silent_stream_ends_at_the_agents_read_timeout() {
+    use argus_engine::providers::Stall;
+    use std::time::{Duration, Instant};
+    let o = ollama_at(silent_ollama(STREAM_HEAD, Duration::from_secs(10)));
+    let agent = argus_engine::http::agent(|c| c.timeout_per_read(Some(Duration::from_millis(300))));
+    let t = Instant::now();
+    let stall = Stall {
+        first: Duration::from_secs(8),
+        gap: Duration::from_secs(8),
+    };
+    let e = o
+        .stream_within(&agent, serde_json::json!({}), stall, &|_| {})
+        .unwrap_err();
+    assert!(
+        t.elapsed() < Duration::from_secs(3),
+        "read timed out, not the stall"
+    );
+    assert!(e.0.contains("per read"), "{e}");
+}
+
 #[test]
 fn cancel_stops_a_cull_mid_reply_within_a_moment() {
     use argus_engine::progress::{cancel, Task, STOPPED};
@@ -828,7 +852,7 @@ fn cancel_stops_a_cull_mid_reply_within_a_moment() {
     use std::time::{Duration, Instant};
     // The model is reading a big sheet and won't say anything for a while.
     let o = ollama_at(silent_ollama(STREAM_HEAD, Duration::from_secs(10)));
-    let agent = ureq::AgentBuilder::new().build();
+    let agent = argus_engine::http::agent(|c| c);
     let task = Task::start("cull-cancel-test", "Reading the photos", 0);
     let _in = task.enter();
     std::thread::spawn(|| {
@@ -863,7 +887,7 @@ fn a_reply_that_breaks_off_is_an_error_not_a_bad_parse() {
         .into_boxed_str(),
     );
     let o = ollama_at(silent_ollama(head, Duration::ZERO));
-    let agent = ureq::AgentBuilder::new().build();
+    let agent = argus_engine::http::agent(|c| c);
     let stall = Stall {
         first: Duration::from_secs(5),
         gap: Duration::from_secs(5),

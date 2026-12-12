@@ -2,7 +2,7 @@
 // starts reading and opens the Shoot at once; thumbnails fill in behind.
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { PHOTOS, SHOOT } from '../data/dummy';
+import { PHOTOS, SHOOT } from '../data/shoot';
 import { useLibrary } from '../store/library';
 import { go } from '../router';
 import { noSpaces, shootFolder } from '../domain/paths';
@@ -17,7 +17,8 @@ import { useHotkeys } from '@/ui/hotkeys';
 import { Kbd, MenuKeys, Seg } from '../ui/kit';
 import { usePref } from '../store/variants';
 import { bytes, libraryInfo, tidy } from '../data/libraries';
-import { LIVE, PROVIDERS, listShoots, type ShootRow, chosenProvider, estimateImport, formatShootName, importSeconds, type ImportEstimate, findCards, importFailureText, liveImport, scanFolder, suggestName, thumbnail, type Card, type NameSuggestion, type Scan, type ScannedPhoto } from '../data/live';
+import { LIVE, PROVIDERS, listShoots, type ShootRow, chosenProvider } from '../data/live';
+import { estimateImport, formatShootName, importSeconds, type ImportEstimate, findCards, importFailureText, liveImport, scanFolder, suggestName, thumbnail, type Card, type NameSuggestion, type Scan, type ScannedPhoto } from '../data/import';
 import { pickFolder } from '../data/backend';
 import { whileShown } from '../data/poll';
 

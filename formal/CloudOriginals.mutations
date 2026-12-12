@@ -1,0 +1,43 @@
+# Each mutation swaps a piece of CloudOriginals.tla for a plausible bug in the code it models
+# and names the rule that must break on it. `scripts/formal --mutations` must print DETECTED.
+
+mutation the file is removed before its row is saved (a kill between loses track of it)
+detects Tracked on two
+-     /\ row' = TRUE /\ Go("free", "unlink")
+-     /\ UNCHANGED <<file, good, drive, part, lock, runs, crashes, seen, freedBlind>>
++     /\ file' = FALSE /\ freedBlind' = (freedBlind \/ seen # "good") /\ Go("free", "unlink")
++     /\ UNCHANGED <<good, row, drive, part, lock, runs, crashes, seen>>
+
+mutation the download forgets its row before the file is renamed into place
+detects Tracked on two
+-     /\ IF file THEN UNCHANGED <<file, good>>
+-        ELSE file' = TRUE /\ good' = (part = "good")
+-     /\ part' = "none" /\ Go("down", "forget")
+-     /\ UNCHANGED <<row, drive, lock, runs, crashes, seen, freedBlind>>
++     /\ row' = FALSE /\ UNCHANGED <<file, good>>
++     /\ part' = part /\ Go("down", "forget")
++     /\ UNCHANGED <<drive, lock, runs, crashes, seen, freedBlind>>
+
+mutation the download renames in and forgets its row without the lock (a free unlinks between)
+detects Tracked on two
+-     /\ pc["down"] = "lock" /\ lock = "none"
+-     /\ lock' = "down" /\ Go("down", "place")
++     /\ pc["down"] = "lock"
++     /\ lock' = lock /\ Go("down", "place")
+
+mutation "both" forgets the row without the lock (a free is between its row and its unlink)
+detects Tracked on two
+-     /\ pc["down"] = "lockboth" /\ lock = "none"
+-     /\ lock' = "down" /\ Go("down", "both")
++     /\ pc["down"] = "lockboth"
++     /\ lock' = lock /\ Go("down", "both")
+
+mutation a free trusts the manifest and doesn't ask Drive again
+detects FreedOnlyWhenChecked on two
+-     /\ IF drive = "good" THEN Go("free", "lock") ELSE Go("free", "idle")
++     /\ Go("free", "lock")
+
+mutation a download takes Drive's file without checking it against the Photo's blake3
+detects PutBackIsTheOriginal on two
+-       ELSE IF drive = "changed" THEN part' = "none" /\ Go("down", "idle")  \* blake3 differs: removed
++       ELSE IF drive = "changed" THEN part' = "bad" /\ Go("down", "lock")

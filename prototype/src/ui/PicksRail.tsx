@@ -7,7 +7,8 @@ import { Check } from 'lucide-react';
 import { go } from '../router';
 import { useLibrary } from '../store/library';
 import { isEdited, picksOf } from '../data/modes';
-import type { Photo } from '../domain/types';
+import type { Photo, Verdict } from '../domain/types';
+import { FlagMenu } from './Flags';
 import { PhotoView } from './PhotoView';
 import { Button } from '@/components/ui/button';
 
@@ -21,12 +22,21 @@ export const keepInView = (el: HTMLElement | null) => {
   else if (top + el.offsetHeight > list.scrollTop + list.clientHeight) list.scrollTop = top + el.offsetHeight - list.clientHeight;
 };
 
-export function PicksRail({ open }: { open: string }) {
+/** `onFlag` gives each Pick a right-click flag menu, so one can be Rejected from Edit. */
+export function PicksRail({ open, onFlag, onRemove }: { open: string; onFlag?: (id: string, v: Verdict) => void; onRemove?: (id: string) => void }) {
   const { state } = useLibrary();
   const picks = picksOf(state);
   const bare = picks.filter((p) => !isEdited(state, p));
   const done = picks.filter((p) => isEdited(state, p));
-  const row = (p: Photo, note: string) => (
+  const row = (p: Photo, note: string) =>
+    onFlag ? (
+      <FlagMenu key={p.id} v="pick" onSet={(x) => onFlag(p.id, x)} onRemove={onRemove && (() => onRemove(p.id))}>
+        {tile(p, note)}
+      </FlagMenu>
+    ) : (
+      tile(p, note)
+    );
+  const tile = (p: Photo, note: string) => (
     <button key={p.id} className={`pick-row ${p.id === open ? 'on' : ''}`} onClick={() => go({ name: 'edit', id: p.id })} ref={p.id === open ? keepInView : undefined} title={`${p.file} · ${note}`} aria-label={`${p.file}, ${note}`} aria-current={p.id === open} data-testid={`pick-row-${p.id}`}>
       <PhotoView photo={p} size="tile" edits recipe={state.recipes[p.id]} look={state.look} />
     </button>

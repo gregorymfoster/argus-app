@@ -6,7 +6,8 @@ import { useEffect, useMemo } from 'react';
 import { toast } from 'sonner';
 import { usePoll } from './poll';
 import { LIVE, liveShootId } from './live';
-import { PHOTOS, STRESS } from './dummy';
+import { PHOTOS } from './shoot';
+import { STRESS } from './demo';
 
 export interface DamagedPhoto {
   photo_id: number;
