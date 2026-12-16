@@ -22,21 +22,21 @@ function parse(hash: string): Route {
   if (name === 'round' && Number(arg) > 1) return more ? { name: 'moments', pass: Number(arg), id: more } : { name: 'moments', pass: Number(arg) };
   if ((name === 'loupe' || name === 'edit') && arg) return { name, id: arg };
   // Compare was folded into Cull's Survey (Greg, 2026-11-29); an old #/compare link opens it there.
-  if ((name === 'compare' && arg) || (name === 'moments' && arg === 'sel' && more)) return { name: 'moments', ids: (name === 'compare' ? arg : more).split(',') };
+  if ((name === 'compare' && arg) || (name === 'moments' && arg === 'sel')) return { name: 'moments', ids: [...new Set((name === 'compare' ? arg : more ?? '').split(','))] };
   // `cull` is the Library's grid (⌘1), named before the modes; `library` is its alias, and
   // `bursts` the old name of Cull mode.
   if (name === 'moments' || name === 'bursts') return arg ? { name: 'moments', id: arg } : { name: 'moments' };
   if (name === 'people') return arg ? { name, id: arg } : { name };
   // The Look screen was retired (Greg, 2026-11-29: Apply look is the one way); an old link opens the grid.
   if (name === 'library' || name === 'look') return { name: 'cull' };
-  if (name === 'export' && arg === 'sel' && more) return { name, ids: more.split(',') };
+  if (name === 'export' && arg === 'sel') return { name, ids: (more ?? '').split(',') };
   if (name === 'cull' || name === 'import' || name === 'export' || name === 'work') return { name };
   return { name: 'import' };
 }
 
 function href(r: Route) {
-  if (r.name === 'export' && r.ids?.length) return `#/export/sel/${r.ids.join(',')}`;
-  if (r.name === 'moments' && r.ids?.length) return `#/moments/sel/${r.ids.join(',')}`;
+  if (r.name === 'export' && r.ids) return `#/export/sel/${r.ids.join(',')}`;
+  if (r.name === 'moments' && r.ids) return `#/moments/sel/${r.ids.join(',')}`;
   if (r.name === 'moments' && r.pass && r.pass > 1) return `#/round/${r.pass}${r.id ? `/${r.id}` : ''}`;
   return 'id' in r && r.id ? `#/${r.name}/${r.id}` : `#/${r.name}`;
 }

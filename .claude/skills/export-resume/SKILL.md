@@ -1,6 +1,6 @@
 ---
 name: export-resume
-description: TLA+ model of a resumable Export (claim a name, temp file, rename, resume after a quit, crash or closed lid, Stop). Use before and after changing export.rs claim/put, the run_items rows in library/runs.rs, export_photos' resume skip, or resume_export, and to read a broken rule from `scripts/formal`.
+description: TLA+ model of a resumable Export (claim a name, temp file, rename, resume after a quit, crash or closed lid, Stop). Use before and after changing export.rs claim/put, the run_items rows in library/runs.rs, export_photos' resume skip, or drive_export, and to read a broken rule from `scripts/formal`.
 ---
 
 # Export resume, model-checked
@@ -27,6 +27,8 @@ Configs: `ExportRun-jpeg.cfg` (one file per Photo: JPEG, HEIC, TIFF) and `Export
 
 | Rule | In words | Harm if broken |
 | --- | --- | --- |
+| `DeliveryRecorded` | Completion records the pending delivery in the same transaction | Files written but no delivery job |
+| `NoResend` | An uncertain receipt needs reconciliation before retry | Sending the same files twice |
 | `ForeignKept` | A file the person already had at the export's name is never written over | Their file is lost |
 | `NeverHalfWritten` | No name ever holds a half-written file | A broken JPEG that looks finished |
 | `OneCopy` | Each Photo is in the folder once | DSC1.jpg and DSC1-2.jpg |
@@ -60,12 +62,20 @@ Two Export runs side by side (see the residual risk above); disk full or other I
 
 ## Coverage record
 
+2026-12-14. Pick membership, flag stamps and Recipe revisions are checked in the transaction that freezes the Run. The model starts with that immutable selection. Filename claims and resume steps are unchanged.
+
 model: ExportRun
-sync: bd7a0d5333ee30b8b560ea2e5f3df50ea5df7941
+sync: 23201ec2581c27c0389d7892d98d70bcde10e4bc
 
 - covers: engine/src/export.rs
 - covers: engine/src/library/runs.rs
 - covers: engine/src/tools/exports.rs
 - covers: engine/src/jobs/resume.rs
+- covers: engine/src/jobs/kinds.rs
+- covers: engine/src/tools/runs.rs
 
-Functions: `export::{claim, claim_again, Slot, Reuse, put, tmp_of, finished, clear_unfinished, export_to}`, `Library::{intend_run_item, claim_run_item, finish_run_item, end_run, orphaned_runs}`, `tools::exports::export_photos` (the resume skip), `tools::exports::run_export` (the loop and Stop), `jobs::resume::{queue_orphaned_runs, resume_export}`.
+Functions: `export::{claim, claim_again, Slot, Reuse, put, tmp_of, finished, clear_unfinished, export_to}`, `Library::{intend_run_item, claim_run_item, finish_run_item, end_run, orphaned_runs}`, `tools::exports::export_photos` (the resume skip), `tools::exports::run_export` (the loop and Stop), `jobs::resume::{queue_orphaned_runs, drive_export}`.
+
+The model follows one delivery chunk and assumes reconciliation correctly identifies files the destination accepted. It abstracts the two render lanes as independent file claims. The resume tests exercise the frozen edits and the fake destination tests partial acceptance.
+
+Repeat Export checks run before a new Run starts. They only narrow the reviewed IDs. A previous file never becomes a claim in the new Run. Sequence positions change the proposed name only. Rebuildable previews and optional usage events cannot mark a Run item done. The existing model still covers the claim, write, rename and resume steps.

@@ -36,6 +36,7 @@ export interface ApplyTile {
   startOff?: boolean;
   /** Words for a screen reader after the file name. */
   says?: string;
+  reference?: string;
 }
 
 export interface ApplyProps {
@@ -63,6 +64,7 @@ export interface ApplyProps {
   onApply: (ids: string[]) => void | Promise<unknown>;
   /** Apply waits while this is true (proposals still being read). */
   wait?: boolean;
+  reviewOnly?: boolean;
   onClose: () => void;
 }
 
@@ -109,6 +111,13 @@ export function ApplyBody(props: ApplyProps) {
     const out = fresh.filter((t) => t.startOff).map((t) => t.id);
     if (out.length) setOff((s) => new Set([...s, ...out]));
   }, [tiles]);
+  // Filtering changes what is compared, never the selection or the Undo batch.
+  const source = tiles.find((t) => t.lock === 'source');
+  const byId = new Map(tiles.map((t) => [t.id, t]));
+  const visible = props.reviewOnly && source ? tiles.filter((t) => t.warn && !t.lock).flatMap((t) => {
+    const ref = t.reference ? byId.get(t.reference) ?? source : source;
+    return [{ ...ref, lock: 'source' as const, badge: ref === source ? 'Your edit' : 'Closest edit' }, t];
+  }) : tiles;
   const targets = tiles.filter((t) => !t.lock && !off.has(t.id)).map((t) => t.id);
 
   // Applying: since when, so a long one counts up instead of sitting silent.
@@ -139,7 +148,7 @@ export function ApplyBody(props: ApplyProps) {
       if (e.key === 'Escape' || e.key === 'Tab' || e.key === '\\') return;
       if ((e.target as HTMLElement | null)?.closest?.('[role="menu"]')) return;
       e.stopPropagation();
-      if (e.key === 'Enter') {
+      if (e.key === 'Enter' && !(e.target as HTMLElement | null)?.closest?.('.apply-look-head button, .apply-look-foot button')) {
         e.preventDefault();
         applyRef.current();
       }
@@ -187,11 +196,11 @@ export function ApplyBody(props: ApplyProps) {
           props.idle
         )}
       </div>
-      <div className="apply-look-grid">
-        {tiles.map((t) => {
+      <div className="apply-look-grid" style={props.reviewOnly ? { gridTemplateColumns: '1fr 1fr' } : undefined}>
+        {visible.map((t, i) => {
           const out = !t.lock && off.has(t.id);
           return (
-            <button key={t.id} className={`apply-tile${t.lock === 'source' ? ' hero' : ''}${out || t.lock === 'kept' ? ' off' : ''}`} onClick={() => !t.lock && toggle(t.id)} disabled={!!t.lock} aria-pressed={t.lock ? undefined : !out} aria-label={`${fileOf(t.id)}${t.says ? `, ${t.says}` : ''}${out ? ', left out' : ''}`} data-testid={`${testId}-tile`} data-drawn={t.image ? 'yes' : undefined}>
+            <button key={props.reviewOnly ? i + '-' + t.id : t.id} className={`apply-tile${t.lock === 'source' ? ' hero' : ''}${out || t.lock === 'kept' ? ' off' : ''}`} onClick={() => !t.lock && toggle(t.id)} disabled={!!t.lock} aria-pressed={t.lock ? undefined : !out} aria-label={`${fileOf(t.id)}${t.says ? `, ${t.says}` : ''}${out ? ', left out' : ''}`} data-testid={`${testId}-tile`} data-drawn={t.image ? 'yes' : undefined}>
               <span className="apply-well">
                 {t.image ? <img src={t.image} alt="" draggable={false} /> : t.fallback}
                 {!t.lock && <span className={`apply-tick${out ? '' : ' on'}`}>{!out && <Check size={9} strokeWidth={3} />}</span>}

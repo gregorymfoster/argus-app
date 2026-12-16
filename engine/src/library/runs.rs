@@ -140,6 +140,11 @@ impl LiveRun {
     }
 
     /// End the run and let the Mac sleep again.
+    pub(crate) fn committed(mut self) {
+        self.ended = true;
+        crate::power::hold_awake(&awake_name(&self.root, self.id), false);
+    }
+
     pub fn end(mut self, lib: &Library, end: RunEnd) -> Result<Run> {
         self.ended = true;
         crate::power::hold_awake(&awake_name(&self.root, self.id), false);

@@ -18,7 +18,7 @@ Each row is `(id, photo_id, kind, data, at)`, oldest first. `data` by kind:
 | `stars` | `stars`, `author`, `batch_id` |
 | `moment` | Cull mode's ↵ (one row on every frame shown, same data): `moment_id`, `kind` (stack, stacks, singles), `shown`, `stacks`, `kept`, `rejected`, `ai_best` (each Stack's best frame), `zoomed` (opened in the Loupe first), `looked` (frames that had focus, in order), `seconds`, `rest` (what a Stack's other frames became), `ai_best_shown` (the Best chip was on screen, so the keep isn't blind), `outcome` (some, none, all), `merged_from` (Stacks merged before choosing), `pass` (1 the flag pass, 2 and on a Cull Round over the Picks; missing means 1). Written by the `log_moment` command |
 | `pass` | A Cull Round mark (`mark_pass`): `pass` (2+), `kept` (true, false, or null when cleared), `author`, `batch_id` |
-| `export` | `recipe` (Look folded in), `path`, `format`, `long_edge`, `quality`, `naming`, `verdict`, `stars` |
+| `export` | `recipe` (Look folded in), `path`, `format`, `long_edge`, `quality`, `naming`, `verdict`, `stars`, `destination`, `position`, `bytes`, `inputs` (BLAKE3 of render inputs and metadata), `digest` (BLAKE3 of the rendered file) |
 
 Auto has no event of its own: it is a `recipe` event by `ai` whose label starts with "Auto".
 

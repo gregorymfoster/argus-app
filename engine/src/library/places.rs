@@ -48,6 +48,38 @@ const HISTORY: usize = 50;
 /// Database copies are dated at most once a day in the copy's `backups/`.
 const SNAPSHOT_EVERY: Duration = Duration::from_secs(20 * 3600);
 
+/// Another process can briefly inherit the file description while spawning.
+/// Explicitly release the writer lock on every exit instead of waiting for
+/// the final descriptor to close before a new backup can start.
+struct DriveWriter(std::fs::File);
+
+impl DriveWriter {
+    fn take(dir: &Path) -> Result<Self> {
+        std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
+        let path = dir.join("writer.lock");
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .map_err(|e| io(&path, e))?;
+        file.try_lock().map_err(|e| match e {
+            std::fs::TryLockError::WouldBlock => {
+                Error("Another backup is running for this Drive".into())
+            }
+            std::fs::TryLockError::Error(e) => io(&path, e),
+        })?;
+        Ok(Self(file))
+    }
+}
+
+impl Drop for DriveWriter {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// What a Backup place copies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -157,6 +189,11 @@ pub struct Run {
 pub struct State {
     pub last_ok: Option<String>,
     pub last_verified: Option<String>,
+    /// A cached entry stops counting as soon as a check finds a mismatch.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub repair: std::collections::BTreeSet<String>,
+    #[serde(default)]
+    pub catalog_stamp: Option<String>,
     pub last_error: Option<String>,
     /// Photos whose original is in the copy, as inclusive id ranges.
     pub covered: Vec<(PhotoId, PhotoId)>,
@@ -183,6 +220,7 @@ pub struct PlaceStatus {
     pub state: State,
     /// Photos whose original is in the copy.
     pub photos_in: u64,
+    pub edits_pending: bool,
     /// Photos this place should hold that it doesn't yet (0 for an Edits-only place).
     pub waiting: u64,
     /// "up to date", "backing up", "waiting", "not connected", "failed", "never run".
@@ -395,9 +433,9 @@ fn slug(s: &str) -> String {
 /// One file to copy: where it is in the Library and where it goes in the copy.
 struct Item {
     src: PathBuf,
+    hash: Option<String>,
     rel: String,
     bytes: u64,
-    photo: Option<PhotoId>,
 }
 
 impl Library {
@@ -414,8 +452,15 @@ impl Library {
             SystemTime::now()
         );
         let id = blake3::hash(seed.as_bytes()).to_hex()[..16].to_string();
-        self.set_setting(ID_KEY, &json!(id))?;
-        Ok(id)
+        self.db
+            .execute(
+                "INSERT OR IGNORE INTO settings (key,value) VALUES (?1,?2)",
+                rusqlite::params![ID_KEY, json!(id).to_string()],
+            )
+            .map_err(db_err)?;
+        self.setting(ID_KEY)?
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .ok_or_else(|| crate::Error("Missing Library identity".into()))
     }
 
     /// The Library's Backup places, as the person set them up.
@@ -445,6 +490,41 @@ impl Library {
             .setting(&format!("{STATE_KEY}{id}"))?
             .and_then(|v| serde_json::from_value(v).ok())
             .unwrap_or_default())
+    }
+
+    // Upload planning omits offloaded originals. Coverage must still count
+    // them, including in Libraries whose cached ranges predate this fix.
+    fn manifest_coverage(&self, manifest: &Manifest) -> Result<Vec<(PhotoId, PhotoId)>> {
+        let mut q = self
+            .db
+            .prepare("SELECT id, path, bytes, hash FROM photos")
+            .map_err(db_err)?;
+        let mut rows = q.query([]).map_err(db_err)?;
+        let mut ids = Vec::new();
+        while let Some(row) = rows.next().map_err(db_err)? {
+            let mut rel: String = row.get(1).map_err(db_err)?;
+            if Path::new(&rel).is_absolute() {
+                rel = format!("{ELSEWHERE}/{}", rel.trim_start_matches('/'));
+            }
+            if let Some(entry) = manifest.files.get(&rel) {
+                if entry.bytes == row.get::<_, i64>(2).map_err(db_err)?.max(0) as u64
+                    && entry.hash == row.get::<_, String>(3).map_err(db_err)?
+                {
+                    ids.push(row.get(0).map_err(db_err)?);
+                }
+            }
+        }
+        Ok(ranges(&mut ids))
+    }
+
+    fn coverage_state(&self, place: &Place) -> Result<State> {
+        let mut state = self.place_state(&place.id)?;
+        if place.google_drive.is_some() && place.copies != Copies::Edits {
+            if let Some(m) = self.manifest_of(place) {
+                state.covered = self.manifest_coverage(&m)?;
+            }
+        }
+        Ok(state)
     }
 
     fn save_state(&self, id: &str, s: &State) -> Result<()> {
@@ -564,13 +644,30 @@ impl Library {
         Ok(p)
     }
 
+    // Read only catalog tables. Queue progress, verification and last_backup
+    // must never schedule a backup of themselves.
+    fn catalog_stamp(&self) -> Result<String> {
+        self.db
+            .query_row(
+                "SELECT printf('%d/%d/%d/%d/%d/%d/%d/%s/%s/%s',
+             (SELECT COUNT(*) FROM photos), (SELECT COUNT(*) FROM recipe_versions),
+             (SELECT COUNT(*) FROM rating_log), (SELECT COUNT(*) FROM verdict_log),
+             (SELECT COUNT(*) FROM looks), (SELECT COUNT(*) FROM captions),
+             (SELECT COUNT(*) FROM photo_keywords), (SELECT MAX(at) FROM captions),
+             (SELECT MAX(at) FROM photo_keywords), (SELECT MAX(at) FROM looks))",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(db_err)
+    }
+
     /// Every Backup place with its live status: connected, free space, how many Photos
     /// are in it and how many wait. `running` names places with a backup running now.
     pub fn backup_status(&self, running: &[String]) -> Result<Vec<PlaceStatus>> {
         let photos = self.photo_paths(None)?;
         let mut out = Vec::new();
         for place in self.backup_places()? {
-            let state = self.place_state(&place.id)?;
+            let state = self.coverage_state(&place)?;
             let available = place.available();
             let photos_in = photos
                 .iter()
@@ -581,12 +678,15 @@ impl Library {
             } else {
                 photos
                     .iter()
-                    .filter(|(id, path, _)| {
+                    .filter(|(id, path, ..)| {
                         (place.include_elsewhere || !Path::new(path).is_absolute())
                             && !in_ranges(&state.covered, *id)
                     })
                     .count() as u64
             };
+            let edits_pending = place.google_drive.is_some()
+                && state.last_ok.is_some()
+                && state.catalog_stamp.as_deref() != Some(&self.catalog_stamp()?);
             let status = if running.contains(&place.id) {
                 "backing up"
             } else if !available {
@@ -595,7 +695,7 @@ impl Library {
                 "failed"
             } else if state.last_ok.is_none() {
                 "never run"
-            } else if waiting > 0 {
+            } else if waiting > 0 || edits_pending {
                 "waiting"
             } else {
                 "up to date"
@@ -617,6 +717,7 @@ impl Library {
                 },
                 available,
                 photos_in,
+                edits_pending,
                 waiting,
                 status: status.into(),
                 place,
@@ -639,7 +740,7 @@ impl Library {
             .backup_places()?
             .iter()
             .filter(|p| p.copies != Copies::Edits)
-            .map(|p| self.place_state(&p.id))
+            .map(|p| self.coverage_state(p))
             .collect::<Result<_>>()?;
         Ok(self
             .photo_paths(None)?
@@ -652,16 +753,21 @@ impl Library {
     pub(super) fn photo_paths(
         &self,
         shoot: Option<ShootId>,
-    ) -> Result<Vec<(PhotoId, String, u64)>> {
+    ) -> Result<Vec<(PhotoId, String, u64, String)>> {
         let mut q = self
             .db
             .prepare(
-                "SELECT id, path, bytes FROM photos WHERE ?1 IS NULL OR shoot_id = ?1 ORDER BY id",
+                "SELECT id, path, bytes, hash FROM photos WHERE ?1 IS NULL OR shoot_id = ?1 ORDER BY id",
             )
             .map_err(db_err)?;
         let rows = q
             .query_map([shoot], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)?.max(0) as u64))
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get::<_, i64>(2)?.max(0) as u64,
+                    r.get(3)?,
+                ))
             })
             .map_err(db_err)?;
         rows.collect::<std::result::Result<_, _>>().map_err(db_err)
@@ -674,7 +780,7 @@ impl Library {
             return Ok(items);
         }
         let cloud = self.cloud_photos()?;
-        for (id, stored, bytes) in self.photo_paths(shoot)? {
+        for (id, stored, bytes, hash) in self.photo_paths(shoot)? {
             let p = Path::new(&stored);
             // A cloud original is already in its Drive place and isn't here to copy.
             if super::Original::of(&resolve_path(&self.root, &stored), cloud.contains(&id))
@@ -692,9 +798,9 @@ impl Library {
             };
             items.push(Item {
                 src: resolve_path(&self.root, &stored),
+                hash: Some(hash),
                 rel,
                 bytes,
-                photo: Some(id),
             });
         }
         if place.copies == Copies::Everything && shoot.is_none() {
@@ -717,7 +823,7 @@ impl Library {
                     src: f,
                     rel,
                     bytes,
-                    photo: None,
+                    hash: None,
                 });
             }
         }
@@ -808,6 +914,13 @@ impl Library {
         progress: &dyn Fn(u64, u64),
     ) -> Result<Report> {
         let place = self.backup_place(id)?;
+        // An app run and a CLI run must never publish competing Drive manifests.
+        let _writer = if place.google_drive.is_some() {
+            let dir = drive::cache_dir(&self.root, id);
+            Some(DriveWriter::take(&dir)?)
+        } else {
+            None
+        };
         let started = Instant::now();
         let mut state = self.place_state(id)?;
         let result = match (&place.google_drive, verify) {
@@ -858,23 +971,11 @@ impl Library {
             },
         };
         // Fold this run into what we know about the copy.
-        if let Some(m) = self.manifest_of(&place) {
+        if let Some(mut m) = self.raw_manifest(&place) {
+            m.files.retain(|k, _| !state.repair.contains(k));
             state.bytes = m.files.values().map(|e| e.bytes).sum();
             state.files = m.files.len() as u64;
-            let mut ids: Vec<PhotoId> = self
-                .backup_items(
-                    &Place {
-                        copies: Copies::Originals,
-                        include_elsewhere: true,
-                        ..place.clone()
-                    },
-                    None,
-                )?
-                .into_iter()
-                .filter(|i| m.files.contains_key(&i.rel))
-                .filter_map(|i| i.photo)
-                .collect();
-            state.covered = ranges(&mut ids);
+            state.covered = self.manifest_coverage(&m)?;
         }
         match &result {
             Ok(r) if r.failed.is_empty() && r.differ.is_empty() => {
@@ -1083,6 +1184,10 @@ impl Library {
             }
             let run = match p.when {
                 When::Daily | When::OnConnect => older(&s.last_ok, day),
+                When::AfterImport if p.google_drive.is_some() => {
+                    s.last_ok.is_some()
+                        && s.catalog_stamp.as_deref() != Some(&self.catalog_stamp()?)
+                }
                 When::AfterImport | When::Manual => false,
             };
             if run {
@@ -1121,6 +1226,15 @@ impl Library {
     /// The manifest of a place's copy: read from its folder, or for Google Drive, the local
     /// copy of the one in Drive that each run keeps.
     fn manifest_of(&self, place: &Place) -> Option<Manifest> {
+        let mut m = self.raw_manifest(place)?;
+        if place.google_drive.is_some() {
+            let s = self.place_state(&place.id).ok()?;
+            m.files.retain(|k, _| !s.repair.contains(k));
+        }
+        Some(m)
+    }
+
+    fn raw_manifest(&self, place: &Place) -> Option<Manifest> {
         match place.google_drive {
             Some(_) => read_manifest(&drive::cache_dir(&self.root, &place.id)),
             None => read_manifest(&place.copy_dir()),
@@ -1304,6 +1418,19 @@ fn dev_of(_: &Path) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn backup_releases_the_writer_even_while_a_descriptor_is_shared() {
+        let dir = tempfile::tempdir().unwrap();
+        let owner = DriveWriter::take(dir.path()).unwrap();
+        let inherited = owner.0.try_clone().unwrap();
+        assert!(DriveWriter::take(dir.path()).is_err());
+        drop(owner);
+        let next = DriveWriter::take(dir.path()).unwrap();
+        drop(inherited);
+        assert!(DriveWriter::take(dir.path()).is_err());
+        drop(next);
+    }
 
     #[test]
     fn ranges_merge_and_find() {

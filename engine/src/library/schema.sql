@@ -176,7 +176,9 @@ CREATE TABLE suggestions (
   recipe   TEXT NOT NULL,             -- JSON, a whole Recipe
   preview  TEXT,                      -- path relative to the Library folder
   status   TEXT NOT NULL,             -- 'open' | 'accepted' | 'dismissed'
-  at       TEXT NOT NULL
+  at       TEXT NOT NULL,
+  proposal INTEGER,
+  base_revision TEXT
 );
 CREATE INDEX suggestions_by_photo ON suggestions(photo_id, status);
 

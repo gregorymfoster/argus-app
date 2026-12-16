@@ -15,7 +15,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         ToolSpec {
             name: "add_mask",
             description: ADD_MASK_DOC,
-            input_schema: json!({ "type": "object", "required": ["photo_ids", "mask", "adjust"], "properties": {
+            input_schema: json!({ "type": "object", "required": ["photo_ids", "mask", "adjust"], "properties": { "expected":{"type":"object","description":"Use revisions from review_selection."},
                 "photo_ids": ids,
                 "mask": { "type": "object", "description": "e.g. {\"kind\": \"sky\"}, {\"kind\": \"faces\", \"face\": 0}, {\"kind\": \"radial\", \"x\": 0.5, \"y\": 0.4, \"rx\": 0.2, \"ry\": 0.3}" },
                 "adjust": { "type": "object", "additionalProperties": { "type": "number" },
@@ -27,7 +27,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         ToolSpec {
             name: "edit_mask",
             description: "Change one local adjustment: its sliders (set, same paths as edit_recipe; relative adds), its Amount (0..200, Lightroom's), its Mask, or its name. Ids are in read_recipe's local list.",
-            input_schema: json!({ "type": "object", "required": ["photo_id", "local_id"], "properties": {
+            input_schema: json!({ "type": "object", "required": ["photo_id", "local_id"], "properties": { "expected":{"type":"object","description":"Use revisions from review_selection."},
                 "photo_id": id, "local_id": { "type": "string" },
                 "set": { "type": "object", "additionalProperties": { "type": "number" } },
                 "relative": { "type": "boolean" },
@@ -39,7 +39,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         ToolSpec {
             name: "remove_mask",
             description: "Remove one local adjustment (and its Mask) from a Photo's Recipe, as a new undoable Version.",
-            input_schema: json!({ "type": "object", "required": ["photo_id", "local_id"], "properties": {
+            input_schema: json!({ "type": "object", "required": ["photo_id", "local_id"], "properties": { "expected":{"type":"object","description":"Use revisions from review_selection."},
                 "photo_id": id, "local_id": { "type": "string" } } }),
             read_only: false,
         },
@@ -50,6 +50,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
                 "photo_id": id,
                 "local_id": { "type": "string" },
                 "mask": { "type": "object" },
+                "recipe": { "type": "object", "description": "Preview on this draft without saving." },
                 "long_edge": { "type": "integer", "minimum": 64, "maximum": MAX_PREVIEW_EDGE },
                 "as": { "type": "string", "enum": ["overlay", "weights"],
                     "description": "overlay (default): tinted over the render; weights: the Mask alone as greyscale, white = full" },
@@ -127,14 +128,18 @@ impl Tools {
             "edit_mask" => edit_mask(&mut lib, parse(args)?, batch),
             "remove_mask" => {
                 let a: LocalArg = parse(args)?;
-                lib.find_photo(a.photo_id)?;
-                let mut r = lib.current_recipe(a.photo_id)?;
-                r.local_mut(&a.local_id)?;
-                r.local.retain(|l| l.id != a.local_id);
-                let batch = batch_or(&mut lib, batch, "remove_mask")?;
-                let version =
-                    lib.write_recipe(a.photo_id, &r.to_value(), Author::Ai, Some(batch))?;
-                one(json!({ "batch_id": batch, "version": version, "local": r.local }))
+                lib.atomic(|lib| {
+                    let ids = [a.photo_id];
+                    lib.check_revisions(&ids, a.expected.as_ref())?;
+                    lib.find_photo(a.photo_id)?;
+                    let mut r = lib.current_recipe(a.photo_id)?;
+                    r.local_mut(&a.local_id)?;
+                    r.local.retain(|l| l.id != a.local_id);
+                    let batch = batch_or(lib, batch, "remove_mask")?;
+                    let version = lib.write_recipe(a.photo_id, &r.to_value(), Author::Ai, Some(batch))?;
+                    let revisions = lib.revisions(&ids)?;
+                    one(json!({ "batch_id": batch, "revisions": revisions, "version": version, "local": r.local }))
+                })
             }
             "view_mask" => view_mask(&lib, parse(args)?),
             "view_depth" => view_depth(&lib, parse(args)?),
@@ -183,6 +188,7 @@ Returns each Photo's new local id for edit_mask and remove_mask. Check it with v
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LocalArg {
+    expected: Option<BTreeMap<PhotoId, String>>,
     photo_id: PhotoId,
     local_id: String,
 }
@@ -190,6 +196,7 @@ struct LocalArg {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AddSpot {
+    expected: agent::Expected,
     photo_ids: Vec<PhotoId>,
     x: f64,
     y: f64,
@@ -203,6 +210,7 @@ struct AddSpot {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EditSpot {
+    expected: agent::Expected,
     photo_id: PhotoId,
     spot_id: String,
     x: Option<f64>,
@@ -219,6 +227,7 @@ struct EditSpot {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RemoveSpot {
+    expected: agent::Expected,
     photo_id: PhotoId,
     spot_id: Option<String>,
     #[serde(default)]
@@ -240,6 +249,7 @@ struct PickSpotSource {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AddMask {
+    expected: Option<BTreeMap<PhotoId, String>>,
     photo_ids: Vec<PhotoId>,
     mask: Value,
     adjust: BTreeMap<String, f64>,
@@ -250,6 +260,7 @@ struct AddMask {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EditMask {
+    expected: Option<BTreeMap<PhotoId, String>>,
     photo_id: PhotoId,
     local_id: String,
     #[serde(default)]
@@ -264,6 +275,7 @@ struct EditMask {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ViewMask {
+    recipe: Option<Value>,
     photo_id: PhotoId,
     local_id: Option<String>,
     mask: Option<Value>,
@@ -408,13 +420,16 @@ fn add_mask(lib: &mut Library, a: AddMask, batch: Option<BatchId>) -> Result<Vec
         });
         next.push((id, local_id, r));
     }
-    let batch = batch_or(lib, batch, "add_mask")?;
-    let mut out = BTreeMap::new();
-    for (id, local_id, r) in next {
-        let version = lib.write_recipe(id, &r.to_value(), Author::Ai, Some(batch))?;
-        out.insert(id, json!({ "version": version, "local_id": local_id }));
-    }
-    one(json!({ "batch_id": batch, "photos": out }))
+    lib.atomic(|lib| {
+        lib.check_revisions(&a.photo_ids, a.expected.as_ref())?;
+        let batch = batch_or(lib, batch, "add_mask")?;
+        let mut out = BTreeMap::new();
+        for (id, local_id, r) in next {
+            let version = lib.write_recipe(id, &r.to_value(), Author::Ai, Some(batch))?;
+            out.insert(id, json!({ "version": version, "local_id": local_id }));
+        }
+        one(json!({ "batch_id": batch,"revisions":lib.revisions(&a.photo_ids)?, "photos": out }))
+    })
 }
 
 fn edit_mask(lib: &mut Library, a: EditMask, batch: Option<BatchId>) -> Result<Vec<Part>> {
@@ -434,9 +449,14 @@ fn edit_mask(lib: &mut Library, a: EditMask, batch: Option<BatchId>) -> Result<V
     }
     l.adjust = local_adjust(&l.adjust, &a.set, a.relative)?;
     let local = l.clone();
-    let batch = batch_or(lib, batch, "edit_mask")?;
-    let version = lib.write_recipe(a.photo_id, &r.to_value(), Author::Ai, Some(batch))?;
-    one(json!({ "batch_id": batch, "version": version, "local": local }))
+    lib.atomic(|lib| {
+        let ids = [a.photo_id];
+        lib.check_revisions(&ids, a.expected.as_ref())?;
+        let batch = batch_or(lib, batch, "edit_mask")?;
+        let version = lib.write_recipe(a.photo_id, &r.to_value(), Author::Ai, Some(batch))?;
+        let revisions = lib.revisions(&ids)?;
+        one(json!({ "batch_id": batch, "revisions": revisions, "version": version, "local": local }))
+    })
 }
 
 /// Long edge of the render a Spot's source is picked on: plenty for a nearby match, and
@@ -527,13 +547,15 @@ fn add_spot(lib: &mut Library, a: AddSpot, batch: Option<BatchId>) -> Result<Vec
         r.spots.push(spot.clone());
         next.push((id, spot, r));
     }
-    let batch = batch_or(lib, batch, "add_spot")?;
-    let mut out = BTreeMap::new();
-    for (id, spot, r) in next {
-        let version = lib.write_recipe(id, &r.to_value(), Author::Ai, Some(batch))?;
-        out.insert(id, json!({ "version": version, "spot": spot }));
-    }
-    one(json!({ "batch_id": batch, "photos": out }))
+    agent::reviewed(lib, &a.expected, &a.photo_ids, |lib| {
+        let batch = batch_or(lib, batch, "add_spot")?;
+        let mut out = BTreeMap::new();
+        for (id, spot, r) in next {
+            let version = lib.write_recipe(id, &r.to_value(), Author::Ai, Some(batch))?;
+            out.insert(id, json!({ "version": version, "spot": spot }));
+        }
+        one(json!({ "batch_id": batch, "photos": out }))
+    })
 }
 
 fn edit_spot(lib: &mut Library, a: EditSpot, batch: Option<BatchId>) -> Result<Vec<Part>> {
@@ -563,9 +585,11 @@ fn edit_spot(lib: &mut Library, a: EditSpot, batch: Option<BatchId>) -> Result<V
         spot_mut(&mut r, &id)?.from = from;
     }
     let spot = spot_mut(&mut r, &a.spot_id)?.clone();
-    let batch = batch_or(lib, batch, "edit_spot")?;
-    let version = lib.write_recipe(a.photo_id, &r.to_value(), Author::Ai, Some(batch))?;
-    one(json!({ "batch_id": batch, "version": version, "spot": spot }))
+    agent::reviewed(lib, &a.expected, &[a.photo_id], |lib| {
+        let batch = batch_or(lib, batch, "edit_spot")?;
+        let version = lib.write_recipe(a.photo_id, &r.to_value(), Author::Ai, Some(batch))?;
+        one(json!({ "batch_id": batch, "version": version, "spot": spot }))
+    })
 }
 
 fn remove_spot(lib: &mut Library, a: RemoveSpot, batch: Option<BatchId>) -> Result<Vec<Part>> {
@@ -579,9 +603,11 @@ fn remove_spot(lib: &mut Library, a: RemoveSpot, batch: Option<BatchId>) -> Resu
         (None, true) => r.spots.clear(),
         _ => return Err(Error("pass either spot_id or all: true".into())),
     }
-    let batch = batch_or(lib, batch, "remove_spot")?;
-    let version = lib.write_recipe(a.photo_id, &r.to_value(), Author::Ai, Some(batch))?;
-    one(json!({ "batch_id": batch, "version": version, "spots": r.spots }))
+    agent::reviewed(lib, &a.expected, &[a.photo_id], |lib| {
+        let batch = batch_or(lib, batch, "remove_spot")?;
+        let version = lib.write_recipe(a.photo_id, &r.to_value(), Author::Ai, Some(batch))?;
+        one(json!({ "batch_id": batch, "version": version, "spots": r.spots }))
+    })
 }
 
 fn mean(p: &[f32]) -> f64 {
@@ -673,7 +699,7 @@ fn view_depth(lib: &Library, a: ViewDepth) -> Result<Vec<Part>> {
         "focus": [pct(range[0]), pct(range[1])],
         "subject": recipe.lens_blur.focus.is_none(),
         "histogram": depth.histogram(32).iter().map(|v| (*v as f64 * 1000.0).round() / 1000.0).collect::<Vec<_>>(),
-        "width": view.width, "height": view.height,
+            "width": view.width, "height": view.height,
     });
     if let (Some(x), Some(y)) = (a.x, a.y) {
         out["at"] = json!(lens_blur::focus_at(depth, x, y));
@@ -686,7 +712,11 @@ fn view_depth(lib: &Library, a: ViewDepth) -> Result<Vec<Part>> {
 
 fn view_mask(lib: &Library, a: ViewMask) -> Result<Vec<Part>> {
     let photo = lib.find_photo(a.photo_id)?;
-    let recipe = lib.current_recipe(a.photo_id)?;
+    let own = match &a.recipe {
+        Some(r) => Recipe::from_value(r)?,
+        None => lib.current_recipe(a.photo_id)?,
+    };
+    let recipe = lib.with_look(&photo, &own)?;
     let mask = match (&a.local_id, &a.mask) {
         (Some(id), None) => recipe
             .local
@@ -755,6 +785,7 @@ fn view_mask(lib: &Library, a: ViewMask) -> Result<Vec<Part>> {
     Ok(vec![
         Part::Json(
             json!({ "photo_id": photo.id, "kind": mask.kind(), "coverage": mean(&w),
+            "to_original":crate::geometry::to_original(photo.width,photo.height,&if a.whole {Default::default()} else {recipe.crop}),
             "width": view.width, "height": view.height }),
         ),
         Part::Jpeg(render::encode_jpeg(&view, 85)?),

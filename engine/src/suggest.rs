@@ -242,7 +242,42 @@ pub fn shoot_match_recipe(
     g.temp = want.temp - look.temp;
     g.tint = want.tint - look.tint;
     g.vibrance = want.vibrance - look.vibrance;
-    // The hero's Denoise carries over; without one, the frame's own noise decides.
+    // Preview and Apply share this merge. A reference supplies a style, never
+    // the coordinates, focus plane or noise treatment of a different Photo.
+    let own = lib.current_recipe(photo.id)?;
+    r.crop = own.crop;
+    r.spots = own.spots;
+    r.lens_blur = own.lens_blur;
+    if lib.read_recipe(photo.id)?.is_some() {
+        r.correction = own.correction;
+    }
+    let mut local = own.local;
+    for m in r.local {
+        if !local.iter().any(|x| x.id == m.id || x.mask == m.mask) {
+            local.push(m);
+        }
+    }
+    r.local = local;
+    for key in [
+        "denoise",
+        "noise",
+        "noiseDetail",
+        "noiseContrast",
+        "colorNoise",
+        "colorNoiseDetail",
+        "colorNoiseSmoothness",
+        "sharpen",
+        "sharpenRadius",
+        "sharpenDetail",
+        "sharpenMasking",
+    ] {
+        if let Some(v) = own.global.other.get(key) {
+            g.other.insert(key.into(), v.clone());
+        } else if !key.starts_with("sharpen") {
+            g.other.remove(key);
+        }
+    }
+    r.other.extend(own.other);
     crate::denoise::auto_fill(lib, photo, &mut r)?;
     Ok(r)
 }

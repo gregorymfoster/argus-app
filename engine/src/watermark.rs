@@ -4,9 +4,9 @@
 
 use crate::{Error, Result, RgbImage};
 use ab_glyph::{Font, FontVec, PxScale, ScaleFont};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Corner {
     TopLeft,
@@ -17,7 +17,7 @@ pub enum Corner {
     Center,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Watermark {
     pub text: String,

@@ -12,6 +12,36 @@ pub fn focus(lib: &mut Library, photo_id: PhotoId, next: &[PhotoId]) -> Result<u
     if !config(lib)?.focus_first {
         return Ok(0);
     }
+    // Keep half-size work for the next few Picks ahead of the rest of
+    // Prepare. Do not promote a full RAW or bypass the idle/cache gates.
+    for &id in next.iter().take(3) {
+        if lib
+            .photo(id)?
+            .is_some_and(|p| !p.in_drive && p.verdict == crate::library::Verdict::Pick)
+        {
+            lib.raise_job(&format!("denoise:{id}"), crate::denoise::PRIORITY_NEXT_PICK)?;
+        }
+    }
+    if matches!(
+        lib.keep_originals()?,
+        crate::library::KeepOriginals::Limit { .. } | crate::library::KeepOriginals::Working { .. }
+    ) {
+        for &id in next.iter().take(3) {
+            if lib
+                .photo(id)?
+                .is_some_and(|p| p.in_drive && p.verdict == crate::library::Verdict::Pick)
+            {
+                enqueue(
+                    lib,
+                    "download_originals",
+                    &json!({"photo_ids":[id],"near":photo_id}),
+                    Some(PRIORITY_PREFETCH),
+                    Some(&format!("prefetch:{id}")),
+                )?;
+                break;
+            }
+        }
+    }
     let mut n = 0;
     let targets = std::iter::once((photo_id, PRIORITY_FOCUS))
         .chain(next.iter().take(5).map(|&p| (p, PRIORITY_PREFETCH)));

@@ -321,7 +321,7 @@ fn picks_get_their_base_precomputed_when_noisy() {
     assert!(
         queued
             .iter()
-            .all(|j| j["priority"] == denoise::PRIORITY_PRECOMPUTE),
+            .all(|j| j["priority"] == denoise::PRIORITY_PRECOMPUTE_PICK),
         "{queued:?}"
     );
     // Opening the noisy one puts its base first.
@@ -343,10 +343,12 @@ fn picks_get_their_base_precomputed_when_noisy() {
     assert!(denoise::ready(&c).is_none(), "the clean Pick was skipped");
 }
 
-/// The half-size base comes first (a quarter of the tiles) and shows the Amount at once at
-/// every size; the full-size base follows only when a zoom needs it, and replaces it.
+/// Denoise is made at the size it is looked at (Greg, 2026-12-15): the view-size base comes
+/// first (35 tiles of a 61 MP frame's 1,080) and shows the Amount at once; a zoom past it
+/// brings the half-size base and, past half size, the full one. The Edit view at Fit keeps
+/// rendering from the view-size base throughout.
 #[test]
-fn the_half_size_base_comes_first_and_a_zoom_brings_the_full_one() {
+fn the_view_size_base_comes_first_and_a_zoom_brings_the_bigger_ones() {
     let raws = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/raw");
     let Some(raw) = std::fs::read_dir(&raws).ok().and_then(|d| {
         d.flatten()
@@ -381,34 +383,47 @@ fn the_half_size_base_comes_first_and_a_zoom_brings_the_full_one() {
     let of = |kind: &str| json1(&tools, "list_jobs", json!({ "kind": kind }));
     let first = of("denoise");
     assert_eq!(first.as_array().unwrap().len(), 1, "{first}");
-    assert_eq!(first[0]["args"]["half"], true, "{first}");
+    assert_eq!(first[0]["args"]["size"], "view", "{first}");
     assert_eq!(of("denoise_full").as_array().unwrap().len(), 0);
 
     let ran = jobs::run_next(&tools, Compute::Full).unwrap().unwrap();
     assert_eq!(ran.kind, "denoise");
     let made = &of("denoise")[0]["result"]["made"];
-    assert_eq!(made["size"], "half", "{made}");
+    assert_eq!(made["size"], "view", "{made}");
+    let view_tiles = made["tiles"].as_u64().unwrap();
+    assert!(
+        view_tiles <= denoise::tiles(denoise::VIEW_EDGE, denoise::VIEW_EDGE) as u64,
+        "{made}"
+    );
     let lib = Library::open(tools.library()).unwrap();
     let photo = lib.photo(id).unwrap().unwrap();
-    let (full, half) = (
+    let (full, half, view) = (
         denoise::base_file(&photo).unwrap(),
         denoise::half_file(&photo).unwrap(),
+        denoise::view_file(&photo).unwrap(),
     );
-    assert!(half.is_file() && !full.is_file());
-    assert_eq!(denoise::ready(&photo), Some(half.clone()));
+    assert!(view.is_file() && !half.is_file() && !full.is_file());
+    assert_eq!(denoise::ready(&photo), Some(view.clone()));
     assert!(
-        std::fs::metadata(&half).unwrap().len() > 0,
-        "the half base has pixels"
+        std::fs::metadata(&view).unwrap().len() > 0,
+        "the view base has pixels"
     );
-    // The Amount shows already, from the half base alone.
+    // The Amount shows already, from the view base alone.
     let shown = jpeg(&tools, id);
     assert!(
         roughness(&shown) < roughness(&plain),
-        "denoised from the half base: {} vs {}",
+        "denoised from the view base: {} vs {}",
         roughness(&shown),
         roughness(&plain)
     );
-    // A render bigger than the half base (here full size) takes it scaled up, not an error.
+    // The Edit view's own size and its Drag preview fit the base exactly.
+    for edge in [denoise::VIEW_EDGE, denoise::VIEW_EDGE / 2] {
+        let at = tools
+            .call("render_photo", json!({ "photo_id": id, "long_edge": edge }))
+            .unwrap();
+        assert!(at.iter().any(|p| matches!(p, Part::Jpeg(_))), "{edge}");
+    }
+    // A render bigger than the view base (here full size) takes it scaled up, not an error.
     let big = tools
         .call("render_photo", json!({ "photo_id": id }))
         .unwrap();
@@ -417,18 +432,55 @@ fn the_half_size_base_comes_first_and_a_zoom_brings_the_full_one() {
     // Editing at Fit never needs more: no full-size base is queued for an open Photo
     // (2026-12-12: one on every open cost Greg's editing about a minute of GPU each).
     assert_eq!(of("denoise_full").as_array().unwrap().len(), 0);
-    // A zoom past half size asks for it, behind the open Photo's own work.
+    // A view the view base covers asks for nothing.
     tools
         .render_detail(json!({ "photo_id": id, "long_edge": 1024 }))
         .unwrap();
+    let queued = |kind: &str| {
+        of(kind)
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|j| j["status"] == "queued")
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert!(queued("denoise").is_empty() && queued("denoise_full").is_empty());
+    // A zoom past it, still within half size, asks for the half-size base only.
+    tools
+        .render_detail(json!({ "photo_id": id, "long_edge": photo.width.max(photo.height) / 2 }))
+        .unwrap();
+    let stepping = queued("denoise");
+    assert_eq!(stepping.len(), 1, "{stepping:?}");
+    assert_eq!(stepping[0]["args"]["size"], "half", "{stepping:?}");
     assert_eq!(
-        of("denoise_full").as_array().unwrap().len(),
-        0,
+        stepping[0]["priority"],
+        json!(denoise::PRIORITY_FULL_OPEN),
+        "{stepping:?}"
+    );
+    assert!(
+        queued("denoise_full").is_empty(),
         "a zoom the half base covers"
     );
+    let status = json1(&tools, "denoise_status", json!({ "photo_id": id }));
+    assert_eq!(status["job"]["id"], stepping[0]["id"], "{status}");
+    let ran = jobs::run_next(&tools, Compute::Full).unwrap().unwrap();
+    assert_eq!(ran.kind, "denoise");
+    assert!(half.is_file() && view.is_file() && !full.is_file());
+    assert_eq!(denoise::ready(&photo), Some(half.clone()));
+    assert_eq!(
+        denoise::ready_for(&photo, Some(denoise::VIEW_EDGE)),
+        Some(view.clone()),
+        "the Edit view at Fit stays on its own base"
+    );
+    // A zoom past half size asks for the full one, behind the open Photo's own work.
     tools
         .render_detail(json!({ "photo_id": id, "long_edge": photo.width.max(photo.height) }))
         .unwrap();
+    assert!(
+        queued("denoise").is_empty(),
+        "the half base is made already"
+    );
     let next = of("denoise_full");
     assert_eq!(next.as_array().unwrap().len(), 1, "{next}");
     assert_eq!(next[0]["status"], "queued", "{next}");
@@ -454,14 +506,18 @@ fn the_half_size_base_comes_first_and_a_zoom_brings_the_full_one() {
     let made = &of("denoise_full")[0]["result"]["made"];
     assert_eq!(made["size"], "full", "{made}");
     assert!(
-        made["tiles"].as_u64() > of("denoise")[0]["result"]["made"]["tiles"].as_u64(),
-        "the half base took fewer tiles"
+        made["tiles"].as_u64().unwrap() > 20 * view_tiles,
+        "the view base took a small part of the tiles: {view_tiles} of {made}"
     );
     assert!(
-        full.is_file() && !half.is_file(),
-        "the full base replaces the half one"
+        full.is_file() && !half.is_file() && view.is_file(),
+        "the full base replaces the half one; the view one stays"
     );
     assert_eq!(denoise::ready(&photo), Some(full));
+    assert_eq!(
+        denoise::ready_for(&photo, Some(denoise::VIEW_EDGE)),
+        Some(view)
+    );
     assert!(roughness(&jpeg(&tools, id)) < roughness(&plain));
     // Nothing more is queued for it.
     assert!(jobs::run_next(&tools, Compute::Full).unwrap().is_none());
@@ -536,10 +592,10 @@ fn a_base_made_ahead_is_left_while_core_ml_is_out() {
     assert!(denoise::ready(&photo).is_some(), "made for the open Photo");
 }
 
-/// A likely keeper gets only its half-size base made ahead; the full one (~78 s, ~300 MB on
+/// A likely keeper gets only its view-size base made ahead; the full one (~78 s, ~300 MB on
 /// an A7R V) waits for 1:1 or export, unless the keeper becomes a Pick (2026-11-29).
 #[test]
-fn a_keeper_gets_only_the_half_base_ahead_until_it_is_a_pick() {
+fn a_keeper_gets_only_the_view_base_ahead_until_it_is_a_pick() {
     let raw = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/raw-a7rv/DSC08006.ARW");
     if !raw.is_file() {
         eprintln!("keeper precompute: needs fixtures/raw-a7rv/DSC08006.ARW, skipping");
@@ -568,21 +624,22 @@ fn a_keeper_gets_only_the_half_base_ahead_until_it_is_a_pick() {
     for f in [
         denoise::file_of(&photo, denoise::Size::Full),
         denoise::half_file(&photo),
+        denoise::view_file(&photo),
     ]
     .into_iter()
     .flatten()
     {
         let _ = std::fs::remove_file(f);
     }
-    json1(
-        &tools,
-        "enqueue_job",
-        json!({ "kind": "denoise", "args": { "photo_id": id, "precompute": true, "keeper": true, "half": true } }),
-    );
+    // What Prepare queues for a likely keeper.
+    let mut lib = Library::open(tools.library()).unwrap();
+    denoise::queue_keepers(&mut lib, &[id]).unwrap();
+    drop(lib);
     jobs::drain(&tools, Compute::Full).unwrap();
-    assert!(
-        denoise::ready(&photo).is_some(),
-        "the half-size base was made"
+    assert_eq!(
+        denoise::ready(&photo),
+        denoise::view_file(&photo),
+        "the view-size base was made"
     );
     assert!(
         denoise::full_ready(&photo).is_none(),
@@ -661,63 +718,7 @@ fn half_size_base_quality() {
     let quiet = |_: usize, _: usize| {};
     for (n, raw) in raws.iter().enumerate() {
         for rel in [0.12f64, 0.3] {
-            let mut clean = argus_engine::decode(raw).unwrap();
-            // A centre crop on even sensor coordinates, so the colour pattern holds.
-            let (cx, cy, cw, ch) = clean.crop;
-            let x0 = (cx + (cw - SIDE) / 2) & !1;
-            let y0 = (cy + (ch - SIDE) / 2) & !1;
-            clean.crop = (x0, y0, SIDE, SIDE);
-            let sw = clean.sensor_width;
-            // Four stops darker, like a party frame.
-            for y in y0..y0 + SIDE {
-                for x in x0..x0 + SIDE {
-                    let q = (y & 1) * 2 + (x & 1);
-                    let v = &mut clean.mosaic[y * sw + x];
-                    *v = (clean.black[q] + (*v as f32 - clean.black[q]).max(0.0) / 16.0) as u16;
-                }
-            }
-            let mut noisy = argus_engine::decode(raw).unwrap();
-            noisy.crop = clean.crop;
-            // Noise variance a*s + b (s = 0..1 of white), `rel` of the signal at the crop's
-            // median green: Auto Denoise's 0.12 (a room at ISO 2000) and 0.3 (ISO 12800).
-            let mut greens: Vec<f32> = (y0..y0 + SIDE)
-                .step_by(2)
-                .flat_map(|y| (x0..x0 + SIDE).step_by(2).map(move |x| (y, x)))
-                .map(|(y, x)| {
-                    let x = if clean.cfa[y & 1][x & 1] == 1 {
-                        x
-                    } else {
-                        x + 1
-                    };
-                    let q = (y & 1) * 2 + (x & 1);
-                    (clean.mosaic[y * sw + x] as f32 - clean.black[q])
-                        / (clean.white[q] - clean.black[q])
-                })
-                .collect();
-            greens.sort_by(f32::total_cmp);
-            let median = greens[greens.len() / 2].max(1e-4) as f64;
-            let a = 0.8 * rel * rel * median;
-            let b = 0.2 * rel * rel * median * median;
-            let mut seed = 0x2545F4914F6CDD1Du64 ^ n as u64;
-            let mut uniform = move || {
-                seed ^= seed << 13;
-                seed ^= seed >> 7;
-                seed ^= seed << 17;
-                (seed >> 11) as f64 / (1u64 << 53) as f64
-            };
-            for y in y0..y0 + SIDE {
-                for x in x0..x0 + SIDE {
-                    let q = (y & 1) * 2 + (x & 1);
-                    let range = (clean.white[q] - clean.black[q]) as f64;
-                    let s = (clean.mosaic[y * sw + x] as f64 - clean.black[q] as f64) / range;
-                    let g = (-2.0 * uniform().max(1e-12).ln()).sqrt()
-                        * (std::f64::consts::TAU * uniform()).cos();
-                    let v = s + g * (a * s.max(0.0) + b).sqrt();
-                    noisy.mosaic[y * sw + x] = (clean.black[q] as f64 + v * range)
-                        .round()
-                        .clamp(0.0, 65535.0) as u16;
-                }
-            }
+            let (clean, noisy) = darkened_and_noised(raw, SIDE, rel, n as u64);
             let full = |r: &argus_engine::RawPhoto| {
                 demosaic_bilinear(&normalize_white_balance(r), SIDE, SIDE, r.cfa)
             };
@@ -749,6 +750,123 @@ fn half_size_base_quality() {
             );
         }
     }
+}
+
+/// The evidence for the view-size base (2026-12-14): shown at the Edit view's scale (a sixth
+/// of the frame), is the real model run on that already-shrunk image as good as the full or
+/// half base shrunk to it? Same darkened, noised crops as [`half_size_base_quality`], 1536 px
+/// shown at 256. Slow (the real model on the CPU, about 2 minutes a case), so run it by hand:
+/// `cargo test --profile fast --test engine denoise::view_size_base_quality -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn view_size_base_quality() {
+    use argus_engine::pipeline::{
+        demosaic_bilinear, normalize_demosaic_half, normalize_white_balance, resize_area,
+    };
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures");
+    let mut raws: Vec<_> = ["raw", "raw-a7rv"]
+        .iter()
+        .filter_map(|d| std::fs::read_dir(dir.join(d)).ok())
+        .flat_map(|d| d.flatten().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("arw")))
+        .collect();
+    raws.sort();
+    const SIDE: usize = 1536;
+    const SMALL: usize = 256;
+    let quiet = |_: usize, _: usize| {};
+    for (n, raw) in raws.iter().enumerate() {
+        for rel in [0.12f64, 0.3] {
+            let (clean, noisy) = darkened_and_noised(raw, SIDE, rel, n as u64);
+            // What the Edit view starts from: the half-size demosaic, area-resized.
+            let small = |rgb: &[f32], w: usize, h: usize| resize_area(rgb, w, h, SMALL).0;
+            let (clean_half, hw, hh) = normalize_demosaic_half(&clean);
+            let clean_small = small(&clean_half, hw, hh);
+            let (noisy_half, ..) = normalize_demosaic_half(&noisy);
+            let noisy_small = small(&noisy_half, hw, hh);
+            let noisy_full =
+                demosaic_bilinear(&normalize_white_balance(&noisy), SIDE, SIDE, noisy.cfa);
+            let full_run = denoise::denoise(&noisy_full, SIDE, SIDE, &quiet).unwrap();
+            let half_run = denoise::denoise(&noisy_half, hw, hh, &quiet).unwrap();
+            let view_run = denoise::denoise(&noisy_small, SMALL, SMALL, &quiet).unwrap();
+            println!(
+                "{} noise {rel}: at view size noisy {:.2} dB, full base {:.2} ({} tiles), half base {:.2} ({} tiles), view-size base {:.2} ({} tiles)",
+                raw.file_name().unwrap().to_string_lossy(),
+                psnr(&clean_small, &noisy_small),
+                psnr(&clean_small, &small(&full_run, SIDE, SIDE)),
+                denoise::tiles(SIDE, SIDE),
+                psnr(&clean_small, &small(&half_run, hw, hh)),
+                denoise::tiles(hw, hh),
+                psnr(&clean_small, &view_run),
+                denoise::tiles(SMALL, SMALL),
+            );
+        }
+    }
+}
+
+/// A sample RAW's centre `side` px crop four stops darker, like a party frame, and the same
+/// with sensor noise added to its mosaic: variance a*s + b (s = 0..1 of white), `rel` of the
+/// signal at the crop's median green (Auto Denoise's 0.12 is a room at ISO 2000, 0.3 is
+/// ISO 12800). Returns (clean, noisy), both cropped.
+fn darkened_and_noised(
+    raw: &Path,
+    side: usize,
+    rel: f64,
+    seed: u64,
+) -> (argus_engine::RawPhoto, argus_engine::RawPhoto) {
+    let mut clean = argus_engine::decode(raw).unwrap();
+    // A centre crop on even sensor coordinates, so the colour pattern holds.
+    let (cx, cy, cw, ch) = clean.crop;
+    let x0 = (cx + (cw - side) / 2) & !1;
+    let y0 = (cy + (ch - side) / 2) & !1;
+    clean.crop = (x0, y0, side, side);
+    let sw = clean.sensor_width;
+    for y in y0..y0 + side {
+        for x in x0..x0 + side {
+            let q = (y & 1) * 2 + (x & 1);
+            let v = &mut clean.mosaic[y * sw + x];
+            *v = (clean.black[q] + (*v as f32 - clean.black[q]).max(0.0) / 16.0) as u16;
+        }
+    }
+    let mut noisy = argus_engine::decode(raw).unwrap();
+    noisy.crop = clean.crop;
+    let mut greens: Vec<f32> = (y0..y0 + side)
+        .step_by(2)
+        .flat_map(|y| (x0..x0 + side).step_by(2).map(move |x| (y, x)))
+        .map(|(y, x)| {
+            let x = if clean.cfa[y & 1][x & 1] == 1 {
+                x
+            } else {
+                x + 1
+            };
+            let q = (y & 1) * 2 + (x & 1);
+            (clean.mosaic[y * sw + x] as f32 - clean.black[q]) / (clean.white[q] - clean.black[q])
+        })
+        .collect();
+    greens.sort_by(f32::total_cmp);
+    let median = greens[greens.len() / 2].max(1e-4) as f64;
+    let a = 0.8 * rel * rel * median;
+    let b = 0.2 * rel * rel * median * median;
+    let mut seed = 0x2545F4914F6CDD1Du64 ^ seed;
+    let mut uniform = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 11) as f64 / (1u64 << 53) as f64
+    };
+    for y in y0..y0 + side {
+        for x in x0..x0 + side {
+            let q = (y & 1) * 2 + (x & 1);
+            let range = (clean.white[q] - clean.black[q]) as f64;
+            let s = (clean.mosaic[y * sw + x] as f64 - clean.black[q] as f64) / range;
+            let g = (-2.0 * uniform().max(1e-12).ln()).sqrt()
+                * (std::f64::consts::TAU * uniform()).cos();
+            let v = s + g * (a * s.max(0.0) + b).sqrt();
+            noisy.mosaic[y * sw + x] = (clean.black[q] as f64 + v * range)
+                .round()
+                .clamp(0.0, 65535.0) as u16;
+        }
+    }
+    (clean, noisy)
 }
 
 /// Dragging a slider on a denoised Photo re-renders from memory: the base is read from disk

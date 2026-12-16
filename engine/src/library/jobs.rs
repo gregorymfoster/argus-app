@@ -270,6 +270,15 @@ impl Library {
     /// Claim the next job as `c` says: the open Photo's first, then the `first` Shoot's
     /// (Prepare), then by priority.
     pub fn claim_with(&mut self, c: &Claim) -> Result<Option<Job>> {
+        self.atomic(|lib| {
+            let job = lib.next_matching(c, None)?;
+            job.map(|j| lib.start_job(j)).transpose()
+        })
+    }
+
+    /// Claim and preview use the same priority order. The scoped caller passes only IDs
+    /// validated in this transaction. An empty set can never fall through to the full Queue.
+    pub(crate) fn next_matching(&self, c: &Claim, ids: Option<&[JobId]>) -> Result<Option<Job>> {
         let list = |kinds: &[&str]| {
             kinds
                 .iter()
@@ -301,32 +310,71 @@ impl Library {
                 list(kinds)
             )
         });
-        let tx = self.db.transaction().map_err(db_err)?;
-        let next: Option<Job> = tx
-            .query_row(
-                &format!("SELECT {COLS} FROM jobs WHERE status = 'queued' AND priority >= ?1{hold} ORDER BY priority >= ?2 DESC, IFNULL({JOB_SHOOT} IN ({first}), 0) DESC, priority DESC, id LIMIT 1"),
+        let only = ids.map_or(String::new(), |ids| {
+            let keys = ids
+                .iter()
+                .map(JobId::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            format!(" AND id IN ({keys})")
+        });
+        self.db.query_row(
+                &format!("SELECT {COLS} FROM jobs WHERE status = 'queued' AND priority >= ?1{hold}{only} ORDER BY priority >= ?2 DESC, IFNULL({JOB_SHOOT} IN ({first}), 0) DESC, priority DESC, id LIMIT 1"),
                 params![c.min_priority, c.held_below],
                 job,
             )
             .optional()
-            .map_err(db_err)?;
-        let Some(mut j) = next else { return Ok(None) };
+            .map_err(db_err)
+    }
+
+    /// Part of the same immediate transaction as next_matching.
+    pub(crate) fn start_job(&self, mut j: Job) -> Result<Job> {
+        debug_assert!(!self.db.is_autocommit());
         let now = time::now();
-        // Another process may have taken it between the read and the write.
-        let took = tx
+        let took = self.db
             .execute(
                 "UPDATE jobs SET status = 'running', started_at = ?2, interrupted = NULL, pid = ?3 WHERE id = ?1 AND status = 'queued'",
                 params![j.id, now, std::process::id() as i64],
             )
             .map_err(db_err)?;
-        tx.commit().map_err(db_err)?;
         if took == 0 {
-            return Ok(None);
+            return Err(Error(format!("Job {} is no longer queued", j.id)));
         }
         j.status = JobStatus::Running;
         j.started_at = Some(now);
         j.interrupted = None;
-        Ok(Some(j))
+        Ok(j)
+    }
+
+    /// Include jobs targeting an explicit Photo list. The caller checks every Photo
+    /// and reference before taking one. Omit potentially large, unused result bodies.
+    pub(crate) fn shoot_candidates(
+        &self,
+        shoot: super::ShootId,
+        ids: Option<&[JobId]>,
+        claiming: bool,
+    ) -> Result<Vec<Job>> {
+        // Keep the write transaction short. A claim need not scan finished job history.
+        // Explicit IDs always include terminal jobs so retrying a completed set is safe.
+        let scope = match ids {
+            Some(_) => "id IN (SELECT value FROM json_each(?2))",
+            None if claiming => "?2 IS NULL AND status IN ('queued', 'running')",
+            None => "?2 IS NULL",
+        };
+        let mut statement = self.db.prepare(&format!(
+            "SELECT id,kind,args,priority,label,status,done,total,NULL,error,created_at,started_at,finished_at,interrupted
+             FROM jobs WHERE {scope}
+             AND ({JOB_SHOOT} = ?1 OR (json_type(args, '$.photo_ids') = 'array' AND
+                EXISTS (SELECT 1 FROM json_each(args, '$.photo_ids') a JOIN photos p ON p.id = a.value WHERE p.shoot_id = ?1)))
+             ORDER BY id DESC"
+        )).map_err(db_err)?;
+        let rows = statement
+            .query_map(
+                params![shoot, ids.map(|ids| serde_json::json!(ids).to_string())],
+                job,
+            )
+            .map_err(db_err)?;
+        rows.collect::<std::result::Result<_, _>>().map_err(db_err)
     }
 
     /// A Shoot's jobs created since `since` (an RFC 3339 time), by kind: how many are
@@ -371,6 +419,73 @@ impl Library {
             .query_map([below], |r| Ok((r.get(0)?, r.get(1)?)))
             .map_err(db_err)?;
         rows.collect::<std::result::Result<_, _>>().map_err(db_err)
+    }
+
+    // Persist the exact chunk before calling an external app. A retry reads this
+    // receipt even after requeue_stale_jobs clears the ordinary progress counters.
+    pub(crate) fn delivery_checkpoint(&self, id: JobId, args: &Value) -> Result<()> {
+        let changed = self
+            .db
+            .execute(
+                "UPDATE jobs SET args=?2 WHERE id=?1 AND kind='send_photos' AND status='running'",
+                params![id, args.to_string()],
+            )
+            .map_err(db_err)?;
+        if changed != 1 {
+            return Err(Error("Delivery stopped".into()));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn reconcile_delivery(
+        &mut self,
+        id: JobId,
+        uncertain: &[String],
+        accepted: &[String],
+    ) -> Result<()> {
+        self.atomic(|lib| {
+            let job = lib.job(id)?;
+            if job.kind != "send_photos" || job.status != JobStatus::Failed {
+                return Err(Error("Choose a failed delivery".into()));
+            }
+            let mut args = job.args;
+            let pending = args["uncertain"]
+                .as_array()
+                .filter(|v| !v.is_empty())
+                .ok_or_else(|| Error("No unconfirmed delivery".into()))?;
+            if args["uncertain"] != serde_json::json!(uncertain) {
+                return Err(Error(
+                    "Delivery changed. Check the current list of files.".into(),
+                ));
+            }
+            if !accepted
+                .iter()
+                .all(|s| pending.contains(&Value::String(s.clone())))
+            {
+                return Err(Error("Only confirm files in the uncertain chunk".into()));
+            }
+            let mut remaining = args["remaining"]
+                .as_array()
+                .cloned()
+                .ok_or_else(|| Error("Missing delivery paths".into()))?;
+            remaining.retain(|p| !accepted.iter().any(|s| p == s));
+            args["remaining"] = serde_json::json!(remaining);
+            args["uncertain"] = Value::Null;
+            let changed = lib
+                .db
+                .execute(
+                    "UPDATE jobs SET args = ?2, status = 'queued', error = NULL,
+                    started_at = NULL, finished_at = NULL WHERE id = ?1 AND NOT EXISTS (
+                    SELECT 1 FROM jobs j WHERE j.dedupe_key = jobs.dedupe_key
+                    AND j.status IN ('running', 'queued'))",
+                    params![id, args.to_string()],
+                )
+                .map_err(db_err)?;
+            if changed != 1 {
+                return Err(Error("This delivery is already queued".into()));
+            }
+            Ok(())
+        })
     }
 
     pub fn job_progress(&self, id: JobId, done: i64, total: i64) -> Result<()> {
@@ -506,6 +621,13 @@ impl Library {
     /// gone. A job another live Argus process runs (the app beside `argus work`) stays its,
     /// or both would run it (formal/Queue.tla). Safe to call any time. Returns how many.
     pub fn requeue_stale_jobs(&self) -> Result<usize> {
+        self.requeue_stale_in(|_| true)
+    }
+
+    pub(crate) fn stale_claims(
+        &self,
+        allowed: impl Fn(JobId) -> bool,
+    ) -> Result<Vec<(JobId, Option<i64>)>> {
         let mut q = self
             .db
             .prepare("SELECT id, pid FROM jobs WHERE status = 'running'")
@@ -515,11 +637,15 @@ impl Library {
             .map_err(db_err)?
             .collect::<std::result::Result<_, _>>()
             .map_err(db_err)?;
+        Ok(running
+            .into_iter()
+            .filter(|(id, pid)| allowed(*id) && !pid.is_some_and(super::process_alive))
+            .collect())
+    }
+
+    pub(crate) fn requeue_stale_in(&self, allowed: impl Fn(JobId) -> bool) -> Result<usize> {
         let mut n = 0;
-        for (id, pid) in running {
-            if pid.is_some_and(super::process_alive) {
-                continue;
-            }
+        for (id, pid) in self.stale_claims(allowed)? {
             // Still the same claim: not taken again since the read.
             n += self
                 .db

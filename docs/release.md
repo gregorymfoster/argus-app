@@ -45,4 +45,6 @@ Back up the key and its password somewhere safe. If they're lost, every installe
 
 `node --test scripts/release/latest-json.test.mjs` covers the `latest.json` format, and `scripts/release/install.test.sh` the installer. The build itself can only be checked on macOS, so the release script's own final check (the published `latest.json` version) and installing the `.dmg` are the test.
 
+The Mac release build uses `uv` to run `scripts/release/check-helper.py` with a pinned JSON Schema validator. Before publishing it opens a temporary Library with the bundled executable, checks the MCP handshake and Library path, and validates every full and compact schema against Draft 2020-12.
+
 Release-only config (version, public key, update URL, ad-hoc signing, updater bundles) is merged over `app/tauri.conf.json` at build time, so dev builds don't need the key and never update themselves.

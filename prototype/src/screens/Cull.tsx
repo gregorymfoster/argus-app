@@ -404,7 +404,7 @@ function stackRuns(row: Photo[], pos: Record<string, { first: boolean; last: boo
 }
 
 /** The grid's selection of two or more, for ⌘E (App owns the key; the selection lives here). */
-export const gridSelection = { ids: [] as string[] };
+export const gridSelection = { ids: [] as string[], review: [] as string[] };
 
 export function CullScreen({ onExport, onCull }: { onExport: (ids?: string[]) => void; onCull: () => void }) {
   const { state, dispatch } = useLibrary();
@@ -496,6 +496,10 @@ export function CullScreen({ onExport, onCull }: { onExport: (ids?: string[]) =>
   }, [all, bestPhotos, state]);
   const atLeast = useMemo(() => [0, 1, 2, 3, 4, 5].map((n) => all.filter((p) => starsOf(state, p.id).stars >= n).length), [all, state]);
 
+  useEffect(() => {
+    gridSelection.review = visible.filter((p) => sel.has(p.id)).map((p) => p.id);
+    return () => void (gridSelection.review = []);
+  }, [sel, visible]);
   const current = visible[Math.min(cur, visible.length - 1)];
   useEffect(() => keepersAt(current?.id ?? null, visible.map((p) => p.id)), [current, visible]);
   // Lightroom: flags apply to every selected photo, or the current one.
@@ -505,10 +509,20 @@ export function CullScreen({ onExport, onCull }: { onExport: (ids?: string[]) =>
     if (ids.length === 1) dispatch({ type: 'verdict/set', id: ids[0], verdict: v, by: 'you' });
     else dispatch({ type: 'batch', label: `${ids.length} ${v === 'unflagged' ? 'unflagged' : `to ${v}`}`, actions: ids.map((id) => ({ type: 'verdict/set', id, verdict: v, by: 'you' })) });
   };
+  const proposals = Object.values(takes).flat().filter((t) => t.proposal && t.status === 'open');
+  const latest = proposals.reduce((n, t) => Math.max(n, t.proposal ?? 0), 0);
+  const draft = proposals.filter((t) => t.proposal === latest);
+  const reviewEdits = (edits: Suggestion[]) => openApply({
+    kind: 'takes', takes: edits,
+    words: { title: 'Review assistant edits', note: 'Each Photo has its own adjustments.', foot: 'will change. The rest stay waiting' },
+    apply: (keep) => acceptNow(edits.filter((t) => keep.includes(t.photoId))),
+  });
   // A accepts the first take on each target as one batch.
   // A: the first waiting take on each Photo; on more than one through the Apply popover.
   const acceptFirst = (ids: string[]) => {
-    const firsts = ids.map((id) => (takes[id] ?? []).find((t) => t.status === 'open')).filter((t) => !!t);
+    const staged = draft.filter((t) => ids.includes(t.photoId));
+    if (staged.length) return reviewEdits(staged);
+    const firsts = ids.map((id) => (takes[id] ?? []).find((t) => t.status === 'open' && !t.proposal)).filter((t) => !!t);
     if (!firsts.length) return dispatch({ type: 'toast', text: 'No Suggestions waiting on these Photos' });
     if (firsts.length > 1) return openApply({ kind: 'takes', takes: firsts, apply: (keep) => acceptNow(firsts.filter((t) => keep.includes(t.photoId))) });
     acceptNow(firsts);
@@ -819,6 +833,7 @@ export function CullScreen({ onExport, onCull }: { onExport: (ids?: string[]) =>
           <span className="vsep" />
           <h1 title={SHOOT.name}>{SHOOT.name}</h1>
           <FoundLine />
+          {draft.length > 0 && <Button variant="outline" size="sm" data-testid="review-assistant" onClick={() => reviewEdits(draft)}>Review {draft.length} assistant edit{draft.length === 1 ? '' : 's'}</Button>}
           {state.importing && <ImportProgress />}
           <span className="grow" />
           <Seg
@@ -1272,9 +1287,9 @@ function LearnHint({ l, moved = 0 }: { l: Learning; moved?: number }) {
     ? `Learning from ${l.picks} Picks, ${l.rejects} Rejects${l.changed && fresh ? ` · ${l.changed} re-rated` : ''}${moved && fresh ? ` · ${moved} ahead moved up` : ''}`
     : learnsAfter(l);
   return (
-    <Tip label="As you flag, the AI's stars on the rest of this Shoot refresh from your Picks and Rejects. Your own flags and stars never change.">
-      <span className="foot-learn" data-testid="learn-hint" data-learning={l.learning}>
-        <Sparkles size={11} /> {text}
+    <Tip label={text + '. Your own flags and stars never change.'}>
+      <span className="foot-learn" tabIndex={0} aria-label={text} data-testid="learn-hint" data-learning={l.learning}>
+        <Sparkles size={11} /> {fresh && l.changed > 0 ? `${l.changed} re-rated` : null}
       </span>
     </Tip>
   );

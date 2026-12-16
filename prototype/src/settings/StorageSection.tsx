@@ -8,7 +8,7 @@ import { toast } from 'sonner';
 import { ChevronLeft, Cloud, HardDrive, Folder, Server } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
-import { pickFolder } from '../data/backend';
+import { call, pickFolder } from '../data/backend';
 import { LIVE } from '../data/live';
 import { refreshPolls, usePoll } from '../data/poll';
 import { bytes, clearCache, relinkOriginals, storage, tidy, type Storage } from '../data/libraries';
@@ -110,14 +110,14 @@ export function StorageSection() {
 
   const denoise = disk.denoise_cache ?? { bytes: 0, files: 0 };
   const parts = [
-    { key: 'originals', label: 'Originals in the Library', where: 'originals/', u: disk.originals_in_library, color: 'var(--text)', why: places.places.length ? 'Copied to your backups' : 'Only copy until backed up' },
+    { key: 'originals', label: 'Originals in the Library', where: 'originals/', u: disk.originals_in_library, color: 'var(--text)', why: places.places.length ? 'Check coverage under Backups' : 'Only copy until backed up' },
     {
       key: 'elsewhere',
       label: 'Originals left in place',
       where: disk.elsewhere_folders?.length ? `${tidy(disk.elsewhere_folders[0])}${disk.elsewhere_folders.length > 1 ? `, +${disk.elsewhere_folders.length - 1}` : ''}` : 'none',
       u: disk.originals_elsewhere,
       color: 'var(--text-3)',
-      why: disk.elsewhere_offline ? `Outside the Library · ${disk.elsewhere_offline} folders offline` : 'Outside the Library folder',
+      why: disk.elsewhere_offline ? `${disk.elsewhere_offline} external folders offline` : 'Outside the Library folder',
     },
     {
       key: 'drive',
@@ -125,10 +125,10 @@ export function StorageSection() {
       where: 'Google Drive',
       u: disk.in_drive ?? { bytes: 0, files: 0 },
       color: 'var(--border-strong)',
-      why: 'Not on this disk · downloads when you edit or export',
+      why: 'Downloads for Edit and Export',
     },
     { key: 'db', label: 'Edits and Library database', where: 'library.db', u: disk.database, color: 'var(--done)', why: 'Every Verdict, Recipe and Look' },
-    { key: 'snapshots', label: 'Database backups', where: 'backups/', u: disk.backups, color: 'var(--shoot)', why: 'Daily copies of the database, same disk' },
+    { key: 'snapshots', label: 'Database backups', where: 'backups/', u: disk.backups, color: 'var(--shoot)', why: 'Daily copies on this Mac' },
     { key: 'previews', label: 'Previews', where: 'previews/', u: disk.previews, color: 'var(--pick)', why: 'Rebuildable from the originals' },
     { key: 'denoise', label: 'AI Denoise cache', where: 'cache/denoise/', u: denoise, color: 'var(--accent)', why: `Rebuildable · up to ${Math.round((disk.denoise_cap ?? 0) / 2 ** 30)} GB` },
     { key: 'cache', label: 'Other cache', where: 'cache/', u: { bytes: Math.max(0, disk.cache.bytes - denoise.bytes), files: Math.max(0, disk.cache.files - denoise.files) }, color: 'var(--reject)', why: 'Rebuildable' },
@@ -155,7 +155,7 @@ export function StorageSection() {
           <span className="faint" data-testid="storage-free">{bytes(disk.free_bytes)} free on this disk</span>
         </div>
         <div className="store-stat">
-          <span className="faint">In the Library folder</span>
+          <span className="faint">Library on this Mac</span>
           <span className="store-big">{bytes(disk.total.bytes)}</span>
         </div>
         <div className="store-stat">
@@ -169,6 +169,13 @@ export function StorageSection() {
           </span>
         </div>
       </div>
+      {!!disk.untracked_raws?.files && (
+        <div className="lib-row" data-testid="untracked-raws">
+          <span>{disk.untracked_raws.files.toLocaleString()} RAW {disk.untracked_raws.files === 1 ? 'file' : 'files'} outside the catalog · {bytes(disk.untracked_raws.bytes)}. Argus backups skip these files.</span>
+          <span className="grow" />
+          <Button size="sm" variant="outline" onClick={() => void call('reveal', { path: disk.library + '/originals' }).catch(fail)}>Show originals</Button>
+        </div>
+      )}
       <div className="lib-bar" role="img" aria-label="Disk use">
         {parts.filter((p) => p.key !== 'drive').map((p) => (
           <span key={p.key} style={{ width: `${(p.u.bytes / whole) * 100}%`, background: p.color }} />
@@ -255,7 +262,7 @@ export function StorageSection() {
                 <ProgressBar label={`${bytes(job.done * 1048576)} of ${bytes(job.total * 1048576)}`} done={job.done} total={job.total} eta={left(job)} count={false} />
               ) : (
                 <span className="faint">
-                  {p.waiting > 0 ? <span className="accent-text">{p.waiting.toLocaleString()} Photos waiting</span> : `${p.photos_in.toLocaleString()} Photos`} · last {whenText(p.last_ok)}
+                  {p.waiting > 0 ? <span className="accent-text">{p.waiting.toLocaleString()} Photos waiting</span> : `${p.photos_in.toLocaleString()} Photos`}{p.edits_pending && <span className="accent-text"> · Edits waiting</span>} · last {whenText(p.last_ok)}
                 </span>
               )}
             </button>

@@ -416,6 +416,19 @@ function cullWrite(a: Action): CullWrite | null {
   return w.flags.length || w.stars.length || w.passes.length ? w : null;
 }
 
+// Includes drags still waiting for their debounce timer.
+const pendingEdits = new Map<string, Promise<Written>>();
+export async function editsSaved(ids: string[]) {
+  for (;;) {
+    const pending = ids.map((id) => pendingEdits.get(id)).filter(Boolean);
+    if (!pending.length) return;
+    await Promise.all(pending);
+  }
+}
+export function isSaving(id: string) {
+  return pendingEdits.has(id);
+}
+
 /** Live: an edit being made (a slider drag), saved as one batch once it settles. */
 interface Pending {
   key: string;
@@ -511,7 +524,14 @@ export function LibraryProvider({ children, skipImport }: { children: ReactNode;
       const recipe = recipeOf(after, id);
       const versions = after.versions[id];
       const label = versions?.[versions.length - 1]?.label ?? undoLabel(a).label;
-      return save(a, undoLabel(a).key, () => saveRecipe(id, recipe, label).then(afterSave(id)));
+      save(a, undoLabel(a).key, () => saveRecipe(id, recipe, label).then(afterSave(id)));
+      const batch = pending.current?.batch ?? now.current.past.at(-1)?.batch;
+      if (batch) {
+        pendingEdits.set(id, batch);
+        const clear = () => { if (pendingEdits.get(id) === batch) pendingEdits.delete(id); };
+        void batch.then(clear, clear);
+      }
+      return;
     }
     const look = now.current.look;
     if (a.type === 'look/adjust' && look) {

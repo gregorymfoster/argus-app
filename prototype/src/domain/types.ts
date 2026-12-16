@@ -71,6 +71,8 @@ export interface Photo {
   meta?: { camera: string; lens?: string; captured: string; size: string; exposure?: string; isoFocal?: string };
   /** Live: a stamp of the current Recipe (null if never edited), so the grid shows edits. */
   edit?: string | null;
+  adjustedByYou?: boolean;
+  shootId?: number;
   group: boolean;
   /** Live mode: the person's own Verdict already in the Library. */
   personVerdict?: Verdict;
@@ -323,6 +325,7 @@ export interface AppliedPreset {
 
 /** A complete edit the AI proposes for one Photo; nothing changes until it's accepted. */
 export interface Suggestion {
+  proposal?: number;
   id: string;
   photoId: string;
   rank: number;

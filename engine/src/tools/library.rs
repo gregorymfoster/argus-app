@@ -166,11 +166,26 @@ pub(super) fn specs() -> Vec<ToolSpec> {
             read_only: true,
         },
         ToolSpec {
+            name:"review_selection",
+            description:"Review ordered photo_ids, all Picks of a Shoot (picks_of), or a saved selection. numbers takes a subset by position. short saves a reusable local reference. compact omits revisions. Pass revisions as expected for edits and include selection on Export to check flags and membership.",
+            input_schema:json!({"type":"object","properties":{"photo_ids":ids,"selection":{"type":"string"},"numbers":ids,"picks_of":id,"short":{"type":"boolean"},"compact":{"type":"boolean"}}}),
+            read_only:true,
+        },
+        ToolSpec {
             name: "get_contact_sheet",
-            description: "See a whole Shoot at once, as you need to before judging any one Photo: a grid image of up to 30 numbered thumbnails per page, in capture order, plus a legend mapping each number to its Photo id, Verdict and Stack. Ask for further pages while `pages` is larger.",
-            input_schema: json!({ "type": "object", "required": ["shoot_id"], "properties": {
-                "shoot_id": id, "page": { "type": "integer", "minimum": 1 } } }),
+            description:"Up to 30 numbered Photos per page. Give exactly one of shoot_id, ordered photo_ids across Shoots, or a copied selection. Set edited to see saved edits. Check preview for fallback originals. compact returns each Photo as an array in fields order, with values common to every Photo in shared.",
+            input_schema:json!({"type":"object","properties":{"shoot_id":id,"photo_ids":ids,"selection":{"type":"string"},"compact":{"type":"boolean"},"edited":{"type":"boolean"},"page":{"type":"integer","minimum":1}}}),
             read_only: true,
+        },
+        ToolSpec {
+            name: "cull_batch",
+            description: "Set different AI Verdicts, reasons and star ratings together. Each Photo needs a verdict or stars. Keeps the person's choices and returns batch_id and revisions for undo_batch.",
+            input_schema: json!({"type":"object","required":["decisions"],"properties":{
+                "expected":{"type":"object","description":"Recipe revisions from review_selection"},
+                "decisions":{"type":"array","minItems":1,"items":{"type":"object","required":["photo_id"],
+                    "properties":{"photo_id":id,"verdict":verdict,"stars":{"type":"integer","minimum":0,"maximum":5},"reason":{"type":"string"}}}}
+            }}),
+            read_only:false,
         },
         ToolSpec {
             name: "set_verdict",
@@ -325,17 +340,87 @@ impl Tools {
                     Part::Jpeg(encode_preview_jpeg(&img)?),
                 ])
             }
+            "review_selection" => {
+                let request: Review = parse(args)?;
+                let key = lib.library_id()?;
+                let (mut reply, body) = lib.snapshot(|lib| {
+                    let (ids, scope) = match request.picks_of {
+                        Some(shoot)
+                            if request.photo_ids.is_none() && request.selection.is_none() =>
+                        {
+                            (lib.shoot_picks(shoot)?, Some(shoot))
+                        }
+                        Some(_) => {
+                            return Err(Error(
+                                "Choose one of picks_of, photo_ids or selection".into(),
+                            ))
+                        }
+                        None => resolve(lib, &key, request.photo_ids, request.selection)?,
+                    };
+                    let scope = scope.filter(|_| request.numbers.is_none());
+                    let ids = if let Some(numbers) = request.numbers {
+                        numbers
+                            .into_iter()
+                            .map(|n| {
+                                ids.get(n.wrapping_sub(1))
+                                    .copied()
+                                    .ok_or_else(|| Error(format!("No Photo number {n}")))
+                            })
+                            .collect::<Result<Vec<_>>>()?
+                    } else {
+                        ids
+                    };
+                    lib.check_revisions(&ids, None)?;
+                    let revisions = lib.revisions(&ids)?;
+                    let items = ids
+                        .iter()
+                        .map(|id| {
+                            Ok(format!(
+                                "{id}-{}-{}",
+                                revisions[id],
+                                flag_stamp(&lib.find_photo(*id)?)
+                            ))
+                        })
+                        .collect::<Result<Vec<_>>>()?
+                        .join(",");
+                    let prefix = scope.map(|s| format!("p{s}:")).unwrap_or_default();
+                    let mut reply = json!({ "photo_ids": ids });
+                    if !request.compact {
+                        reply["revisions"] = json!(revisions);
+                    }
+                    if let Some(shoot) = scope {
+                        reply["picks_of"] = json!(shoot);
+                    }
+                    Ok((reply, format!("{prefix}{items}")))
+                })?;
+                // Memoize only when asked, after the read snapshot ends. A concurrent
+                // change makes this selection stale when reopened, never silently newer.
+                let token = if request.short {
+                    let hash = selection_hash(&body);
+                    lib.set_setting(&format!("review.{hash}"), &json!(body))?;
+                    format!("s{hash}")
+                } else {
+                    body
+                };
+                reply["selection"] = json!(format!("argus:1:{key}:{token}"));
+                one(reply)
+            }
             "get_contact_sheet" => {
                 let a: GetContactSheet = parse(args)?;
-                contact_sheet(&lib, a.shoot_id, a.page.unwrap_or(1))
+                let key = lib.library_id()?;
+                lib.snapshot(|lib| contact_sheet(lib, &key, a))
+            }
+            "cull_batch" => {
+                let request: CullBatch = parse(args)?;
+                lib.atomic(|lib| cull_batch(lib, request, batch))
             }
             "set_verdict" => {
                 let a: SetVerdict = parse(args)?;
-                set_verdict(&mut lib, a, batch)
+                lib.atomic(|lib| set_verdict(lib, a, batch))
             }
             "set_rating" => {
                 let a: SetRating = parse(args)?;
-                set_rating(&mut lib, a, batch)
+                lib.atomic(|lib| set_rating(lib, a, batch))
             }
             other => Err(unknown_tool(other)),
         }
@@ -451,9 +536,184 @@ struct GetPreview {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Review {
+    #[serde(default)]
+    short: bool,
+    #[serde(default)]
+    compact: bool,
+    picks_of: Option<ShootId>,
+    photo_ids: Option<Vec<PhotoId>>,
+    selection: Option<String>,
+    numbers: Option<Vec<usize>>,
+}
+
+// Keep Recipe revisions separate: changing a flag must invalidate the handoff, but
+// must not spuriously mark an in-progress slider edit stale.
+fn flag_stamp(p: &Photo) -> String {
+    let flag = match p.verdict {
+        Verdict::Pick => 'p',
+        Verdict::Unflagged => 'u',
+        Verdict::Reject => 'r',
+    };
+    let by = match p.verdict_by {
+        Some(Author::Ai) => 'a',
+        Some(Author::Person) => 'h',
+        None => 'n',
+    };
+    format!("{flag}{by}")
+}
+
+fn resolve(
+    lib: &Library,
+    key: &str,
+    ids: Option<Vec<PhotoId>>,
+    selection: Option<String>,
+) -> Result<(Vec<PhotoId>, Option<ShootId>)> {
+    match (ids, selection) {
+        (Some(ids), None) => {
+            lib.check_revisions(&ids, None)?;
+            Ok((ids, None))
+        }
+        (None, Some(reference)) => reopen(lib, key, &reference),
+        _ => Err(Error("Choose photo_ids or selection".into())),
+    }
+}
+
+fn selection_hash(body: &str) -> String {
+    blake3::hash(body.as_bytes()).to_hex()[..32].to_owned()
+}
+
+pub(super) fn reopen(
+    lib: &Library,
+    key: &str,
+    reference: &str,
+) -> Result<(Vec<PhotoId>, Option<ShootId>)> {
+    let invalid = || Error("Invalid selection".into());
+    let items = reference
+        .trim()
+        .strip_prefix(&format!("argus:1:{key}:"))
+        .ok_or_else(|| Error("Invalid selection or different Library".into()))?;
+    let stored;
+    let items = if let Some(hash) = items.strip_prefix('s') {
+        if hash.len() != 32 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(invalid());
+        }
+        stored = lib.setting(&format!("review.{hash}"))?;
+        stored
+            .as_ref()
+            .and_then(Value::as_str)
+            .filter(|body| selection_hash(body) == hash)
+            .ok_or_else(|| Error("Saved selection unavailable. Review the Photos again.".into()))?
+    } else {
+        items
+    };
+    let (scope, items) = match items.split_once(':') {
+        Some((scope, items)) => {
+            let id = scope
+                .strip_prefix('p')
+                .ok_or_else(invalid)?
+                .parse::<ShootId>()
+                .map_err(|_| invalid())?;
+            (Some(id), items)
+        }
+        None => (None, items),
+    };
+    let mut expected = BTreeMap::new();
+    let mut ids = Vec::new();
+    let mut flags = Vec::new();
+    for item in items.split(',') {
+        let (id, revision) = item.split_once('-').ok_or_else(invalid)?;
+        let id = id.parse::<PhotoId>().map_err(|_| invalid())?;
+        // Older selections carried only a Recipe revision.
+        let revision = if let Some((revision, flag)) = revision.split_once('-') {
+            flags.push((id, flag));
+            revision
+        } else {
+            revision
+        };
+        ids.push(id);
+        expected.insert(id, revision.to_owned());
+    }
+    if let Some(shoot) = scope {
+        lib.check_picks(shoot, &ids)?;
+    }
+    lib.check_revisions(&ids, Some(&expected))?;
+    let mut changed = Vec::new();
+    for (id, flag) in flags {
+        if flag_stamp(&lib.find_photo(id)?) != flag {
+            changed.push(id);
+        }
+    }
+    if !changed.is_empty() {
+        return Err(Error(format!(
+            "Flags changed on Photos {changed:?}. Review the selection again."
+        )));
+    }
+    Ok((ids, scope))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct GetContactSheet {
-    shoot_id: ShootId,
+    #[serde(default)]
+    compact: bool,
+    shoot_id: Option<ShootId>,
+    photo_ids: Option<Vec<PhotoId>>,
+    selection: Option<String>,
+    #[serde(default)]
+    edited: bool,
     page: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CullBatch {
+    decisions: Vec<Decision>,
+    expected: Option<BTreeMap<PhotoId, String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Decision {
+    photo_id: PhotoId,
+    verdict: Option<Verdict>,
+    stars: Option<u8>,
+    reason: Option<String>,
+}
+
+fn cull_batch(lib: &mut Library, request: CullBatch, batch: Option<BatchId>) -> Result<Vec<Part>> {
+    let ids: Vec<_> = request.decisions.iter().map(|d| d.photo_id).collect();
+    lib.check_revisions(&ids, request.expected.as_ref())?;
+    let batch = batch_or(lib, batch, "Assistant cull")?;
+    let mut kept_flags = Vec::new();
+    let mut kept_stars = Vec::new();
+    let mut changed = Vec::new();
+    for d in request.decisions {
+        let id = d.photo_id;
+        if d.verdict.is_none() && (d.stars.is_none() || d.reason.is_some()) {
+            return Err(Error(format!(
+                "Photo {id} needs a Verdict or stars. Supply a reason only with a Verdict."
+            )));
+        }
+        let mut wrote = false;
+        if let Some(v) = d.verdict {
+            let kept = lib.set_verdict(&[id], v, Author::Ai, d.reason.as_deref(), Some(batch))?;
+            wrote |= kept.is_empty();
+            kept_flags.extend(kept);
+        }
+        if let Some(stars) = d.stars {
+            let kept = lib.set_rating(&[id], stars, Author::Ai, Some(batch))?;
+            wrote |= kept.is_empty();
+            kept_stars.extend(kept);
+        }
+        if wrote {
+            changed.push(id);
+        }
+    }
+    one(
+        json!({"batch_id":batch,"changed":changed,"revisions":lib.revisions(&changed)?,
+        "kept_person_verdicts":kept_flags,"kept_person_ratings":kept_stars}),
+    )
 }
 
 #[derive(Deserialize)]
@@ -477,7 +737,10 @@ fn set_verdict(lib: &mut Library, a: SetVerdict, batch: Option<BatchId>) -> Resu
         Some(batch),
     )?;
     let changed = without(&a.photo_ids, &kept);
-    one(json!({ "verdict": a.verdict, "changed": changed, "kept_person_verdicts": kept }))
+    one(
+        json!({ "verdict": a.verdict, "batch_id":batch,"revisions":lib.revisions(&changed)?,
+                "changed": changed, "kept_person_verdicts": kept }),
+    )
 }
 
 /// `ids` less `kept`, in order.
@@ -515,13 +778,49 @@ fn set_rating(lib: &mut Library, a: SetRating, batch: Option<BatchId>) -> Result
     let batch = batch_or_begin(lib, &a.photo_ids, batch, author, "set_rating")?;
     let kept = lib.set_rating(&a.photo_ids, a.stars, author, Some(batch))?;
     let changed = without(&a.photo_ids, &kept);
-    one(json!({ "stars": a.stars, "changed": changed, "kept_person_ratings": kept }))
+    one(
+        json!({ "stars": a.stars, "batch_id":batch,"revisions":lib.revisions(&changed)?,
+                "changed": changed, "kept_person_ratings": kept }),
+    )
+}
+
+/// A lossless column header and shared values keep 30 thumbnail legends short.
+/// Derive both from the normal rows so adding a field never changes only one format.
+fn compact_rows(info: &mut Value, rows: &[Value]) {
+    let mut shared = json!({});
+    let mut fields = Vec::new();
+    if let Some(first) = rows.first().and_then(Value::as_object) {
+        for (key, value) in first {
+            if rows.iter().all(|row| row[key] == *value) {
+                shared[key] = value.clone();
+            } else {
+                fields.push(key);
+            }
+        }
+    }
+    info["fields"] = json!(fields);
+    info["shared"] = shared;
+    info["photos"] = Value::Array(
+        rows.iter()
+            .map(|row| Value::Array(fields.iter().map(|key| row[*key].clone()).collect()))
+            .collect(),
+    );
 }
 
 /// One page of a Shoot's Contact sheet: a grid JPEG with each cell numbered (1-based
 /// position in capture order across the whole Shoot) and a legend for those numbers.
-fn contact_sheet(lib: &Library, shoot: ShootId, page: usize) -> Result<Vec<Part>> {
-    let photos = lib.shoot_photos(shoot)?;
+fn contact_sheet(lib: &Library, key: &str, a: GetContactSheet) -> Result<Vec<Part>> {
+    let shoot = a.shoot_id;
+    let page = a.page.unwrap_or(1);
+    let photos = match shoot {
+        Some(id) if a.photo_ids.is_none() && a.selection.is_none() => lib.shoot_photos(id)?,
+        Some(_) => return Err(Error("Choose a Shoot or a selection".into())),
+        None => resolve(lib, key, a.photo_ids, a.selection)?
+            .0
+            .into_iter()
+            .map(|id| lib.find_photo(id))
+            .collect::<Result<Vec<_>>>()?,
+    };
     let pages = photos.len().div_ceil(SHEET_PER_PAGE).max(1);
     if page == 0 || page > pages {
         return Err(Error(format!("page {page} is out of range 1..={pages}")));
@@ -535,27 +834,61 @@ fn contact_sheet(lib: &Library, shoot: ShootId, page: usize) -> Result<Vec<Part>
         .map(|(i, p)| (i + 1, p))
         .collect();
 
-    let legend: Vec<Value> = on_page
+    let ids = on_page.iter().map(|(_, p)| p.id).collect::<Vec<_>>();
+    let revisions = lib.revisions(&ids)?;
+    let edited: Vec<_> = ids
         .iter()
-        .map(|(n, p)| {
-            json!({ "n": n, "photo_id": p.id, "file_name": p.file_name, "captured_at": p.captured_at,
-                    "verdict": p.verdict, "verdict_by": p.verdict_by, "stars": p.stars, "stack": p.stack, "stack_rank": p.stack_rank, "best": p.best })
-        })
+        .filter(|id| a.edited && revisions[*id] != "0")
+        .copied()
         .collect();
-    let info = json!({ "shoot_id": shoot, "page": page, "pages": pages,
-                       "photos_in_shoot": photos.len(), "photos": legend });
+    let paths = if edited.is_empty() {
+        BTreeMap::new()
+    } else {
+        super::edited_previews(lib, &edited, 400)?
+    };
+    let root = lib.root();
+    let thumbs = on_page
+        .par_iter()
+        .map(|(_, p)| {
+            let img = paths
+                .get(&p.id)
+                .and_then(|path| path.as_ref())
+                .and_then(|path| image::open(root.join(path)).ok());
+            let status = if img.is_some() {
+                "edited"
+            } else if paths.contains_key(&p.id) {
+                "edited unavailable, showing original"
+            } else {
+                "original"
+            };
+            let img = match img {
+                Some(img) => img,
+                None => open_preview(p)?,
+            };
+            Ok((
+                img.thumbnail(SHEET_CELL - 8, SHEET_CELL - 8).to_rgb8(),
+                status,
+            ))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let legend: Vec<Value> = on_page.iter().zip(&thumbs).map(|((n,p),(_,preview))|{
+        let rev = &revisions[&p.id];
+        let version = rev.split('.').next().and_then(|n| n.parse::<i64>().ok()).unwrap_or(0);
+        json!({"n":n,"photo_id":p.id,"file_name":p.file_name,"shoot_id":p.shoot_id,
+            "version":version,"revision":rev,"preview":preview,"captured_at":p.captured_at,
+            "verdict":p.verdict,"verdict_by":p.verdict_by,"stars":p.stars,"stack":p.stack,"stack_rank":p.stack_rank,"best":p.best})
+    }).collect();
+    let mut info = json!({ "shoot_id": shoot, "page": page, "pages": pages, "selection_count": photos.len(),
+                       "photos_in_shoot": photos.len() });
+    if a.compact {
+        compact_rows(&mut info, &legend);
+    } else {
+        info["photos"] = Value::Array(legend);
+    }
     if on_page.is_empty() {
         return Ok(vec![Part::Json(info)]);
     }
 
-    let thumbs = on_page
-        .par_iter()
-        .map(|(_, p)| {
-            Ok(open_preview(p)?
-                .thumbnail(SHEET_CELL - 8, SHEET_CELL - 8)
-                .to_rgb8())
-        })
-        .collect::<Result<Vec<_>>>()?;
     let cols = SHEET_COLUMNS.min(on_page.len() as u32);
     let rows = (on_page.len() as u32).div_ceil(SHEET_COLUMNS);
     let mut sheet = image::RgbImage::from_pixel(
@@ -563,7 +896,7 @@ fn contact_sheet(lib: &Library, shoot: ShootId, page: usize) -> Result<Vec<Part>
         rows * SHEET_CELL,
         image::Rgb([24, 24, 24]),
     );
-    for (i, ((n, _), t)) in on_page.iter().zip(&thumbs).enumerate() {
+    for (i, ((n, _), (t, _))) in on_page.iter().zip(&thumbs).enumerate() {
         let (cx, cy) = (
             (i as u32 % SHEET_COLUMNS) * SHEET_CELL,
             (i as u32 / SHEET_COLUMNS) * SHEET_CELL,

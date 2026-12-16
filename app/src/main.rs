@@ -92,14 +92,20 @@ fn app_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             &PredefinedMenuItem::cut(app, None)?,
             &PredefinedMenuItem::copy(app, None)?,
             &PredefinedMenuItem::paste(app, None)?,
-            &MenuItem::with_id(app, "edit:select-all", "Select All", true, Some("CmdOrCtrl+A"))?,
+            &MenuItem::with_id(
+                app,
+                "edit:select-all",
+                "Select All",
+                true,
+                Some("CmdOrCtrl+A"),
+            )?,
         ],
     )?;
     let items = menu.items()?;
-    match items
-        .iter()
-        .position(|i| i.as_submenu().is_some_and(|m| m.text().is_ok_and(|t| t == "Edit")))
-    {
+    match items.iter().position(|i| {
+        i.as_submenu()
+            .is_some_and(|m| m.text().is_ok_and(|t| t == "Edit"))
+    }) {
         Some(at) => {
             menu.remove(&items[at])?;
             menu.insert(&edit, at)?;
@@ -112,14 +118,29 @@ fn app_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         "Photo",
         true,
         &[
-            &MenuItem::with_id(app, "edit:rotate-left", "Rotate Left", true, Some("CmdOrCtrl+["))?,
-            &MenuItem::with_id(app, "edit:rotate-right", "Rotate Right", true, Some("CmdOrCtrl+]"))?,
+            &MenuItem::with_id(
+                app,
+                "edit:rotate-left",
+                "Rotate Left",
+                true,
+                Some("CmdOrCtrl+["),
+            )?,
+            &MenuItem::with_id(
+                app,
+                "edit:rotate-right",
+                "Rotate Right",
+                true,
+                Some("CmdOrCtrl+]"),
+            )?,
         ],
     )?;
     let at = menu
         .items()?
         .iter()
-        .position(|i| i.as_submenu().is_some_and(|m| m.text().is_ok_and(|t| t == "Edit")))
+        .position(|i| {
+            i.as_submenu()
+                .is_some_and(|m| m.text().is_ok_and(|t| t == "Edit"))
+        })
         .map_or(2, |i| i + 1);
     menu.insert(&photo, at)?;
     Ok(menu)
@@ -162,6 +183,46 @@ async fn call(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+// WKWebView may lose clipboard activation while the last slider save completes.
+// Only accept Argus selections, never expose arbitrary pasteboard contents.
+#[tauri::command]
+async fn selection_clipboard(selection: Option<String>) -> Result<String, String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let valid = |s: &str| {
+        s.starts_with("argus:1:")
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b":,.-".contains(&b))
+    };
+    if let Some(text) = selection {
+        if !valid(&text) {
+            return Err("Invalid selection".into());
+        }
+        let mut child = Command::new("/usr/bin/pbcopy")
+            .stdin(Stdio::piped())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        child
+            .stdin
+            .take()
+            .ok_or("Clipboard unavailable")?
+            .write_all(text.as_bytes())
+            .map_err(|e| e.to_string())?;
+        if child.wait().map_err(|e| e.to_string())?.success() {
+            return Ok(text);
+        }
+    } else {
+        let output = Command::new("/usr/bin/pbpaste")
+            .output()
+            .map_err(|e| e.to_string())?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        if output.status.success() && valid(text.trim()) {
+            return Ok(text.trim().to_owned());
+        }
+    }
+    Err("Copy an Argus selection first".into())
 }
 
 fn main() {
@@ -270,6 +331,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             call,
+            selection_clipboard,
             updates::update_status,
             updates::check_for_updates,
             updates::restart_to_update

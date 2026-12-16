@@ -71,7 +71,7 @@ rm -rf "$OUT" && mkdir -p "$OUT"
 node -e '
   const [v, k, e] = process.argv.slice(1);
   console.log(JSON.stringify({ version: v,
-    bundle: { createUpdaterArtifacts: true, macOS: { signingIdentity: "-" } },
+    bundle: { resources: { "../target/release/argus": "bin/argus" }, createUpdaterArtifacts: true, macOS: { signingIdentity: "-" } },
     plugins: { updater: { pubkey: k, endpoints: [e] } } }));' \
   "$VERSION" "$(cat "$KEY.pub")" "https://github.com/$RELEASE_REPO/releases/latest/download/latest.json" \
   > "$OUT/release.conf.json"
@@ -89,6 +89,10 @@ if [ -f "$OAUTH" ]; then
 else
   echo "release: no $OAUTH, so this build has no Google Drive sign-in" >&2
 fi
+# Bundle the same engine and protocol as the window, including on a clean Mac.
+export ARGUS_RELEASE_VERSION="$VERSION"
+"${PRIO[@]}" cargo build --locked --release -p argus-cli
+[ "$(target/release/argus --version)" = "argus $VERSION" ] || die "helper version mismatch"
 # npm ci wipes and reinstalls node_modules; skip it when the lockfile hasn't changed since.
 scripts/cached app-npm --in app/package.json --in app/package-lock.json --out app/node_modules \
   -- sh -c 'cd app && npm ci --no-audit --no-fund'
@@ -107,6 +111,8 @@ unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
 
 step "Collecting the release files"
 bundle=app/target/release/bundle
+scripts/timeout 90 uv run --isolated --with 'jsonschema==4.26.0' python scripts/release/check-helper.py \
+  "$bundle/macos/Argus.app/Contents/Resources/bin/argus" "$VERSION"
 tarball=$(ls "$bundle"/macos/*.app.tar.gz | head -n1)
 [ -f "$tarball.sig" ] || die "updater signature missing; is the signing key right?"
 cp "$(ls "$bundle"/dmg/*.dmg | head -n1)" "$OUT/$name.dmg"
@@ -117,6 +123,7 @@ node scripts/release/latest-json.mjs --version "$VERSION" --repo "$RELEASE_REPO"
 scripts/release/notes.sh "$VERSION" "$name.dmg" "$(shasum -a 256 "$OUT/$name.dmg" | cut -d" " -f1)" > "$OUT/notes.md"
 echo "$SHA" > "$OUT/built-from"
 scripts/release/stamp-install.sh "$VERSION" "$OUT/$name.dmg" "$SHA" > "$OUT/install.sh"
+chmod +x "$OUT/install.sh"   # the release doc runs it straight from out/ (0.1.32: Permission denied)
 ls -la "$OUT"
 fi
 if [ "$MODE" = --build-only ]; then echo "Built $TAG in $OUT (app: app/target/release/bundle/macos/Argus.app); publish with --publish-only"; exit 0; fi

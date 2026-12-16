@@ -28,6 +28,7 @@ mod kinds;
 mod policy;
 mod resume;
 mod run;
+pub(crate) mod scoped;
 mod worker;
 
 pub use fanout::*;
@@ -35,6 +36,7 @@ pub use focus::*;
 pub use kind::*;
 pub use kinds::*;
 pub use policy::*;
+pub(crate) use resume::drive_export;
 pub use resume::queue_orphaned_runs;
 pub use run::*;
 pub use worker::*;
@@ -60,8 +62,9 @@ pub use worker::*;
 // - `denoise` {photo_id}: AI Denoise's base for one RAW ([`crate::denoise`]), queued when the
 //   person saves a Denoise Amount, or opens a Photo whose AI edit has one; with `precompute`,
 //   queued for each RAW Pick at the lowest priority so it runs while the Mac is idle, kept
-//   under [`crate::denoise::CACHE_CAP`]; with `half`, the half-size base, a quarter of the
-//   work, which then queues
+//   under [`crate::denoise::CACHE_CAP`]; `size` names the base ([`crate::denoise::Size`]):
+//   `view`, the Edit view's own 1536 px image (what all of the above queue), or `half`, which
+//   a zoom past the view size queues under its own key ahead of
 // - `denoise_full` {photo_id}: the full-size base, behind the open Photo's work when a zoom
 //   past half size asks for it ([`crate::denoise::queue_full_for_view`]) or, for a Pick's
 //   precompute, last of all

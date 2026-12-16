@@ -150,6 +150,9 @@ pub static KINDS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
 pub static MODEL_KINDS: LazyLock<Vec<&'static str>> = LazyLock::new(|| names(Kind::needs_model));
 
 /// The kinds the side lane runs beside the main lane's job ([`Kind::side_lane`]).
+pub static TRANSFER_KINDS: &[&str] = &["backup", "free_up_space", "download_originals"];
+pub static OTHER_LANES: LazyLock<Vec<&'static str>> =
+    LazyLock::new(|| SIDE_KINDS.iter().chain(TRANSFER_KINDS).copied().collect());
 pub static SIDE_KINDS: LazyLock<Vec<&'static str>> = LazyLock::new(|| names(Kind::side_lane));
 
 /// Long model runs ([`Kind::long_run`]).

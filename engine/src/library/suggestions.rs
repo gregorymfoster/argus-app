@@ -15,6 +15,9 @@ pub struct Suggestion {
     /// Set when the Suggestion matches this reference Photo's edit ("apply to the rest").
     pub reference_id: Option<PhotoId>,
     pub rank: i64,
+    pub proposal: Option<i64>,
+    #[serde(skip)]
+    base_revision: Option<String>,
     pub title: String,
     pub note: String,
     pub recipe: Value,
@@ -26,7 +29,7 @@ pub struct Suggestion {
 }
 
 const COLS: &str =
-    "s.id, s.photo_id, s.job_id, s.rank, s.title, s.note, s.recipe, s.preview, s.status, s.at, s.reference_id";
+    "s.id, s.photo_id, s.job_id, s.rank, s.title, s.note, s.recipe, s.preview, s.status, s.at, s.reference_id, s.proposal, s.base_revision";
 
 fn suggestion(r: &Row) -> rusqlite::Result<Suggestion> {
     let recipe: String = r.get(6)?;
@@ -35,6 +38,8 @@ fn suggestion(r: &Row) -> rusqlite::Result<Suggestion> {
         photo_id: r.get(1)?,
         job_id: r.get(2)?,
         rank: r.get(3)?,
+        proposal: r.get(11)?,
+        base_revision: r.get(12)?,
         title: r.get(4)?,
         note: r.get(5)?,
         recipe: serde_json::from_str(&recipe).unwrap_or_default(),
@@ -56,7 +61,7 @@ impl Library {
         list: &[(String, String, Value, Option<String>)],
     ) -> Result<Vec<i64>> {
         let tx = self.db.transaction().map_err(db_err)?;
-        let same = "photo_id = ?1 AND status = 'open' AND (reference_id IS NULL) = (?2 IS NULL)";
+        let same = "photo_id = ?1 AND status = 'open' AND proposal IS NULL AND (reference_id IS NULL) = (?2 IS NULL)";
         let old: Vec<String> = {
             let mut q = tx
                 .prepare(&format!(
@@ -90,6 +95,27 @@ impl Library {
             let _ = std::fs::remove_file(self.root.join(p));
         }
         self.log_takes(photo, job, reference, &ids, list);
+        Ok(ids)
+    }
+
+    /// Store one reviewed set separately from local Suggestions. The caller holds the
+    /// writer transaction, so the first row id identifies the whole proposal.
+    pub(crate) fn stage_edits(&self, edits: &[(PhotoId, Value, String)]) -> Result<Vec<i64>> {
+        let mut ids = Vec::new();
+        let group: i64 = self
+            .db
+            .query_row("SELECT COALESCE(MAX(id),0)+1 FROM suggestions", [], |r| {
+                r.get(0)
+            })
+            .map_err(db_err)?;
+        let at = time::now();
+        for (id, recipe, note) in edits {
+            self.db.execute("UPDATE suggestions SET status='dismissed' WHERE photo_id=?1 AND proposal IS NOT NULL AND status='open'",[id]).map_err(db_err)?;
+            self.db.execute("INSERT INTO suggestions (photo_id,rank,title,note,recipe,status,at,proposal,base_revision)
+                VALUES (?1,1,'Assistant edit',?2,?3,'open',?4,?5,?6)",
+                params![id,note,recipe.to_string(),at,group,self.revision(*id)?]).map_err(db_err)?;
+            ids.push(self.db.last_insert_rowid());
+        }
         Ok(ids)
     }
 
@@ -149,10 +175,39 @@ impl Library {
         author: Author,
         amount: Option<f64>,
     ) -> Result<(BatchId, Vec<(i64, Suggestion)>)> {
+        self.atomic(|lib| lib.accept_checked(ids, author, amount))
+    }
+
+    fn accept_checked(
+        &mut self,
+        ids: &[i64],
+        author: Author,
+        amount: Option<f64>,
+    ) -> Result<(BatchId, Vec<(i64, Suggestion)>)> {
         let list = ids
             .iter()
             .map(|&id| self.suggestion(id))
             .collect::<Result<Vec<_>>>()?;
+        let mut guarded = std::collections::HashSet::new();
+        for s in &list {
+            if let Some(base) = &s.base_revision {
+                if s.status != "open"
+                    || &self.revision(s.photo_id)? != base
+                    || !guarded.insert(s.photo_id)
+                {
+                    return Err(Error(format!(
+                        "Photo {} changed since the assistant reviewed it. Ask for a fresh edit.",
+                        s.photo_id
+                    )));
+                }
+            }
+        }
+        if list
+            .iter()
+            .any(|s| s.proposal.is_none() && guarded.contains(&s.photo_id))
+        {
+            return Err(Error("Select one edit per Photo".into()));
+        }
         let label = match list.as_slice() {
             [one] => format!("Suggestion: {}", one.title),
             many => format!("Suggestions on {} Photos", many.len()),
@@ -171,7 +226,7 @@ impl Library {
             let offer = crate::crop_offer::is_offer(&s.title);
             self.db
                 .execute(
-                    "UPDATE suggestions SET status = CASE WHEN id = ?1 THEN 'accepted' ELSE 'open' END
+                    "UPDATE suggestions SET status = CASE WHEN id = ?1 THEN 'accepted' WHEN proposal IS NOT NULL THEN 'dismissed' ELSE 'open' END
                      WHERE photo_id = ?2 AND (id = ?1 OR (NOT ?3 AND status = 'accepted' AND title NOT LIKE ?4))",
                     params![s.id, s.photo_id, offer, format!("{}%", crate::crop_offer::PREFIX)],
                 )

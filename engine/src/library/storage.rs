@@ -58,6 +58,9 @@ pub struct Storage {
     pub photos: i64,
     /// Originals copied into the Library's `originals/` folder.
     pub originals_in_library: Usage,
+    /// RAWs under originals/ which have no catalog entry. They are never
+    /// part of cache cleanup or automatic offload.
+    pub untracked_raws: Usage,
     /// Originals the Library reads where they are (outside its folder). Not part of the
     /// Library's size on disk, and offline when their disk is.
     pub originals_elsewhere: Usage,
@@ -137,7 +140,51 @@ pub struct MoveReport {
 }
 
 /// Size of everything under `dir` (0 when it doesn't exist).
+fn clearable(root: &Path, remove: bool) -> Result<Usage> {
+    let mut total = Usage::default();
+    let Ok(entries) = std::fs::read_dir(root.join(CACHE_DIR)) else {
+        return Ok(total);
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        if name == "backup-drive" || name == "cloud-originals.lock" {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        if meta.is_dir() {
+            total.add(usage(&path));
+        } else {
+            total.add(Usage {
+                bytes: meta.len(),
+                files: 1,
+            });
+        }
+        if remove {
+            let result = if meta.is_dir() {
+                std::fs::remove_dir_all(&path)
+            } else {
+                std::fs::remove_file(&path)
+            };
+            result.map_err(|e| Error(format!("clear cache: {e}")))?;
+        }
+    }
+    Ok(total)
+}
+
+/// Rebuildable files and previews both count toward a combined limit. Offline
+/// previews, database snapshots, manifests and lock files are never evicted here.
+pub(super) fn working_bytes(root: &Path) -> Result<u64> {
+    Ok(usage(&root.join(PREVIEWS_DIR))
+        .bytes
+        .saturating_add(clearable(root, false)?.bytes))
+}
+
 fn usage(dir: &Path) -> Usage {
+    sum_files(dir, &mut |_, _| {})
+}
+
+fn sum_files(dir: &Path, visit: &mut dyn FnMut(&Path, Usage)) -> Usage {
     let mut u = Usage::default();
     let Ok(entries) = std::fs::read_dir(dir) else {
         return u;
@@ -145,12 +192,14 @@ fn usage(dir: &Path) -> Usage {
     for e in entries.flatten() {
         let Ok(meta) = e.metadata() else { continue };
         if meta.is_dir() {
-            u.add(usage(&e.path()));
-        } else {
-            u.add(Usage {
+            u.add(sum_files(&e.path(), visit));
+        } else if meta.is_file() {
+            let file = Usage {
                 bytes: meta.len(),
                 files: 1,
-            });
+            };
+            visit(&e.path(), file);
+            u.add(file);
         }
     }
     u
@@ -284,6 +333,7 @@ impl Library {
             })
             .map_err(db_err)?;
         let mut photos = 0;
+        let mut known = HashSet::new();
         let mut folders: HashMap<PathBuf, usize> = HashMap::new();
         for row in rows {
             let (stored, bytes, id) = row.map_err(db_err)?;
@@ -298,6 +348,7 @@ impl Library {
                     files: 1,
                 });
             }
+            known.insert(path.clone());
             match Original::of(&path, cloud.contains(&id)) {
                 Original::Here(_) => {}
                 Original::InDrive => in_drive.add(Usage {
@@ -307,7 +358,13 @@ impl Library {
                 Original::Missing(_) => missing += 1,
             }
         }
-        let mut cache = usage(&self.root.join(CACHE_DIR));
+        let mut untracked_raws = Usage::default();
+        let originals_in_library = sum_files(&self.root.join(ORIGINALS_DIR), &mut |path, u| {
+            if kind_of(path) == Some("raw") && !known.contains(path) {
+                untracked_raws.add(u);
+            }
+        });
+        let mut cache = clearable(&self.root, false)?;
         let mut previews = usage(&self.root.join(PREVIEWS_DIR));
         for orphan in self.orphan_previews()? {
             let bytes = std::fs::metadata(&orphan).map(|m| m.len()).unwrap_or(0);
@@ -338,7 +395,8 @@ impl Library {
             elsewhere_offline,
             library: self.root.clone(),
             photos,
-            originals_in_library: usage(&self.root.join(ORIGINALS_DIR)),
+            originals_in_library,
+            untracked_raws,
             originals_elsewhere: elsewhere,
             missing,
             in_drive,
@@ -352,13 +410,10 @@ impl Library {
         })
     }
 
-    /// Delete everything in `cache/` and any preview no Photo uses. Returns what it freed.
+    /// Delete rebuildable cache files and unused previews. Preserve the
+    /// backup manifest and the inode coordinating concurrent Drive clients.
     pub fn clear_cache(&self) -> Result<Usage> {
-        let mut freed = usage(&self.root.join(CACHE_DIR));
-        let cache = self.root.join(CACHE_DIR);
-        if cache.exists() {
-            std::fs::remove_dir_all(&cache).map_err(|e| Error(format!("clear cache: {e}")))?;
-        }
+        let mut freed = clearable(&self.root, true)?;
         self.clear_facts()?;
         for orphan in self.orphan_previews()? {
             let bytes = std::fs::metadata(&orphan).map(|m| m.len()).unwrap_or(0);
@@ -555,9 +610,10 @@ pub(super) fn list_files(dir: &Path, out: &mut Vec<PathBuf>) {
     };
     for e in entries.flatten() {
         let p = e.path();
-        if p.is_dir() {
+        let Ok(kind) = e.file_type() else { continue };
+        if kind.is_dir() {
             list_files(&p, out);
-        } else {
+        } else if kind.is_file() {
             out.push(p);
         }
     }

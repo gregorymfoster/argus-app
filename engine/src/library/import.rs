@@ -136,8 +136,9 @@ enum Outcome {
     Failed(ImportFailure),
 }
 
-/// How often a running Import commits, so the Photos it has finished show up.
-const FLUSH_EVERY: std::time::Duration = std::time::Duration::from_millis(500);
+/// Limit the time an Import can monopolize the Library writer. Never wait for a
+/// card read inside the transaction, even if no Photos have arrived yet.
+const MAX_BATCH: usize = 16;
 
 fn ms(t: Instant) -> f64 {
     (t.elapsed().as_secs_f64() * 10_000.0).round() / 10.0
@@ -272,9 +273,6 @@ pub(super) fn run(lib: &mut Library, folder: &Path, opts: &ImportOptions) -> Res
         }
         lib.set_run_args(run, &args)?;
     }
-    let mut tx = Some(db.unchecked_transaction().map_err(db_err)?);
-    let mut flushed = Instant::now();
-
     let (send, recv) = mpsc::channel();
     let next = AtomicUsize::new(0);
     let (mut imported, mut duplicates, mut failed) = (0, 0usize, Vec::new());
@@ -301,27 +299,28 @@ pub(super) fn run(lib: &mut Library, folder: &Path, opts: &ImportOptions) -> Res
             });
         }
         drop(send);
-        // Insert on this thread as results arrive, so a long import makes steady progress.
-        // Commit the first Photo at once (the app opens the Shoot on it), then twice a
-        // second, even while a slow file holds up the rest.
-        let mut unsaved = 0;
-        loop {
-            let outcome = match recv.recv_timeout(FLUSH_EVERY) {
-                Ok(o) => Some(o),
-                Err(mpsc::RecvTimeoutError::Timeout) => None,
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            };
-            if unsaved > 0 && (imported == 1 || flushed.elapsed() >= FLUSH_EVERY) {
-                tx.take().unwrap().commit().map_err(db_err)?;
-                tx = Some(db.unchecked_transaction().map_err(db_err)?);
-                flushed = Instant::now();
-                unsaved = 0;
+        // Publish the first frame immediately. Then coalesce arrivals outside
+        // SQLite for at most one display frame. A stream of small JPEGs would
+        // otherwise keep taking the writer back for one FULL sync per Photo.
+        while let Ok(first) = recv.recv() {
+            let mut ready = vec![first];
+            if imported > 0 {
+                let until = Instant::now() + std::time::Duration::from_millis(16);
+                while ready.len() < MAX_BATCH {
+                    let Ok(item) =
+                        recv.recv_timeout(until.saturating_duration_since(Instant::now()))
+                    else {
+                        break;
+                    };
+                    ready.push(item);
+                }
             }
-            let Some(outcome) = outcome else { continue };
-            task.tick();
-            match outcome {
-                Outcome::Imported(it) => {
-                    tx.as_ref().unwrap().execute(
+            let tx = db.unchecked_transaction().map_err(db_err)?;
+            for outcome in ready {
+                task.tick();
+                match outcome {
+                    Outcome::Imported(it) => {
+                        tx.execute(
                         "INSERT INTO photos (shoot_id, path, file_name, hash, bytes, kind, captured_at,
                                              width, height, camera, preview, imported_at, jpeg,
                                              shutter, aperture, iso, focal, lens)
@@ -349,34 +348,35 @@ pub(super) fn run(lib: &mut Library, folder: &Path, opts: &ImportOptions) -> Res
                         ],
                     )
                     .map_err(db_err)?;
-                    if let Some(d) = it.damage {
-                        lib.note_damage(db.last_insert_rowid(), &it.hash, Some(d))?;
-                        damaged += 1;
+                        if let Some(d) = it.damage {
+                            lib.note_damage(db.last_insert_rowid(), &it.hash, Some(d))?;
+                            damaged += 1;
+                        }
+                        imported += 1;
+                        camera_previews += it.preview.ends_with(CAMERA_SUFFIX) as usize;
+                        if first_capture.as_ref().is_none_or(|f| it.captured_at < *f) {
+                            first_capture = Some(it.captured_at.clone());
+                        }
                     }
-                    imported += 1;
-                    unsaved += 1;
-                    camera_previews += it.preview.ends_with(CAMERA_SUFFIX) as usize;
-                    if first_capture.as_ref().is_none_or(|f| it.captured_at < *f) {
-                        first_capture = Some(it.captured_at.clone());
+                    Outcome::Duplicate => duplicates += 1,
+                    // A read that failed because the folder is gone (the card ejected, or a
+                    // reader unmounted by sleep) stops here: the rest waits for the card,
+                    // rather than every remaining file failing.
+                    Outcome::Failed(_) if !folder.is_dir() => {
+                        card_gone = true;
+                        stop.store(true, Ordering::Relaxed);
                     }
+                    // Out of space where the copies and previews go: stop, rather than try (and
+                    // fail) every remaining file with "No space left on device (os error 28)"
+                    // (2026-11-30 stress run: 117 such failures on a full disk).
+                    Outcome::Failed(f) if no_room(&ctx.root, &f.file) => {
+                        stop.store(true, Ordering::Relaxed);
+                        disk_full.get_or_insert(f.file);
+                    }
+                    Outcome::Failed(f) => failed.push(f),
                 }
-                Outcome::Duplicate => duplicates += 1,
-                // A read that failed because the folder is gone (the card ejected, or a
-                // reader unmounted by sleep) stops here: the rest waits for the card,
-                // rather than every remaining file failing.
-                Outcome::Failed(_) if !folder.is_dir() => {
-                    card_gone = true;
-                    stop.store(true, Ordering::Relaxed);
-                }
-                // Out of space where the copies and previews go: stop, rather than try (and
-                // fail) every remaining file with "No space left on device (os error 28)"
-                // (2026-11-30 stress run: 117 such failures on a full disk).
-                Outcome::Failed(f) if no_room(&ctx.root, &f.file) => {
-                    stop.store(true, Ordering::Relaxed);
-                    disk_full.get_or_insert(f.file);
-                }
-                Outcome::Failed(f) => failed.push(f),
             }
+            tx.commit().map_err(db_err)?;
         }
         Ok(())
     })?;
@@ -393,11 +393,10 @@ pub(super) fn run(lib: &mut Library, folder: &Path, opts: &ImportOptions) -> Res
     // Greg's naming rule: the Shoot's date first, no spaces (`2026-10-18_Boat-Trip`).
     // Added to an existing Shoot, it keeps the name the person gave it; a resumed Import
     // keeps the unique name its Shoot was made with.
+    let tx = db.unchecked_transaction().map_err(db_err)?;
     let keep_name: Option<String> = match into {
         Some(s) => Some(
-            tx.as_ref()
-                .unwrap()
-                .query_row("SELECT name FROM shoots WHERE id = ?1", [s], |r| r.get(0))
+            tx.query_row("SELECT name FROM shoots WHERE id = ?1", [s], |r| r.get(0))
                 .map_err(db_err)?,
         ),
         None => None,
@@ -416,7 +415,6 @@ pub(super) fn run(lib: &mut Library, folder: &Path, opts: &ImportOptions) -> Res
             }
         }
     };
-    let tx = tx.unwrap();
     if opts.into_shoot.is_some() {
         // Nothing to rename, and an existing Shoot is never deleted for being empty.
     } else if imported + already == 0 {
@@ -798,7 +796,7 @@ fn write_camera_preview(
 /// (a quit, a crash) never leaves half an original under its real name.
 ///
 /// A copy of the same content already under one of those names is the one an interrupted
-/// Import renamed in before its Photo row was committed (rows land every [`FLUSH_EVERY`]):
+/// Import renamed in before its Photo row was committed (rows land in bounded batches):
 /// it is reused, never copied again as `-2` (formal/ImportRun.tla, Adopt).
 fn copy_verified(data: &[u8], hash: &str, dir: &Path, file_name: &str) -> Result<PathBuf> {
     let safe = naming::safe_file_name(file_name);

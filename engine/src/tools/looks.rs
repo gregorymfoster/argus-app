@@ -34,7 +34,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         ToolSpec {
             name: "undo_batch",
             description: "Undo one batch of changes (a cull, a Look change, applied Suggestions): every Recipe, Verdict, Rating and Look it touched goes back to how it was before. Without batch_id, undoes the newest AI batch. photo_ids: only those Photos' changes go back (Looks stay). The undo is itself a new batch.",
-            input_schema: json!({ "type": "object", "properties": { "batch_id": id, "photo_ids": ids } }),
+            input_schema: json!({ "type": "object", "properties": { "batch_id": id, "expected":{"type":"object","description":"Recipe revisions returned by the batch. Supply with batch_id for guarded Undo."}, "photo_ids": ids } }),
             read_only: false,
         },
         ToolSpec {
@@ -73,9 +73,9 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "apply_shoot_look",
-            description: "Apply one Photo's edit (the hero, as saved) to other Photos of its Shoot, each matched to its own light and scene the way Greg's edits move within a Shoot (the Shoot match; no model call), as one undoable batch. Photos edited by hand and the hero itself are skipped, and every Photo keeps its own crop and spots. See shoot_look_preview (HTTP command) for how each will look first. Returns the batch, the Photos changed and the ones skipped with why.",
+            description: "Apply one Photo's edit (the hero, as saved) to other Photos of its Shoot, each matched to its own light and scene the way Greg's edits move within a Shoot (the Shoot match; no model call), as one undoable batch. Photos edited by hand and the hero itself are skipped, and every Photo keeps its own crop and spots. See shoot_look_preview for how each will look first. Returns the batch, the Photos changed and the ones skipped with why.",
             input_schema: json!({ "type": "object", "required": ["photo_id", "photo_ids"], "properties": {
-                "photo_id": { "type": "integer", "description": "The hero: the hand-edited RAW whose look to spread" },
+                "expected":{"type":"object"}, "photo_id": { "type": "integer", "description": "The hero: the hand-edited RAW whose look to spread" },
                 "photo_ids": ids } }),
             read_only: false,
         },
@@ -138,10 +138,41 @@ impl Tools {
                             .0
                     }
                 };
-                match &a.photo_ids {
-                    Some(only) => one(lib.undo_batch_for(id, Author::Person, only)?),
-                    None => one(lib.undo_batch(id, Author::Person)?),
-                }
+                lib.atomic(|lib| {
+                    if let Some(expected) = &a.expected {
+                        if a.batch_id.is_none() {
+                            return Err(Error("Guarded Undo requires batch_id".into()));
+                        }
+                        if lib.batch_author(id)? != Author::Ai {
+                            return Err(Error("An assistant can only undo its own edits.".into()));
+                        }
+                        if a.photo_ids.is_none() {
+                            lib.check_batch_looks(id, expected)?;
+                        }
+                        let (mut touched, _) = lib.batch_photos(id)?;
+                        if let Some(only) = &a.photo_ids {
+                            touched.retain(|p| only.contains(p));
+                        }
+                        if !touched.is_empty() {
+                            lib.check_revisions(&touched, Some(expected))?;
+                        }
+                        lib.check_batch_flags(id, a.photo_ids.as_deref())?;
+                        for p in touched {
+                            if lib.read_recipe(p)?.and_then(|v| v.batch_id) != Some(id) {
+                                return Err(Error(format!("Photo {p} changed after this batch")));
+                            }
+                        }
+                    }
+                    let author = if a.expected.is_some() {
+                        Author::Ai
+                    } else {
+                        Author::Person
+                    };
+                    match &a.photo_ids {
+                        Some(only) => one(lib.undo_batch_for(id, author, only)?),
+                        None => one(lib.undo_batch(id, author)?),
+                    }
+                })
             }
             "list_looks" => {
                 let a: ShootArg = parse(args)?;
@@ -150,22 +181,26 @@ impl Tools {
             }
             "set_look" => {
                 let a: SetLook = parse(args)?;
-                set_look(&mut lib, a, batch)
+                lib.atomic(|lib| set_look(lib, a, batch))
             }
             "remove_look" => {
                 let a: RemoveLook = parse(args)?;
-                let under = lib.photos_under_look(a.shoot_id, &a.look_id)?;
-                let batch = batch_or(&mut lib, batch, "Remove Look")?;
-                for &id in &under {
-                    let mut r = lib.current_recipe(id)?;
-                    r.look = None;
-                    lib.write_recipe(id, &r.to_value(), Author::Ai, Some(batch))?;
-                }
-                one(json!({ "batch_id": batch, "removed_from": under }))
+                lib.atomic(|lib| {
+                    let under = lib.photos_under_look(a.shoot_id, &a.look_id)?;
+                    agent::reviewed(lib, &a.expected, &under, |lib| {
+                        let batch = batch_or(lib, batch, "Remove Look")?;
+                        for &id in &under {
+                            let mut r = lib.current_recipe(id)?;
+                            r.look = None;
+                            lib.write_recipe(id, &r.to_value(), Author::Ai, Some(batch))?;
+                        }
+                        one(json!({ "batch_id": batch, "removed_from": under }))
+                    })
+                })
             }
             "sync_to_look" => {
                 let a: SyncToLook = parse(args)?;
-                sync_to_look(&mut lib, a, batch)
+                lib.atomic(|lib| sync_to_look(lib, a, batch))
             }
             "apply_shoot_look" => {
                 let a: ApplyShootLook = parse(args)?;
@@ -176,6 +211,7 @@ impl Tools {
                     &hero,
                     &a.photo_ids,
                     batch,
+                    a.expected.as_ref(),
                 )?)
             }
             "propose_framing" => {
@@ -195,10 +231,12 @@ impl Tools {
                         }),
                     }
                 }
-                let batch = batch_or(&mut lib, batch, "Crop & straighten")?;
-                let mut done = crate::framing::apply(&mut lib, &items, batch)?;
-                done.skipped.extend(kept);
-                one(done)
+                agent::reviewed(&mut lib, &a.expected, &a.photo_ids, |lib| {
+                    let batch = batch_or(lib, batch, "Crop & straighten")?;
+                    let mut done = crate::framing::apply(lib, &items, batch)?;
+                    done.skipped.extend(kept);
+                    one(done)
+                })
             }
             "rotate_photos" => {
                 let a: Rotate = parse(args)?;
@@ -207,8 +245,10 @@ impl Tools {
                 } else {
                     "Rotate right"
                 };
-                let batch = batch_or(&mut lib, batch, label)?;
-                one(crate::framing::rotate(&mut lib, &a.photo_ids, a.by, batch)?)
+                agent::reviewed(&mut lib, &a.expected, &a.photo_ids, |lib| {
+                    let batch = batch_or(lib, batch, label)?;
+                    one(crate::framing::rotate(lib, &a.photo_ids, a.by, batch)?)
+                })
             }
             "paste_settings" => paste_settings(&mut lib, parse(args)?, batch),
             other => Err(unknown_tool(other)),
@@ -230,6 +270,7 @@ Returns each Photo's temp and tint.";
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WhiteBalance {
+    expected: agent::Expected,
     photo_ids: Vec<PhotoId>,
     preset: Option<String>,
     at: Option<At>,
@@ -305,11 +346,13 @@ fn white_balance(lib: &mut Library, a: WhiteBalance, batch: Option<BatchId>) -> 
     if a.dry_run {
         return one(json!({ "photos": out }));
     }
-    let batch = batch_or(lib, batch, "White balance")?;
-    for (id, r) in next {
-        lib.write_recipe(id, &r.to_value(), Author::Ai, Some(batch))?;
-    }
-    one(json!({ "batch_id": batch, "photos": out }))
+    agent::reviewed(lib, &a.expected, &a.photo_ids, |lib| {
+        let batch = batch_or(lib, batch, "White balance")?;
+        for (id, r) in next {
+            lib.write_recipe(id, &r.to_value(), Author::Ai, Some(batch))?;
+        }
+        one(json!({ "batch_id": batch, "photos": out }))
+    })
 }
 
 /// Put Photos under a Look by saving a Recipe Version that names it.
@@ -378,13 +421,21 @@ fn set_look(lib: &mut Library, a: SetLook, batch: Option<BatchId>) -> Result<Vec
         None if created => lib.picks_or_all(a.shoot_id)?,
         None => Vec::new(),
     };
-    let batch = batch_or(lib, batch, &format!("Look: {}", look.name))?;
-    lib.save_look(a.shoot_id, &look, Some(batch))?;
-    assign_look(lib, &targets, &look.id, batch)?;
-    let under = lib.photos_under_look(a.shoot_id, &look.id)?;
-    one(
-        json!({ "batch_id": batch, "look": look, "created": created, "applied_to": targets, "photos_under_look": under }),
-    )
+    let mut affected = targets.clone();
+    if a.expected.is_some() {
+        affected.extend(lib.photos_under_look(a.shoot_id, &look.id)?);
+        affected.sort_unstable();
+        affected.dedup();
+    }
+    agent::reviewed(lib, &a.expected, &affected, |lib| {
+        let batch = batch_or(lib, batch, &format!("Look: {}", look.name))?;
+        lib.save_look(a.shoot_id, &look, Some(batch))?;
+        assign_look(lib, &targets, &look.id, batch)?;
+        let under = lib.photos_under_look(a.shoot_id, &look.id)?;
+        one(
+            json!({ "batch_id": batch, "look": look, "created": created, "applied_to": targets, "photos_under_look": under }),
+        )
+    })
 }
 
 fn sync_to_look(lib: &mut Library, a: SyncToLook, batch: Option<BatchId>) -> Result<Vec<Part>> {
@@ -392,35 +443,43 @@ fn sync_to_look(lib: &mut Library, a: SyncToLook, batch: Option<BatchId>) -> Res
     if a.dry_run {
         return one(json!({ "look": s.look, "created": s.created, "photos_under_look": s.under }));
     }
-    let (photo, look) = (s.photo, s.look);
-    let mut r = lib.current_recipe(photo.id)?;
-    let batch = batch_or(lib, batch, &format!("Sync to {}", look.name))?;
-    // Left out: they keep how they look now, their old Look folded into their own sliders.
-    for &id in a.keep_out.iter().filter(|&&id| id != photo.id) {
-        let own = lib.current_recipe(id)?;
-        if own.look.as_deref() == Some(look.id.as_str()) {
-            let mut flat = lib.with_look(&lib.find_photo(id)?, &own)?;
-            flat.look = None;
-            flat.global = flat.global.clamped();
-            lib.write_recipe(id, &flat.to_value(), Author::Person, Some(batch))?;
+    let affected = s.under.clone();
+    let author = if a.expected.is_some() {
+        Author::Ai
+    } else {
+        Author::Person
+    };
+    agent::reviewed(lib, &a.expected, &affected, |lib| {
+        let (photo, look) = (s.photo, s.look);
+        let mut r = lib.current_recipe(photo.id)?;
+        let batch = batch_or(lib, batch, &format!("Sync to {}", look.name))?;
+        // Left out: they keep how they look now, their old Look folded into their own sliders.
+        for &id in a.keep_out.iter().filter(|&&id| id != photo.id) {
+            let own = lib.current_recipe(id)?;
+            if own.look.as_deref() == Some(look.id.as_str()) {
+                let mut flat = lib.with_look(&lib.find_photo(id)?, &own)?;
+                flat.look = None;
+                flat.global = flat.global.clamped();
+                lib.write_recipe(id, &flat.to_value(), author, Some(batch))?;
+            }
         }
-    }
-    lib.save_look(photo.shoot_id, &look, Some(batch))?;
-    r.global = Default::default();
-    r.look = Some(look.id.clone());
-    lib.write_recipe(photo.id, &r.to_value(), Author::Person, Some(batch))?;
-    if s.created {
-        let others: Vec<PhotoId> = s
-            .under
-            .into_iter()
-            .filter(|&id| id != photo.id && !a.keep_out.contains(&id))
-            .collect();
-        assign_look(lib, &others, &look.id, batch)?;
-    }
-    let under = lib.photos_under_look(photo.shoot_id, &look.id)?;
-    one(
-        json!({ "batch_id": batch, "look": look, "created": s.created, "photos_under_look": under }),
-    )
+        lib.save_look(photo.shoot_id, &look, Some(batch))?;
+        r.global = Default::default();
+        r.look = Some(look.id.clone());
+        lib.write_recipe(photo.id, &r.to_value(), author, Some(batch))?;
+        if s.created {
+            let others: Vec<PhotoId> = s
+                .under
+                .into_iter()
+                .filter(|&id| id != photo.id && !a.keep_out.contains(&id))
+                .collect();
+            assign_look(lib, &others, &look.id, batch)?;
+        }
+        let under = lib.photos_under_look(photo.shoot_id, &look.id)?;
+        one(
+            json!({ "batch_id": batch, "look": look, "created": s.created, "photos_under_look": under }),
+        )
+    })
 }
 
 /// Copy and paste settings ([`crate::paste`]). Under the same Look (or none) the source's
@@ -434,25 +493,32 @@ fn paste_settings(
     let groups = crate::paste::groups(a.groups.as_deref())?;
     let next = crate::paste::pasted(lib, a.from, &a.photo_ids, &groups)?;
     let src = lib.find_photo(a.from)?;
-    let batch = batch_or(
-        lib,
-        batch,
-        &format!("Paste settings from {}", src.file_name),
-    )?;
-    let author = lib.batch_author(batch)?;
-    let mut versions = BTreeMap::new();
-    for (id, r) in next {
-        versions.insert(
-            id,
-            lib.write_recipe(id, &r.to_value(), author, Some(batch))?,
-        );
+    let mut ids = a.photo_ids.clone();
+    if !ids.contains(&a.from) {
+        ids.push(a.from);
     }
-    one(json!({ "batch_id": batch, "versions": versions, "groups": groups }))
+    agent::reviewed(lib, &a.expected, &ids, |lib| {
+        let batch = batch_or(
+            lib,
+            batch,
+            &format!("Paste settings from {}", src.file_name),
+        )?;
+        let author = lib.batch_author(batch)?;
+        let mut versions = BTreeMap::new();
+        for (id, r) in next {
+            versions.insert(
+                id,
+                lib.write_recipe(id, &r.to_value(), author, Some(batch))?,
+            );
+        }
+        one(json!({ "batch_id": batch, "versions": versions, "groups": groups }))
+    })
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct UndoBatch {
+    expected: Option<BTreeMap<PhotoId, String>>,
     batch_id: Option<BatchId>,
     /// Only these Photos' changes go back (Looks stay).
     photo_ids: Option<Vec<PhotoId>>,
@@ -461,6 +527,7 @@ struct UndoBatch {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SetLook {
+    expected: agent::Expected,
     shoot_id: ShootId,
     look_id: Option<String>,
     name: Option<String>,
@@ -474,6 +541,7 @@ struct SetLook {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SyncToLook {
+    expected: agent::Expected,
     photo_id: PhotoId,
     #[serde(default)]
     keep_out: Vec<PhotoId>,
@@ -484,6 +552,7 @@ struct SyncToLook {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PasteSettings {
+    expected: agent::Expected,
     from: PhotoId,
     photo_ids: Vec<PhotoId>,
     groups: Option<Vec<String>>,
@@ -492,6 +561,7 @@ struct PasteSettings {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RemoveLook {
+    expected: agent::Expected,
     shoot_id: ShootId,
     look_id: String,
 }
@@ -499,6 +569,7 @@ struct RemoveLook {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Rotate {
+    expected: agent::Expected,
     photo_ids: Vec<PhotoId>,
     by: i32,
 }
@@ -506,6 +577,7 @@ struct Rotate {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Framing {
+    expected: agent::Expected,
     photo_ids: Vec<PhotoId>,
     #[serde(default)]
     crop: bool,
@@ -514,6 +586,7 @@ struct Framing {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ApplyShootLook {
+    expected: Option<BTreeMap<PhotoId, String>>,
     photo_id: PhotoId,
     photo_ids: Vec<PhotoId>,
 }

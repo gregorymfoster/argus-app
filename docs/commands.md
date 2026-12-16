@@ -11,8 +11,11 @@ The full reference for Argus's commands, moved out of `AGENTS.md` so every sessi
 
 ## Render and edit
 
+- `argus tools [--query word]` lists agent tools. `argus describe NAME` prints one schema. `argus doctor --library <dir> [--shoot N]` checks the connection. Use the actual revisions from `review_selection` for `--expected` below. The examples assume Photo 1 has no saved Recipe.
+- `argus flag` and `argus rate` default to assistant authorship. Use `--person` only for a human decision. Both return Undo receipts.
+
 - `just render <raw> [--long-edge N] [--set exposure=0.3,temp=-10,hsl.blue.sat=-20] [--recipe r.json]` renders a RAW to `out/<stem>.jpg` and prints timings
-- `argus edit <ids> --library <dir> exposure=0.3 shadows=40 [--relative]` changes Recipe sliders (Lightroom Basic panel units, see `engine/src/recipe.rs`); `argus export <ids> --library <dir> --to <folder>` writes edited JPEGs; `argus tool <name> '<json>' --library <dir> [--out x.jpg]` calls any tool-layer tool, e.g. `render_photo` to look at an edit
+- `argus edit --expected '{"1":"0"}' 1 --library <dir> exposure=0.3 shadows=40 [--relative]` changes Recipe sliders (Lightroom Basic panel units, see `engine/src/recipe.rs`); `argus export --expected '{"1":"0"}' 1 --library <dir> --to <folder>` writes edited JPEGs; `argus tool <name> '<json>' --library <dir> [--out x.jpg]` calls any tool-layer tool, e.g. `render_photo` to look at an edit
 - Presets are data in `engine/presets/builtin.json` (engine `presets.rs`, mirrored by `prototype/src/domain/presets.ts`, `cd prototype && npm run preset-parity` checks they agree): numbers add to the Recipe at an Amount, and `recipe.presets` records what each changed. Tools `list_presets`, `apply_preset`, `rank_presets` (suggested order per Shoot, background job, cached; with no `provider` no model is asked and each Photo's picks are the Presets nearest its Auto develop); `scripts/preset-previews.py <library> <out>` renders every Preset on every Photo for a by-eye check
 - Heal and Clone Spots (Recipe `spots`, applied before the crop) live in `engine/src/heal.rs`; tools `add_spot`, `edit_spot`, `remove_spot`, `pick_spot_source`; `cd prototype && node scripts/heal-live.mjs <library> [id] [x,y]` drives the Heal tool on a real Library
 - Lens Blur (Recipe `lensBlur`, applied in linear camera RGB before tone) lives in `engine/src/lens_blur.rs`, its depth in `engine/src/analyzers/depth.rs` (an on-demand Analyzer, never run by the Queue); tool `view_depth` shows the depth map, focal range and histogram. `ARGUS_DEPTH_FAKE=1` swaps the model for a stand-in; `cd prototype && node scripts/lens-blur-live.mjs <library> [id]` drives the panel on a real Library (`DEPTH_REAL=1` for the model)
@@ -34,7 +37,7 @@ The full reference for Argus's commands, moved out of `AGENTS.md` so every sessi
 
 ## Tool layer: MCP and the HTTP bridge
 
-- `argus mcp --library <dir>` serves the tool layer (`engine/src/tools/`) over MCP on stdio for Claude Desktop and Claude Code; setup and how to add a tool are in `docs/mcp.md`. New capabilities go in as tools there, never as MCP-only or UI-only code
+- `argus mcp [--compact] --library <dir>` serves the tool layer (`engine/src/tools/`) over MCP on stdio for Codex, Claude Desktop and Claude Code; setup and how to add a tool are in `docs/mcp.md`. New capabilities go in as tools there, never as MCP-only or UI-only code
 - `argus serve --library <dir>` is the localhost HTTP bridge over the same commands as the app (`/api/<command>`); the prototype uses it with `?library=live`, and `cd prototype && npm run live <dir>` self-tests that path
 
 ## Logs

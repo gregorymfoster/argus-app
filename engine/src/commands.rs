@@ -238,37 +238,6 @@ struct EditedPreviewArgs {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ApplyPreviewArgs {
-    change: crate::apply_preview::Change,
-    photo_ids: Vec<PhotoId>,
-    long_edge: Option<u32>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FramingArgs {
-    photo_ids: Vec<PhotoId>,
-    /// Also propose punch-ins; straighten only when left out.
-    #[serde(default)]
-    crop: bool,
-    /// Render each proposal this big; only the proposals when left out.
-    long_edge: Option<u32>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ShootLookArgs {
-    hero_id: PhotoId,
-    /// The hero's Recipe as it stands on screen; its saved one when left out.
-    recipe: Option<Value>,
-    /// Which frames; every frame of the Shoot that isn't a Reject when left out.
-    photo_ids: Option<Vec<PhotoId>>,
-    /// Render each frame this big; only the match when left out.
-    long_edge: Option<u32>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct FaceCropArgs {
     faces: Vec<crate::library::FaceRef>,
     #[serde(default = "face_edge")]
@@ -346,6 +315,7 @@ fn data_url(jpeg: &[u8]) -> Value {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EditArgs {
+    expected_revision: Option<String>,
     photo_id: i64,
     recipe: Value,
     label: Option<String>,
@@ -616,89 +586,21 @@ fn run(tools: &Tools, command: &str, a: Value) -> Result<Value> {
             let files = crate::tools::edited_previews(&lib, &a.photo_ids, a.long_edge)?;
             Ok(json!(files))
         }
-        // The Shoot look: the whole Shoot matched to the hero as it is dragged (crate::shoot_look).
-        "shoot_look_preview" => {
-            let a: ShootLookArgs = args(command, a)?;
-            let lib = Library::open(tools.library())?;
-            let hero = lib
-                .photo(a.hero_id)?
-                .ok_or_else(|| Error(format!("no Photo with id {}", a.hero_id)))?;
-            let recipe = match &a.recipe {
-                Some(v) => crate::recipe::Recipe::from_value(v)?,
-                None => lib.current_recipe(hero.id)?,
-            };
-            let ids = match a.photo_ids {
-                Some(ids) => ids,
-                None => lib
-                    .list_photos(&crate::library::PhotoFilter {
-                        shoot: Some(hero.shoot_id),
-                        verdict: None,
-                    })?
-                    .into_iter()
-                    .filter(|p| p.verdict != crate::library::Verdict::Reject)
-                    .map(|p| p.id)
-                    .collect(),
-            };
-            let edge = a
-                .long_edge
-                .map(|e| e.clamp(64, crate::auto::MEASURE_EDGE as u32) as usize);
-            let t = std::time::Instant::now();
-            let pv = crate::shoot_look::preview(&lib, &hero, &recipe, &ids, edge)?;
-            let frames: Vec<Value> = pv
-                .frames
-                .iter()
-                .map(|f| {
-                    let mut v = json!(f);
-                    if let Some(j) = &f.jpeg {
-                        v["image"] = data_url(j);
+        // The app uses a data URL per frame. CLI and MCP return the same
+        // frames, with JPEG parts indexed separately instead of text.
+        "shoot_look_preview" | "apply_preview" | "framing_preview" => {
+            let mut out = parts_json(tools.call(command, a)?);
+            let mut images = out["images"].take();
+            out.as_object_mut().unwrap().remove("images");
+            if let Some(frames) = out["frames"].as_array_mut() {
+                for frame in frames {
+                    if let Some(i) = frame["image_index"].as_u64() {
+                        frame["image"] = images[i as usize].take();
+                        frame.as_object_mut().unwrap().remove("image_index");
                     }
-                    v
-                })
-                .collect();
-            Ok(
-                json!({ "hero_id": pv.hero_id, "anchors": pv.anchors, "frames": frames, "ms": t.elapsed().as_millis() as u64 }),
-            )
-        }
-        // The Apply popover's tiles for Paste, Sync and Auto (crate::apply_preview).
-        "apply_preview" => {
-            let a: ApplyPreviewArgs = args(command, a)?;
-            let lib = Library::open(tools.library())?;
-            let edge = a
-                .long_edge
-                .unwrap_or(224)
-                .clamp(64, crate::auto::MEASURE_EDGE as u32) as usize;
-            let t = std::time::Instant::now();
-            let frames: Vec<Value> =
-                crate::apply_preview::preview(&lib, &a.change, &a.photo_ids, edge)?
-                    .iter()
-                    .map(|f| {
-                        let mut v = json!(f);
-                        if let Some(j) = &f.jpeg {
-                            v["image"] = data_url(j);
-                        }
-                        v
-                    })
-                    .collect();
-            Ok(json!({ "frames": frames, "ms": t.elapsed().as_millis() as u64 }))
-        }
-        "framing_preview" => {
-            let a: FramingArgs = args(command, a)?;
-            let lib = Library::open(tools.library())?;
-            let edge = a
-                .long_edge
-                .map(|e| e.clamp(64, crate::auto::MEASURE_EDGE as u32) as usize);
-            let t = std::time::Instant::now();
-            let frames: Vec<Value> = crate::framing::propose(&lib, &a.photo_ids, a.crop, edge)?
-                .iter()
-                .map(|f| {
-                    let mut v = json!(f);
-                    if let Some(j) = &f.jpeg {
-                        v["image"] = data_url(j);
-                    }
-                    v
-                })
-                .collect();
-            Ok(json!({ "frames": frames, "ms": t.elapsed().as_millis() as u64 }))
+                }
+            }
+            Ok(out)
         }
         "face_crops" => {
             let a: FaceCropArgs = args(command, a)?;
@@ -865,6 +767,7 @@ fn run(tools: &Tools, command: &str, a: Value) -> Result<Value> {
                 photos.retain(|p| theirs.contains(&p.id));
             }
             let edits = lib.recipe_stamps()?;
+            let adjusted = lib.edited_by(Author::Person)?;
             let marks = lib.all_pass_marks()?;
             Ok(Value::Array(
                 photos
@@ -875,6 +778,7 @@ fn run(tools: &Tools, command: &str, a: Value) -> Result<Value> {
                         let mut v = serde_json::to_value(&p).expect("Photo serializes");
                         v["preview"] = Value::String(rel);
                         v["edit"] = json!(edits.get(&p.id));
+                        v["adjusted_by_you"] = json!(adjusted.contains(&p.id));
                         let r = crate::library::round_of(
                             p.verdict == Verdict::Pick,
                             marks.get(&p.id).map_or(&[][..], |m| &m[..]),
@@ -980,41 +884,6 @@ fn run(tools: &Tools, command: &str, a: Value) -> Result<Value> {
             let photos = lib.cull_states(&ids)?;
             Ok(json!({ "rated": ids.len(), "batch_id": batch, "photos": photos }))
         }
-        "denoise_status" => {
-            #[derive(Deserialize)]
-            struct A {
-                photo_id: crate::library::PhotoId,
-            }
-            let a: A = args(command, a)?;
-            let lib = Library::open(tools.library())?;
-            let photo = lib
-                .photo(a.photo_id)?
-                .ok_or_else(|| Error(format!("no Photo {}", a.photo_id)))?;
-            let job = lib
-                .jobs(None, Some("denoise"), 50)?
-                .into_iter()
-                .filter(|j| j.args["photo_id"].as_i64() == Some(a.photo_id))
-                .find(|j| {
-                    matches!(
-                        j.status,
-                        crate::library::JobStatus::Queued | crate::library::JobStatus::Running
-                    )
-                });
-            let job = match job {
-                Some(j) => {
-                    let ran = lib.job_elapsed_seconds(j.id)?.unwrap_or(0.0);
-                    let eta = (j.done > 0 && j.total > j.done)
-                        .then(|| ran * (j.total - j.done) as f64 / j.done as f64);
-                    json!({ "status": j.status, "done": j.done, "total": j.total, "eta_s": eta })
-                }
-                None => Value::Null,
-            };
-            Ok(json!({
-                "raw": crate::denoise::base_file(&photo).is_some(),
-                "ready": crate::denoise::ready(&photo).is_some(),
-                "job": job,
-            }))
-        }
         "photo_states" => {
             let a: StatesArgs = args(command, a)?;
             let lib = Library::open(tools.library())?;
@@ -1028,9 +897,17 @@ fn run(tools: &Tools, command: &str, a: Value) -> Result<Value> {
             }
             let mut lib = Library::open(tools.library())?;
             let label = a.label.unwrap_or_else(|| "Edit".into());
-            let batch = lib.begin_batch(Author::Person, &label)?;
-            let version = lib.write_recipe(a.photo_id, &a.recipe, Author::Person, Some(batch))?;
-            Ok(json!({ "version": version, "batch_id": batch }))
+            lib.atomic(|lib| {
+                if let Some(revision) = a.expected_revision {
+                    let expected = [(a.photo_id, revision)].into();
+                    lib.check_revisions(&[a.photo_id], Some(&expected))?;
+                }
+                let batch = lib.begin_batch(Author::Person, &label)?;
+                let version =
+                    lib.write_recipe(a.photo_id, &a.recipe, Author::Person, Some(batch))?;
+                let revision = lib.revision(a.photo_id)?;
+                Ok(json!({ "version": version, "batch_id": batch, "revision": revision }))
+            })
         }
         // The app's progress line reads the background queue.
         // The job queue's state, plus what this process is doing outside it (a card scan,

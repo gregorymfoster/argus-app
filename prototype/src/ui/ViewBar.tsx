@@ -4,7 +4,8 @@
 
 import type { ReactNode } from 'react';
 import { Columns2, LayoutGrid, SlidersHorizontal, Square } from 'lucide-react';
-import { go } from '../router';
+import { go, routeNow } from '../router';
+import { exportDraft } from '../data/exportDraft';
 import { useLibrary } from '../store/library';
 import { cullProgress, currentPass, editTarget, isEdited, picksOf, type Mode } from '../data/modes';
 import { SHOOT } from '../data/shoot';
@@ -40,7 +41,16 @@ export function goMode(mode: Mode, state: ReturnType<typeof useLibrary>['state']
     const pass = currentPass();
     return go({ name: 'moments', ...(current ? { id: current } : {}), ...(pass > 1 ? { pass } : {}) });
   }
-  if (mode === 'export') return go({ name: 'export' });
+  if (mode === 'export') {
+    if (routeNow().name === 'export') return;
+    const review = routeNow().name === 'edit' ? exportDraft() : undefined;
+    return go({ name: 'export', ids: review?.ids });
+  }
+  if (mode === 'edit' && routeNow().name === 'export') {
+    const draft = exportDraft();
+    const id = draft?.focus ?? draft?.ids.find(i => !draft.out.has(i));
+    if (id) return go({ name: 'edit', id });
+  }
   if (mode === 'work') return go({ name: 'work' });
   const id = editTarget(state, current);
   if (id) return go({ name: 'edit', id });
@@ -56,11 +66,12 @@ export function ModeSwitch({ mode, current }: { mode: Mode; current?: string }) 
   const edited = picks.filter((p) => isEdited(state, p)).length;
   // Four steps, as words at every width (Greg, 2026-11-29). Work is not a step of the flow: it
   // opens from the Status bar and ⌘5, and its own header shows the switch with nothing on.
+  const review = mode === 'edit' ? exportDraft() : undefined;
   const items: { m: Mode; label: string; keys: string; count?: string; tip: string }[] = [
     { m: 'library', label: 'Library', keys: '⌘1', tip: 'Browse the Shoot: grid and Loupe' },
     { m: 'cull', label: 'Cull', keys: '⌘2', count: cull.total ? `${cull.done}/${cull.total}` : undefined, tip: 'Keep the best of each moment, side by side' },
     { m: 'edit', label: 'Edit', keys: '⌘3', count: picks.length ? `${edited}/${picks.length}` : undefined, tip: 'Edit the Picks' },
-    { m: 'export', label: 'Export', keys: '⌘4', tip: 'Export the Picks' },
+    { m: 'export', label: 'Export', keys: '⌘4', tip: review ? `Return to Export · ${review.ids.length - review.out.size}` : 'Export the Picks' },
   ];
   return (
     <span className="mode-switch" role="group" aria-label="Mode" data-testid="mode-switch">

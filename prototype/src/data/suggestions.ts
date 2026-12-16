@@ -12,6 +12,7 @@ import type { Recipe, Suggestion } from '../domain/types';
 import type { EngineTask } from '../ui/Progress';
 
 interface EngineSuggestion {
+  proposal?: number;
   id: number;
   photo_id: number;
   reference_id: number | null;
@@ -93,6 +94,7 @@ export const plain = (s: string) => s.replace(/`/g, '');
 const fromEngine = (s: EngineSuggestion): Suggestion => ({
   id: String(s.id),
   photoId: String(s.photo_id),
+  proposal: s.proposal ?? undefined,
   rank: s.rank,
   title: s.title,
   why: s.note,

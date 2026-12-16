@@ -34,6 +34,7 @@ const STEPS: &[Step] = &[
     v15_job_pid,
     v16_cloud_originals,
     v17_originals_used,
+    v18_assistant_proposals,
 ];
 
 /// The schema version this Argus writes.
@@ -279,6 +280,25 @@ fn v17_originals_used(tx: &Transaction, _root: &Path) -> Result<()> {
            photo_id INTEGER PRIMARY KEY REFERENCES photos(id),
            at       TEXT NOT NULL
          )",
+    )
+}
+
+fn v18_assistant_proposals(tx: &Transaction, _root: &Path) -> Result<()> {
+    // Pre-v6 Libraries create Suggestions from today's schema in v6.
+    if tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('suggestions') WHERE name='proposal')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )
+        .map_err(db_err)?
+    {
+        return Ok(());
+    }
+    sql(
+        tx,
+        "ALTER TABLE suggestions ADD COLUMN proposal INTEGER;
+             ALTER TABLE suggestions ADD COLUMN base_revision TEXT;",
     )
 }
 

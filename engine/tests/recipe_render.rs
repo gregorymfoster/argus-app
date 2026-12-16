@@ -159,3 +159,159 @@ fn drag_preview_matches_a_render_made_at_its_size() {
         "drag preview differs from a 768 px render by up to {worst:.2} levels in a block"
     );
 }
+
+mod inspection {
+    use argus_engine::tools::{Part, Tools};
+    use serde_json::{json, Value};
+
+    fn library() -> (tempfile::TempDir, Tools) {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("photos");
+        std::fs::create_dir(&src).unwrap();
+        let img = image::RgbImage::from_fn(1800, 500, |x, _| {
+            image::Rgb([if x < 900 { 40u8 } else { 130 }, 56, 90])
+        });
+        img.save(src.join("sample.jpg")).unwrap();
+        let tools = Tools::new(dir.path().join("sample.library"));
+        tools.call("import_folder", json!({"folder":src})).unwrap();
+        (dir, tools)
+    }
+
+    fn preview(t: &Tools, name: &str, args: Value) -> (Value, image::RgbImage) {
+        let result = t.call(name, args).unwrap();
+        let [Part::Json(info), Part::Jpeg(jpeg)] = result.as_slice() else {
+            panic!("missing JPEG")
+        };
+        (
+            info.clone(),
+            image::load_from_memory(jpeg).unwrap().to_rgb8(),
+        )
+    }
+
+    #[test]
+    fn draft_comparison_matches_framing_at_native_detail_without_saving() {
+        let (_dir, t) = library();
+        let (info, img) = preview(
+            &t,
+            "render_photo",
+            json!({"photo_id":1,"compare":true,
+            "set":{"exposure":1.0, "crop.w":0.5, "crop.x":0.5},
+            "region":{"x":0.0,"y":0.5,"edge":128}}),
+        );
+        assert_eq!(img.dimensions(), (256, 128));
+        assert_eq!(info["region"]["frame_width"], 900);
+        assert_eq!(info["region"]["left"], 0);
+        assert_eq!(info["source"], "draft");
+        assert_eq!(info["revision"], "0");
+        assert_eq!(info["denoise"]["state"], "off");
+        let left = img.get_pixel(64, 64)[0];
+        assert!(left > 100 && img.get_pixel(192, 64)[0] > left + 10);
+        assert!(matches!(
+            &t.call("read_recipe", json!({"photo_id":1})).unwrap()[0],
+            Part::Json(Value::Null)
+        ));
+        assert!(t
+            .call(
+                "render_photo",
+                json!({"photo_id":1,"region":{"x":1.1,"y":0.1}})
+            )
+            .is_err());
+        let (info, _) = preview(
+            &t,
+            "render_photo",
+            json!({"photo_id":1,"compact":true,"set":{"denoise":50}}),
+        );
+        assert!(info.get("recipe").is_none());
+        assert_eq!(info["denoise"]["state"], "unsupported");
+    }
+
+    #[test]
+    fn original_saved_and_draft_share_the_requested_crop() {
+        let (_dir, t) = library();
+        t.call(
+            "edit_recipe",
+            json!({"photo_ids":[1],"set":{"exposure":-1.0}}),
+        )
+        .unwrap();
+        let (info, img) = preview(
+            &t,
+            "render_photo",
+            json!({
+                "photo_id":1, "original":true, "compare":true, "compact":true,
+                "set":{"exposure":1.0,"crop.w":0.5,"crop.x":0.5},
+                "region":{"x":0.0,"y":0.5,"edge":128}
+            }),
+        );
+        assert_eq!(img.dimensions(), (384, 128));
+        assert_eq!(info["comparison"]["left"], 0);
+        assert_eq!(info["comparison"]["middle"], "saved");
+        assert_eq!(info["comparison"]["right"], "draft");
+        let original = img.get_pixel(64, 64)[0];
+        let saved = img.get_pixel(192, 64)[0];
+        let draft = img.get_pixel(320, 64)[0];
+        assert!(original > 100 && saved + 10 < original && original + 10 < draft);
+        let (pair, pair_img) = preview(
+            &t,
+            "render_photo",
+            json!({
+                "photo_id":1,"original":true,"region":{"x":0.8,"y":0.5,"edge":128}
+            }),
+        );
+        assert_eq!(pair_img.dimensions(), (256, 128));
+        assert_eq!(pair["comparison"]["left"], 0);
+        assert_eq!(pair["comparison"]["right"], "saved");
+        assert_eq!(info["revision"], pair["revision"]);
+    }
+
+    #[test]
+    fn inspect_export_uses_the_verified_file_even_after_another_edit() {
+        let (dir, t) = library();
+        let export =
+            json!({"folder":dir.path().join("finished"),"long_edge":800,"shoot_folder":false});
+        let request = json!({"photo_id":1,"export":export,"region":{"x":0.8,"y":0.5,"edge":80}});
+        assert!(t.call("inspect_export", request.clone()).is_err());
+        let mut options = export.clone();
+        options["photo_ids"] = json!([1]);
+        let result = t.call("export_photos", options).unwrap();
+        let Part::Json(record) = &result[0] else {
+            panic!()
+        };
+        t.call(
+            "edit_recipe",
+            json!({"photo_ids":[1],"set":{"exposure":-3}}),
+        )
+        .unwrap();
+        let (info, img) = preview(&t, "inspect_export", request.clone());
+        assert_eq!(img.dimensions(), (80, 80));
+        assert!(img.get_pixel(40, 40)[0] > 100);
+        assert_eq!(info["region"]["frame_width"], 800);
+        assert_eq!(info["revision"], "0");
+        assert_ne!(info["current_revision"], info["revision"]);
+        assert_eq!(info["verified"], true);
+        let path = record["exported"][0]["path"].as_str().unwrap();
+        let mut bytes = std::fs::read(path).unwrap();
+        bytes[100] ^= 1;
+        std::fs::write(path, bytes).unwrap();
+        assert!(t.call("inspect_export", request).is_err());
+    }
+
+    #[test]
+    fn preview_batch_separates_images_and_preserves_app_contract() {
+        let (_dir, t) = library();
+        let args = json!({"photo_ids":[1],"long_edge":96,"change":{"kind":"recipes","recipes":{"1":{"global":{"exposure":0.5}}}}});
+        let (info, img) = preview(&t, "apply_preview", args.clone());
+        assert_eq!(img.width(), 96);
+        assert_eq!(info["frames"][0]["image_index"], 0);
+        assert!(info["frames"][0].get("image").is_none());
+        let app = argus_engine::commands::dispatch(&t, "apply_preview", args).unwrap();
+        assert!(app["frames"][0]["image"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/jpeg;base64,"));
+        assert_eq!(
+            argus_engine::commands::dispatch(&t, "denoise_status", json!({"photo_id":1})).unwrap()
+                ["raw"],
+            false
+        );
+    }
+}

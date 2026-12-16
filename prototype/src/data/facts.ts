@@ -54,7 +54,7 @@ export function photoFacts(photoId: string): Promise<PhotoFacts> {
 export function usePhotoFacts(photoId: string | null, enabled = true): PhotoFacts | null {
   const [facts, setFacts] = useState<PhotoFacts | null>(null);
   useEffect(() => {
-    if (!photoId || !enabled) return;
+    if (!LIVE || !photoId || !enabled) return;
     let on = true;
     setFacts(null);
     photoFacts(photoId)
@@ -64,7 +64,7 @@ export function usePhotoFacts(photoId: string | null, enabled = true): PhotoFact
       on = false;
     };
   }, [photoId, enabled]);
-  return facts;
+  return enabled && photoId && String(facts?.photo_id) === photoId ? facts : null;
 }
 
 /** The grid's eye badges for one Photo: a read face has its eyes shut, or every read face is soft. */

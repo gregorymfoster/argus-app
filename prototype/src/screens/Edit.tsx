@@ -1,13 +1,16 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useMemo } from 'react';
 import { useHotkeys } from '@/ui/hotkeys';
 import { Bandage, Copy, Crop as CropIcon, History, Layers, SlidersHorizontal, SquareDashedMousePointer } from 'lucide-react';
 import { PHOTOS, PHOTO_BY_ID } from '../data/shoot';
 import type { Crop, LocalAdjust, NumKey, Recipe, Spot, Verdict, Version } from '../domain/types';
-import { fmt, recipeOf, useLibrary, verdictOf } from '../store/library';
+import { emptyRecipe } from '../domain/render';
+import { isSaving, fmt, recipeOf, useLibrary, verdictOf } from '../store/library';
 import { go, routeNow } from '../router';
 import { SidePanel } from '../ui/SidePanel';
 import { LIVE, focusPhoto } from '../data/live';
-import { loadRecipe, pickSpotSource, useDetailRender, useEngineMasks, useLiveRender } from '../data/liveEdit';
+import { usePhotoFacts } from '../data/facts';
+import { useDenoiseStatus } from '../ui/EditSections';
+import { baseChanged, conflicts, readSaved, savedRevisions, pickSpotSource, useDetailRender, useEngineMasks, useLiveRender } from '../data/liveEdit';
 import { listVersions } from '../data/batches';
 import { PhotoView } from '../ui/PhotoView';
 import { TakesPanel, noteTakeAccepted } from '../ui/Suggestions';
@@ -26,7 +29,7 @@ import { autoAction, fixesLine } from '../data/auto';
 import { PresetsPanel } from '../ui/Presets';
 import { EditPanel, GLOBAL, LIGHT, PRESENCE, WB } from '../ui/EditPanel';
 import { MaskingPanel, maskPart, withPart } from '../ui/MaskingPanel';
-import { MaskHandles } from '../ui/MaskHandles';
+import { MaskHandles, toFrame } from '../ui/MaskHandles';
 import { COLOR_NOISE, DEFRINGE, DENOISE, EFFECTS, GRAIN, LENS, NOISE, PickOverlay, SHARPEN, VIGNETTE, type Picked } from '../ui/EditSections';
 import { CropOverlay, CropPanel, FULL, rulerOut, setRuler } from '../ui/CropPanel';
 import { HEAL_BRUSH, HealOverlay, HealPanel, SPOT_R, newSpotId, spotsOf, type HealBrush } from '../ui/HealPanel';
@@ -96,7 +99,7 @@ function useVersions(photoId: string, tab: string, local: Version[]): Version[] 
     let on = true;
     const load = () =>
       listVersions(photoId)
-        .then((vs) => on && setLive(vs.map((v) => ({ n: v.version, label: v.label ?? (v.author === 'ai' ? 'AI edit' : 'Your edit'), by: v.author === 'ai' ? 'ai' : 'you', at: Date.parse(v.at), recipe: v.recipe }))))
+        .then((vs) => on && setLive(vs.map((v) => ({ n: v.version, label: v.label ?? (v.author === 'ai' ? 'AI edit' : 'Your edit'), by: v.author === 'ai' ? 'ai' : 'you', at: Date.parse(v.at), recipe: { ...emptyRecipe(), ...v.recipe } }))))
         .catch((e) => console.error('list_versions failed', e));
     void load();
     const onChange = (e: Event) => (e as CustomEvent).detail === photoId && void load();
@@ -111,7 +114,7 @@ function useVersions(photoId: string, tab: string, local: Version[]): Version[] 
 
 export function EditScreen({ id }: { id: string }) {
   const { state, dispatch } = useLibrary();
-  const p = PHOTO_BY_ID[id] ?? PHOTOS[0];
+  const p = PHOTO_BY_ID[id];
   // Edit mode works on the Picks (Greg, 2026-11-01): on a Pick, ⌘← ⌘→ and the filmstrip
   // follow the Picks and the rail lists them; any other Photo edits as before, in Shoot order.
   const picks = picksOf(state).map((x) => x.id);
@@ -171,6 +174,11 @@ export function EditScreen({ id }: { id: string }) {
   // Which tool the strip has open: Edit, Crop, Masking, Presets, History (design pass v2).
   const [tab, setTab] = useState('edit');
   const versions = useVersions(p.id, tab, state.versions[p.id] ?? []);
+  const [selected, setSelected] = useState<Version | null>(null);
+  const [ownCrop, setOwnCrop] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  useEffect(() => { setSelected(null); setExpanded(false); }, [p.id, tab]);
+  const preview = tab === 'history' ? selected : null;
   const [masks, setMasks] = useState(false);
   const [before, setBefore] = useState(false);
   /** A click on the photo the Edit panel asked for (eyedropper, Point Color). */
@@ -180,18 +188,59 @@ export function EditScreen({ id }: { id: string }) {
   const [stroke, setStroke] = useState<{ x: number; y: number; r: number }[] | null>(null);
   const [selMask, setSelMask] = useState<string | null>(null);
   // Live: start from the Library's saved Recipe, then let the engine render every change.
-  const [loaded, setLoaded] = useState(!LIVE);
+  const [loadedId, setLoadedId] = useState('');
+  const loaded = !LIVE || loadedId === p.id;
+  const [conflict, setConflict] = useState<Awaited<ReturnType<typeof readSaved>> | null>(null);
+  const [compareSaved, setCompareSaved] = useState(false);
   useEffect(() => {
     if (!LIVE) return;
     let on = true;
-    loadRecipe(p.id)
-      .then((r) => on && r && dispatch({ type: 'recipe/load', id: p.id, recipe: r }))
-      .catch((e) => console.error('read_recipe failed', e))
-      .finally(() => on && setLoaded(true));
+    let seq = 0;
+    setConflict(null);
+    setCompareSaved(false);
+    const refresh = async (initial = false) => {
+      if (isSaving(p.id) && !conflicts.has(p.id)) {
+        if (initial) setLoadedId(p.id);
+        return;
+      }
+      const base = savedRevisions.get(p.id);
+      const ticket = ++seq;
+      try {
+        const saved = await readSaved(p.id);
+        if (!on || ticket !== seq || (isSaving(p.id) && !conflicts.has(p.id)) || savedRevisions.get(p.id) !== base) return;
+        if (conflicts.has(p.id)) setConflict(saved);
+        else if (initial || saved.revision !== base) {
+          savedRevisions.set(p.id, saved.revision);
+          if (saved.recipe) dispatch({ type: 'recipe/load', id: p.id, recipe: saved.recipe });
+          if (!initial) window.dispatchEvent(new CustomEvent('argus:versions', { detail: p.id }));
+        }
+        setLoadedId(p.id);
+      } catch (e) {
+        if (initial && on) dispatch({ type: 'toast', text: String(e) });
+      }
+    };
+    void refresh(true);
+    const poll = () => { if (!document.hidden) void refresh(); };
+    const timer = setInterval(poll, 3500);
+    window.addEventListener('focus', poll);
+    window.addEventListener('argus:conflict', poll);
     return () => {
       on = false;
+      clearInterval(timer);
+      window.removeEventListener('focus', poll);
+      window.removeEventListener('argus:conflict', poll);
     };
   }, [p.id, dispatch]);
+  const resolveConflict = (useDraft: boolean) => {
+    if (!conflict) return;
+    savedRevisions.set(p.id, conflict.revision);
+    conflicts.delete(p.id);
+    if (useDraft) dispatch({ type: 'recipe/set', id: p.id, recipe, label: 'Saved draft', by: 'you' });
+    else dispatch({ type: 'recipe/load', id: p.id, recipe: conflict.recipe ?? emptyRecipe() });
+    setConflict(null);
+    setCompareSaved(false);
+    window.dispatchEvent(new CustomEvent('argus:versions', { detail: p.id }));
+  };
   // Hovering a preset previews it on the photo, through the engine when live.
   const [hover, setHover] = useState<Recipe | null>(null);
   useEffect(() => setHover(null), [p.id, tab]);
@@ -201,6 +250,8 @@ export function EditScreen({ id }: { id: string }) {
   const queue = useQueue();
   const coming = useTakesProgress(p.id);
   const [pick, setPick] = useState(-1);
+  const [helpers, setHelpers] = useState<boolean | null>(null);
+  useEffect(() => setHelpers(null), [p.id]);
   useEffect(() => setPick(-1), [p.id]);
   useEffect(() => {
     if (pick >= takes.list.length) setPick(takes.list.length - 1);
@@ -213,7 +264,7 @@ export function EditScreen({ id }: { id: string }) {
   // 2026-11-01). undefined: no hover; -1: your edit.
   const [peek, setPeek] = useState<number | undefined>(undefined);
   useEffect(() => setPeek(undefined), [p.id]);
-  const view = peek === undefined ? take : peek >= 0 ? takes.list[peek] ?? null : null;
+  const view = preview || conflict ? null : peek === undefined ? take : peek >= 0 ? takes.list[peek] ?? null : null;
   const viewUrl = useSuggestionImage(view, 1600, view === take ? amount / 100 : 1);
   const cycle = (d: number) => {
     const n = takes.list.length + 1;
@@ -333,8 +384,10 @@ export function EditScreen({ id }: { id: string }) {
     dismissSuggestion(take).catch((e) => dispatch({ type: 'toast', text: `Dismiss failed: ${errorText(e)}` }));
   };
   // The panel shows the takes coming, so no toast.
-  const more = () =>
-    requestSuggestions(p.id).catch((e) => dispatch({ type: 'toast', text: `Couldn't ask: ${errorText(e)}` }));
+  const more = () => {
+    setHelpers(true);
+    return requestSuggestions(p.id).catch((e) => dispatch({ type: 'toast', text: `Couldn't ask: ${errorText(e)}` }));
+  };
   useHotkeys('tab', (e) => (e.preventDefault(), cycle(1)), [takes.list.length]);
   useHotkeys('shift+tab', (e) => (e.preventDefault(), cycle(-1)), [takes.list.length]);
   useHotkeys('enter', accept, { enabled: !applyOpen }, [take, p.id, amount]);
@@ -366,13 +419,13 @@ export function EditScreen({ id }: { id: string }) {
   // depth view and Refine brush, since the depth map covers the whole frame.
   const lensOn = tab === 'edit' && (recipe.lensBlur?.amount ?? 0) > 0;
   const wholeFrame = lensOn && (depthView || refine !== 'off');
-  // Masks are drawn on the whole upright frame too, so on a rotated Photo Masking shows it
-  // upright, where its handles and brush land true.
-  const uprightMasks = tab === 'masking' && !!recipe.crop?.turns;
-  if (tab === 'heal' || wholeFrame || uprightMasks) live = { ...live, crop: undefined };
+  if (tab === 'heal' || wholeFrame) live = { ...live, crop: undefined };
+  const historical = useMemo(() => preview && (ownCrop ? preview.recipe : { ...preview.recipe, crop: recipe.crop }), [preview, ownCrop, recipe.crop]);
+  if (historical) live = before ? recipe : historical;
+  if (compareSaved && conflict) live = conflict.recipe ?? emptyRecipe();
   const render = useLiveRender(p.id, loaded ? live : null, LIVE && !dl.waiting);
   const depth = useDepth(p.id, recipe.lensBlur, lensOn);
-  const engineMasks = useEngineMasks(p.id, recipe.local, LIVE && (masks || brush || tab === 'masking'), uprightMasks);
+  const engineMasks = useEngineMasks(p.id, live, LIVE && (masks || brush || tab === 'masking'));
   const selLocal = tab === 'masking' ? recipe.local.find((l) => l.id === selMask) : undefined;
   const placed = selLocal && placing?.local?.id === selLocal.id ? placing.local : selLocal;
   // Handles place the selected component of a combined Mask, or the Mask itself.
@@ -389,11 +442,29 @@ export function EditScreen({ id }: { id: string }) {
   const painting = lensOn && refine !== 'off';
   const zp = useZoomPan({ photoKey: p.id, natural: longEdge(p), click: !brush && !painting && tab !== 'crop' && tab !== 'heal' });
   const need = useNeed(zp.z);
+  const denoise = useDenoiseStatus(p, Boolean(live.global.denoise) && !dl.waiting);
+  const quality = denoise?.full ? 2 : denoise?.ready ? 1 : 0;
+  const previous = useRef({ id: p.id, quality });
+  useEffect(() => {
+    if (quality > previous.current.quality && previous.current.id === p.id) baseChanged();
+    previous.current = { id: p.id, quality };
+  }, [quality, p.id]);
+  const facts = usePhotoFacts(p.id, loaded && !dl.waiting);
+  const visibleFaces = useMemo(() => {
+    if (!facts || String(facts.photo_id) !== p.id || before || take || tab === 'crop') return [];
+    const visible = new DOMMatrix(render.matrix).inverse();
+    return facts.faces.map((f) => visible.transformPoint({ x: f.x + f.w / 2, y: f.y + f.h / 2 }))
+      .filter(({ x, y }) => x >= 0 && x <= 1 && y >= 0 && y <= 1);
+  }, [p.id, facts, render.matrix, before, take, tab]);
   const detail = useDetailRender(p.id, live, need, 1536, longEdge(p), LIVE && loaded && !take && !before && !dl.waiting);
 
   const at = (e: React.PointerEvent) => {
     const b = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    return { x: (e.clientX - b.left) / b.width, y: (e.clientY - b.top) / b.height, r: 0.06 };
+    const pt = toFrame(render.matrix, (e.clientX - b.left) / b.width, (e.clientY - b.top) / b.height);
+    const [a, c, d, f] = render.matrix ?? [1, 0, 0, 1];
+    const norm = Math.max(frame, 1);
+    const scale = Math.max(Math.hypot(a * frame, c), Math.hypot(d * frame, f)) / norm;
+    return { ...pt, r: 0.06 * scale };
   };
   const brushHandlers = brush
     ? {
@@ -498,6 +569,18 @@ export function EditScreen({ id }: { id: string }) {
     />
   );
 
+  const groups: { key: string; items: Version[] }[] = [];
+  for (let i = versions.length - 1; i >= 0; i--) {
+    const v = versions[i];
+    const changed = v.recipe.local.filter((l) => {
+      const prev = versions[i - 1]?.recipe.local.find((x) => x.id === l.id);
+      return prev && JSON.stringify(prev) !== JSON.stringify(l);
+    });
+    const key = v.by + '/' + (changed.length === 1 ? 'mask/' + changed[0].id : v.label.replace(/ [+-]?\d+(\.\d+)?%?$/, ''));
+    const last = groups.at(-1);
+    if (last && last.key === key && !expanded && v.by === 'you') last.items.push(v);
+    else groups.push({ key, items: [v] });
+  }
   const historyPanel = (
     <div className="dev-panel" style={{ paddingLeft: 0, paddingRight: 0 }}>
       <div className="dev-title" style={{ padding: '0 12px' }}>
@@ -506,8 +589,17 @@ export function EditScreen({ id }: { id: string }) {
         {versions.length > 0 && <span className="faint dev-note">v{versions.length}</span>}
       </div>
       {!versions.length && <div className="faint" style={{ padding: '0 12px', fontSize: 12 }}>No changes yet. Every edit, yours or the AI's, becomes a Version here.</div>}
-      {[...versions].reverse().map((v, i) => (
-        <button key={v.n} className={`version ${i === 0 ? 'cur' : ''}`} onClick={() => restore(v)} title="Restore this Version">
+      {(expanded || groups.length < versions.length) && <Button variant="ghost" size="sm" onClick={() => setExpanded(!expanded)}>{expanded ? 'Group related changes' : 'Show all ' + versions.length + ' steps'}</Button>}
+      {preview && <div className="dev-note">
+        <div>v{preview.n} · {preview.recipe.local.length} Masks{preview.recipe.look ? ' · Using today’s Look' : ''}</div>
+        <div>Hold backslash for your current edit.</div>
+        <Button variant="ghost" size="sm" onClick={() => setOwnCrop(!ownCrop)}>{ownCrop ? 'Use current crop' : 'Show original framing'}</Button>
+        <Button size="sm" data-testid="restore-version" onClick={() => { restore(preview); setSelected(null); }}>Restore v{preview.n}</Button>
+        <Button size="sm" variant="ghost" onClick={() => setSelected(null)}>Close preview</Button>
+      </div>}
+      {groups.map(({ items: [v, ...rest] }, i) => (
+        <button key={v.n} className={'version ' + ((preview ? preview.n === v.n : i === 0) ? 'cur' : '')} onClick={() => setSelected(v)} title="Preview this Version">
+          {rest.length > 0 && <span className="faint">{rest.length + 1} steps</span>}
           <span className="mono faint" style={{ width: 28 }}>v{v.n}</span>
           <span className="grow" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{v.label}</span>
           <span className={`who ${v.by}`}>{v.by === 'ai' ? 'AI' : 'You'}</span>
@@ -522,7 +614,7 @@ export function EditScreen({ id }: { id: string }) {
       <PhotoView photo={p} recipe={live} look={state.look} rendered={render.url} style={{ borderRadius: 0 }} />
     </Navigator>
     <div className="dev-scroll" role="tabpanel" aria-label={tab}>
-      {tab === 'edit' && <EditPanel key={p.id} photo={p} recipe={recipe} look={state.look} versions={versions.length} shown={shown} onShown={setShown} onHover={setHover} onAuto={auto} onPick={(label, then) => setPicking({ label, then })} takes={takesPanel} lensBlur={{ visualize: depthView, onVisualize: setDepthView, refine, onRefine: setRefine, size: refineSize, onSize: setRefineSize, depth }} />}
+      {tab === 'edit' && <EditPanel key={p.id} photo={p} recipe={recipe} look={state.look} versions={versions.length} shown={shown} onShown={setShown} onHover={setHover} onAuto={auto} onPick={(label, then) => setPicking({ label, then })} helpers={helpers} onHelpers={setHelpers} showingTake={pick >= 0 || !!coming} takes={takesPanel} lensBlur={{ visualize: depthView, onVisualize: setDepthView, refine, onRefine: setRefine, size: refineSize, onSize: setRefineSize, depth }} />}
       {tab === 'crop' && <CropPanel photoId={p.id} recipe={recipe} frame={sideways(recipe) ? 1 / frame : frame} />}
       {tab === 'heal' && <HealPanel photoId={p.id} recipe={recipe} sel={selSpot} onSel={setSelSpot} brush={healBrush} onBrush={setHealBrush} onRepick={(id) => void repick(id)} />}
       {tab === 'masking' && <MaskingPanel photo={p} recipe={recipe} overlay={masks} onOverlay={setMasks} sel={selMask} onSel={(id) => (setSelMask(id), setSelPart(null))} brush={brush} onBrush={setBrush} part={selPart} onPart={setSelPart} onPick={(label, then) => setPicking({ label, then })} />}
@@ -550,7 +642,7 @@ export function EditScreen({ id }: { id: string }) {
   return (
     <>
       {onPick && <PicksRail open={p.id} onFlag={flag} onRemove={remove} />}
-      <main className="panel main" style={{ flexDirection: 'column' }}>
+      <main className={'panel main' + (onPick && new URLSearchParams(location.search).get('strip') !== 'both' ? ' picks-main' : '')} style={{ flexDirection: 'column' }}>
         <header className="panel-head toolbar" data-testid="edit-head">
           {/* Stands in for the Picks rail when it's hidden (a narrow window, or a Photo that isn't a Pick). */}
           <HeadLead className={onPick ? 'edit-lead' : ''}>
@@ -579,11 +671,18 @@ export function EditScreen({ id }: { id: string }) {
             </Button>
           </Framing>
         </header>
+        {conflict && <div className="panel-head toolbar" role="alert">
+          <span>Unsaved draft</span>
+          <Button size="sm" variant="ghost" onClick={() => setCompareSaved(!compareSaved)}>{compareSaved ? 'Show draft' : 'Compare saved edit'}</Button>
+          <Button size="sm" variant="ghost" onClick={() => resolveConflict(false)}>Use saved edit</Button>
+          <Button size="sm" onClick={() => resolveConflict(true)}>Save draft as new Version</Button>
+        </div>}
         <FlagMenu v={verdictOf(state, p.id)} onSet={(v) => flag(p.id, v)} onRemove={() => remove(p.id)}>
         <div className="stage" data-testid="edit-stage" {...zp.stageProps}>
           <DriveDownloadBar dl={dl} file={p.file} />
-          <div className="stage-fit"><PhotoView photo={p} size="full" recipe={view && !before ? view.recipe : live} look={state.look} original={before && !view} rendered={view ? (before ? render.url : viewUrl) : (detail.url ?? render.url)} engineMasks={view ? undefined : engineMasks} showMasks={(masks || brush || tab === 'masking') && !before && !view} maskFocus={tab === 'masking' && selMask && !masks ? selMask : null} className={brush || painting ? 'brushing' : ''} {...(brush ? brushHandlers : refineHandlers)}>
-            {before && !view && <span className="compare-flag">Before</span>}
+          <div className="stage-fit"><PhotoView photo={p} size="full" recipe={view && !before ? view.recipe : live} look={state.look} original={before && !view && !preview} rendered={view ? (before ? render.url : viewUrl) : (detail.url ?? render.url)} engineMasks={view ? undefined : engineMasks} showMasks={(masks || brush || tab === 'masking') && !before && !view} maskFocus={tab === 'masking' && selMask && !masks ? selMask : null} className={brush || painting ? 'brushing' : ''} {...(brush ? brushHandlers : refineHandlers)}>
+            {preview && <span className="compare-flag" data-testid="version-preview">{before ? 'Current edit' : 'Preview · v' + preview.n}</span>}
+            {before && !view && !preview && <span className="compare-flag">Before</span>}
             {view && <span className="compare-flag" data-testid="previewing">{before ? 'Your edit' : `Previewing · ${view.title}`}</span>}
             {!LIVE && view?.recipe.crop && !before && (
               <span className="crop-box" style={{ left: `${view.recipe.crop.x * 100}%`, top: `${view.recipe.crop.y * 100}%`, width: `${view.recipe.crop.w * 100}%`, height: `${view.recipe.crop.h * 100}%`, transform: `rotate(${view.recipe.crop.angle}deg)` }} />
@@ -598,7 +697,7 @@ export function EditScreen({ id }: { id: string }) {
             {painting && !refineStroke && <span className="compare-flag">Paint {refine === 'focus' ? 'what stays sharp' : 'what blurs'} · ⌥ for {refine === 'focus' ? 'Blur' : 'Focus'} · Esc to stop</span>}
             {placedMask && (placedMask.kind === 'linear' || placedMask.kind === 'radial') && !before && !take && (
               <MaskHandles
-                mask={placedMask}
+                mask={placedMask} matrix={render.matrix}
                 onChange={(m, done) => {
                   const local = { ...placed!, mask: withPart(placed!.mask, selPart, m) };
                   if (!done) return setPlacing({ local });
@@ -643,7 +742,7 @@ export function EditScreen({ id }: { id: string }) {
               />
             )}
           </PhotoView></div>
-          <ZoomReadout z={zp.z} loading={detail.loading} />
+          <ZoomReadout z={zp.z} loading={detail.loading} faces={visibleFaces} draft={Boolean(live.global.denoise) && quality < 2 && need > longEdge(p) / 2} />
         </div>
         </FlagMenu>
         <Filmstrip order={order} pos={pos} open={(n) => go({ name: 'edit', id: n })} onFlag={flag} onRemove={remove} />

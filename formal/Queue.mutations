@@ -23,8 +23,8 @@ detects RunnerSeesRunning on p1
 
 mutation claim takes a job without checking it is still queued
 detects NoDoubleRun on p2
--     /\ up[p] /\ work[p][l] = 0 /\ status[j] = "queued"
-+     /\ up[p] /\ work[p][l] = 0 /\ status[j] \in Active
+-     /\ status[j] = "queued" \/ DeadMatch(p, j)
++     /\ status[j] \in Active
 
 mutation settle writes its outcome over a cancel
 detects CancelSticks on p1
@@ -41,4 +41,14 @@ detects OneActivePerKey on p1
 mutation a lane claims a job of the other lane's kinds
 detects LaneKeepsItsKinds on p1
 -     /\ Takes(p, l, j)
++     /\ TRUE
+
+mutation reconciling a delivery ignores a second active copy
+detects OneActivePerKey on p1
+-     /\ ~\E other \in Jobs : Key[other] = Key[j] /\ status[other] \in Active
++     /\ TRUE
+
+mutation scoped work ignores the reviewed Shoot or job IDs
+detects ScopedClaimsStayLocal on scoped
+-     /\ Allowed(p, j)
 +     /\ TRUE

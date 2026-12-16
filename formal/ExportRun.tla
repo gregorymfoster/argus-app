@@ -20,12 +20,12 @@
 (*   TmpFull  export.rs put: write + sync_all                              *)
 (*   Rename   export.rs put: std::fs::rename(tmp, path)                    *)
 (*   Finish   tools/exports.rs: Library::finish_run_item                   *)
-(*   End      jobs/resume.rs resume_export / end_run(id, false)            *)
+(*   End      jobs/resume.rs drive_export / end_run(id, false)            *)
 (*   Stop     tools/exports.rs run_export: stop() between Photos ->        *)
 (*            jobs/resume.rs Library::end_run(id, true)                    *)
 (*            -> export::clear_unfinished on each claimed, unfinished name *)
 (*   Crash    the process dies (lid, quit, crash): local state is lost     *)
-(*   Restart  jobs/resume.rs queue_orphaned_runs -> resume_export ->       *)
+(*   Restart  jobs/resume.rs queue_orphaned_runs -> drive_export ->       *)
 (*            tools/exports.rs run_export, which calls export_photos for   *)
 (*            every Photo of the run, in order                             *)
 (***************************************************************************)
@@ -55,13 +55,15 @@ VARIABLES
     run,      \* runs.status
     up,       \* whether the Argus process is alive
     pc,       \* where the process is in export_photos
-    i,        \* the Photo it is on (resume_export's loop)
+    i,        \* the Photo it is on (drive_export's loop)
     slot,     \* the name claim / claim_again is on
     e,        \* the extension claim / put is on
     claimed,  \* the extensions this claim try created (claim's `claimed`)
+    delivery, accepted,
     crashes
 
-vars == <<file, tmp, item, run, up, pc, i, slot, e, claimed, crashes>>
+core == <<file, tmp, item, run, up, pc, i, slot, e, claimed, crashes>>
+vars == <<core, delivery, accepted>>
 
 Finished(f) == f # "absent" /\ f # "empty"   \* export::finished: len > 0
 
@@ -77,6 +79,7 @@ Init ==
     /\ slot = 0
     /\ e = 0
     /\ claimed = {}
+    /\ delivery = "none" /\ accepted = 0
     /\ crashes = 0
 
 Local == <<pc, i, slot, e, claimed>>
@@ -179,6 +182,7 @@ Finish ==
 End ==
     /\ up /\ pc = "end"
     /\ run' = "done"
+    /\ delivery' = "queued" /\ UNCHANGED accepted
     /\ pc' = "idle"
     /\ UNCHANGED <<file, tmp, item, up, i, slot, e, claimed, crashes>>
 
@@ -204,7 +208,7 @@ Crash ==
     /\ pc' = "down" /\ slot' = 0 /\ e' = 0 /\ claimed' = {}
     /\ UNCHANGED <<file, tmp, item, run, i>>
 
-(* The next start: queue_orphaned_runs -> resume_export from the first Photo.*)
+(* The next start: queue_orphaned_runs -> drive_export from the first Photo.*)
 Restart ==
     /\ ~up /\ run = "running"
     /\ up' = TRUE
@@ -213,15 +217,30 @@ Restart ==
 
 Ended == run \in {"done", "stopped"} /\ UNCHANGED vars
 
+(* A single delivery chunk. Kill after the external effect leaves an
+   uncertain receipt. Only an explicit reconciliation can release it. *)
+Deliver ==
+    /\ run = "done" /\ UNCHANGED core
+    /\ \/ /\ delivery = "queued" /\ delivery' = "sending" /\ UNCHANGED accepted
+       \/ /\ delivery = "sending" /\ delivery' = "confirmed" /\ accepted' = accepted + 1
+       \/ /\ delivery = "sending" /\ delivery' = "unknown"
+          /\ accepted' \in {accepted, accepted+1}
+       \/ /\ delivery = "unknown" /\ UNCHANGED accepted
+          /\ delivery' = IF accepted = 1 THEN "confirmed" ELSE "queued"
+
 Next ==
-    \/ Top \/ Reopen \/ Intent \/ Claim \/ Undo \/ Record
-    \/ TmpOpen \/ TmpFull \/ Rename \/ Finish \/ End
-    \/ Stop \/ Crash \/ Restart \/ Ended
+    \/ /\ (Top \/ Reopen \/ Intent \/ Claim \/ Undo \/ Record
+           \/ TmpOpen \/ TmpFull \/ Rename \/ Finish \/ Stop \/ Crash \/ Restart)
+       /\ UNCHANGED <<delivery, accepted>>
+    \/ End \/ Deliver \/ Ended
 
 Spec == Init /\ [][Next]_vars
 
 -----------------------------------------------------------------------------
 (* The promises. Each one is a sentence a person would care about.         *)
+
+DeliveryRecorded == (run = "done") <=> (delivery # "none")
+NoResend == accepted <= 1 /\ (delivery = "queued" => accepted = 0)
 
 TypeOK ==
     /\ file \in [Photos -> [Slots -> [Exts -> FileStates]]]

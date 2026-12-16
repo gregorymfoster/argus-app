@@ -7,10 +7,22 @@ pub(super) fn specs() -> Vec<ToolSpec> {
     let ids = json!({ "type": "array", "items": { "type": "integer" }, "minItems": 1 });
     vec![
         ToolSpec {
+            name: "export_plan",
+            description: "Check saved Exports in a folder without opening RAWs. Pass export settings as for start_run. With verify, compare the file bytes too before choosing changes.",
+            input_schema: json!({"type":"object","required":["photo_ids","export"],"properties":{
+                "photo_ids":ids, "export":{"type":"object"},"verify":{"type":"boolean"},
+                "selection":{"type":"string"}, "picks_of":{"type":"integer"}, "allow_rejected":{"type":"boolean"},
+                "expected":{"type":"object","additionalProperties":{"type":"string"}}
+            }}),
+            read_only:true,
+        },
+        ToolSpec {
             name: "export_photos",
             description: "Export Photos into a folder on this Mac (created if missing), as Lightroom's Export does: JPEG, HEIC (macOS only) or TIFF rendered with each Photo's edits and Look, or the untouched original plus an XMP sidecar Lightroom reads. Names never contain spaces and nothing is overwritten (an existing name gets -2). JPEGs and HEICs keep capture metadata; location only with keep_location. Photos that fail are listed under failed; the rest still export.",
             input_schema: json!({ "type": "object", "required": ["photo_ids", "folder"], "properties": {
-                "photo_ids": ids,
+                "photo_ids": ids, "expected":{"type":"object","additionalProperties":{"type":"string"}},
+                "selection":{"type":"string"}, "picks_of":{"type":"integer"},
+                "allow_rejected":{"type":"boolean","description":"Only when deliberately exporting a person's Rejects."},
                 "folder": { "type": "string", "description": "Export location: an absolute path, or starting with ~/" },
                 "format": { "enum": ["jpeg", "heic", "tiff", "original"], "description": "Default jpeg; heic needs macOS" },
                 "long_edge": { "type": "integer", "minimum": 64, "description": "Pixels (7680 for 8K); full size if omitted; never upscales" },
@@ -65,9 +77,32 @@ impl Tools {
         _batch: Option<BatchId>,
     ) -> Result<Vec<Part>> {
         match name {
+            "export_plan" => plan(&lib, args),
             "export_photos" => {
                 let a: ExportPhotos = parse(args)?;
-                export_photos(&lib, a)
+                let run = a.run_id.map(|id| lib.run(id)).transpose()?;
+                let frozen = run.as_ref().and_then(|r| r.args.get("frozen"));
+                if let Some(run) = run.as_ref().filter(|_| frozen.is_some()) {
+                    let ids = run.args["photo_ids"]
+                        .as_array()
+                        .ok_or_else(|| Error("Missing export selection".into()))?;
+                    let mut settings = run.args["export"].clone();
+                    let first = ids
+                        .iter()
+                        .position(|v| v.as_i64() == a.photo_ids.first().copied())
+                        .ok_or_else(|| Error("Photo outside this Export".into()))?;
+                    if ids.get(first..first + a.photo_ids.len())
+                        != Some(json!(a.photo_ids).as_array().unwrap().as_slice())
+                    {
+                        return Err(Error("Use the reviewed order".into()));
+                    }
+                    settings["photo_ids"] = json!(a.photo_ids);
+                    settings["sequence_start"] = json!(first + 1);
+                    settings["sequence_total"] = json!(ids.len());
+                    settings["run_id"] = json!(run.id);
+                    return export_photos(&lib, parse(settings)?, frozen);
+                }
+                export_photos(&lib, a, None)
             }
             "add_to_apple_photos" => {
                 let a: AddToApplePhotos = parse(args)?;
@@ -127,7 +162,64 @@ struct SendToPhotos {
     shoot_id: Option<crate::library::ShootId>,
 }
 
-fn export_photos(lib: &Library, a: ExportPhotos) -> Result<Vec<Part>> {
+/// Resolve mutable Look values, file names and included metadata once. Originals
+/// stay by reference so a restored or reconnected drive can still finish this Run.
+pub(super) fn freeze(lib: &Library, args: &mut Value) -> Result<()> {
+    let ids: Vec<PhotoId> = parse(args["photo_ids"].clone())?;
+    let expected: Option<BTreeMap<PhotoId, String>> = parse(args["expected"].clone())?;
+    let shoots: BTreeMap<_, _> = lib.shoots()?.into_iter().map(|s| (s.id, s.name)).collect();
+    let sequence: Option<Vec<PhotoId>> = parse(args["sequence_ids"].clone())?;
+    let positions = sequence.as_ref().map(|s| {
+        s.iter()
+            .enumerate()
+            .map(|(i, id)| (*id, i + 1))
+            .collect::<BTreeMap<_, _>>()
+    });
+    if let (Some(all), Some(pos)) = (&sequence, &positions) {
+        if all.len() != pos.len() || ids.iter().any(|id| !pos.contains_key(id)) {
+            return Err(Error("Invalid Export sequence".into()));
+        }
+    }
+    // Validate only before approval, inside the same transaction as start_run.
+    // A repeat Export can write a subset while preserving the reviewed order.
+    let reviewed = sequence.as_deref().unwrap_or(&ids);
+    if let Some(shoot) = parse::<Option<ShootId>>(args["picks_of"].clone())? {
+        lib.check_picks(shoot, reviewed)?;
+    }
+    if let Some(reference) = parse::<Option<String>>(args["selection"].clone())? {
+        let (selection, _) = super::library::reopen(lib, &lib.library_id()?, &reference)?;
+        if selection != reviewed {
+            return Err(Error(
+                "Use the photo_ids and order from the reviewed selection".into(),
+            ));
+        }
+    }
+    lib.check_revisions(&ids, expected.as_ref())?;
+    let allow_rejected = parse::<Option<bool>>(args["allow_rejected"].clone())?.unwrap_or(false);
+    let mut items = json!({});
+    for id in ids {
+        let p = lib.find_photo(id)?;
+        if !allow_rejected && p.verdict == Verdict::Reject && p.verdict_by == Some(Author::Person) {
+            return Err(Error(format!("Photo {id} was rejected by the person. Review the selection again. Use allow_rejected only when asked to export Rejects.")));
+        }
+        let recipe = lib.with_look(&p, &lib.current_recipe(id)?)?;
+        items[id.to_string()] = json!({
+            "source":p.preview.file_name().and_then(|f|f.to_str()).and_then(|s|s.split('.').next()),
+            "revision":lib.revision(id)?, "recipe":recipe.to_value(),
+            "file_name":p.file_name,"captured_at":p.captured_at,"shoot":shoots[&p.shoot_id],
+            "verdict":p.verdict,"stars":p.stars,"keywords":lib.kept_keywords(id)?,"caption":lib.kept_caption(id)?
+        });
+        if let (Some(all), Some(pos)) = (&sequence, &positions) {
+            items[id.to_string()]["sequence"] = json!([pos[&id], all.len()]);
+        }
+    }
+    args["frozen"] = items;
+    Ok(())
+}
+
+fn export_photos(lib: &Library, a: ExportPhotos, frozen: Option<&Value>) -> Result<Vec<Part>> {
+    let destination = a.destination();
+    let settings = a.settings_hash();
     // The person is waiting on this: the Queue starts nothing new meanwhile, nor in the
     // moment before the UI's next call.
     let hold = crate::compute::hold_for_export(lib.root(), 10);
@@ -150,30 +242,55 @@ fn export_photos(lib: &Library, a: ExportPhotos) -> Result<Vec<Part>> {
         },
         watermark: a.watermark.filter(|w| !w.text.trim().is_empty()),
     };
-    let shoots: BTreeMap<ShootId, String> =
-        lib.shoots()?.into_iter().map(|s| (s.id, s.name)).collect();
-    let photos: Vec<(Photo, Recipe)> = a
+    // A direct export may intentionally write the same Photo twice. Snapshot
+    // it once, then use the original sequence below to name each output.
+    let mut saved;
+    let frozen = match frozen {
+        Some(values) => values,
+        None => {
+            let mut seen = std::collections::HashSet::new();
+            let unique: Vec<_> = a
+                .photo_ids
+                .iter()
+                .copied()
+                .filter(|id| seen.insert(*id))
+                .collect();
+            saved = json!({"photo_ids":unique,"allow_rejected":a.allow_rejected,
+                           "expected":a.expected, "selection":a.selection,"picks_of":a.picks_of});
+            lib.snapshot(|lib| freeze(lib, &mut saved))?;
+            &saved["frozen"]
+        }
+    };
+    let photos: Vec<_> = a
         .photo_ids
         .iter()
         .map(|&id| {
-            let photo = lib.find_photo(id)?;
-            let recipe = lib.with_look(&photo, &lib.current_recipe(id)?)?;
-            Ok((photo, recipe))
+            let mut photo = lib.find_photo(id)?;
+            let info = &frozen[id.to_string()];
+            if info.is_null() {
+                return Err(Error(format!("Photo {id} outside this Export")));
+            }
+            photo.file_name = parse(info["file_name"].clone())?;
+            photo.captured_at = parse(info["captured_at"].clone())?;
+            photo.verdict = parse(info["verdict"].clone())?;
+            photo.stars = parse(info["stars"].clone())?;
+            let recipe = Recipe::from_value(&info["recipe"])?;
+            Ok((photo, recipe, info))
         })
         .collect::<Result<_>>()?;
     let total = a
         .sequence_total
         .unwrap_or(opts.sequence_start + photos.len() - 1);
     let (mut exported, mut failed) = (Vec::new(), Vec::new());
-    for (i, (photo, recipe)) in photos.iter().enumerate() {
+    for (i, (photo, recipe, info)) in photos.iter().enumerate() {
         let item = export::Item {
             photo,
             recipe,
             verdict: photo.verdict,
-            shoot_name: shoots.get(&photo.shoot_id).map_or("", |s| s.as_str()),
+            shoot_name: info["shoot"].as_str().unwrap_or_default(),
             masks: render::masks_for(lib, photo, recipe),
-            keywords: lib.kept_keywords(photo.id)?,
-            caption: lib.kept_caption(photo.id)?,
+            keywords: parse(info["keywords"].clone())?,
+            caption: parse(info["caption"].clone())?,
         };
         // Resuming a run: a Photo it finished stays as it is (written once, never `-2`).
         let before = match a.run_id {
@@ -201,6 +318,8 @@ fn export_photos(lib: &Library, a: ExportPhotos) -> Result<Vec<Part>> {
                     width: photo.width,
                     height: photo.height,
                     bytes: std::fs::metadata(path).map_or(0, |m| m.len()),
+                    digest: None,
+                    proof: None,
                     resumed: true,
                 });
                 continue;
@@ -232,13 +351,23 @@ fn export_photos(lib: &Library, a: ExportPhotos) -> Result<Vec<Part>> {
             }
         }
         // One Photo failing (its drive offline, say) doesn't stop the rest, as in Lightroom.
-        match export::export_to(&item, &opts, opts.sequence_start + i, total, slot) {
-            Ok(x) => {
+        let (index, count) = parse::<Option<(usize, usize)>>(info["sequence"].clone())?
+            .unwrap_or((opts.sequence_start + i, total));
+        match export::export_to(&item, &opts, index, count, slot) {
+            Ok(mut x) => {
+                if let Some(jpeg) = x.proof.take() {
+                    let path = lib.root().join(proof_path(photo, recipe));
+                    if let Err(e) = write_edited(&path, &jpeg) {
+                        eprintln!("Export preview of Photo {}: {e}", photo.id);
+                    }
+                }
                 if a.record.unwrap_or(true) {
                     lib.log_usage(
                         photo.id,
                         "export",
                         json!({ "recipe": recipe.to_value(), "path": x.path, "format": opts.format,
+                                "revision":info["revision"],"destination":destination,"digest":x.digest,"bytes":x.bytes,
+                                "inputs":inputs(info,&settings),"position":[index,count],
                                 "long_edge": opts.long_edge, "quality": opts.quality,
                                 "naming": opts.naming, "verdict": photo.verdict.as_str(),
                                 "stars": photo.stars }),
@@ -274,6 +403,7 @@ fn export_photos(lib: &Library, a: ExportPhotos) -> Result<Vec<Part>> {
 pub struct RunOutcome {
     /// Photos written now.
     pub exported: usize,
+    pub files: Vec<Value>,
     /// Photos an earlier go at the run had finished, kept as they were.
     pub already: usize,
     /// One `{ photo_id, error }` per Photo that failed; a full disk ends the run at the first.
@@ -299,28 +429,43 @@ pub fn run_export(
     let template = run.args["export"].clone();
     let total = ids.len();
     let mut out = RunOutcome::default();
-    for (i, &id) in ids.iter().enumerate() {
+    // Keep the two render lanes the window used, with a single owner for claims,
+    // ordered results, cancellation and progress on both fresh and resumed Runs.
+    let root = tools.library();
+    let render = |i: usize| -> Result<Value> {
+        let mut args = template.clone();
+        args["photo_ids"] = json!([ids[i]]);
+        args["sequence_start"] = json!(i + 1);
+        args["sequence_total"] = json!(total);
+        args["run_id"] = json!(run.id);
+        args["learn"] = json!(false);
+        let lib = Library::open(root)?;
+        json_of(export_photos(&lib, parse(args)?, run.args.get("frozen"))?)
+    };
+    for i in (0..total).step_by(2) {
         progress(i, total);
         if stop()? {
             out.stopped = true;
             return Ok(out);
         }
-        let mut args = template.clone();
-        args["photo_ids"] = json!([id]);
-        args["sequence_start"] = json!(i + 1);
-        args["sequence_total"] = json!(total);
-        args["run_id"] = json!(run.id);
-        args["learn"] = json!(false);
-        let one = json_of(tools.call("export_photos", args)?)?;
-        for x in one["exported"].as_array().into_iter().flatten() {
-            if x["resumed"] == true {
-                out.already += 1;
-            } else {
-                out.exported += 1;
+        let pair = if i + 1 < total {
+            let (a, b) = rayon::join(|| render(i), || render(i + 1));
+            vec![a?, b?]
+        } else {
+            vec![render(i)?]
+        };
+        for one in pair {
+            for x in one["exported"].as_array().into_iter().flatten() {
+                if x["resumed"] == true {
+                    out.already += 1;
+                } else {
+                    out.exported += 1;
+                }
+                out.files.push(x.clone());
             }
+            out.failed
+                .extend(one["failed"].as_array().into_iter().flatten().cloned());
         }
-        out.failed
-            .extend(one["failed"].as_array().into_iter().flatten().cloned());
         if out.failed.iter().any(|f| f["disk_full"] == true) {
             break;
         }
@@ -350,9 +495,17 @@ fn json_of(parts: Vec<Part>) -> Result<Value> {
         .ok_or_else(|| Error("no result".into()))
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ExportPhotos {
+pub(super) struct ExportPhotos {
+    #[serde(default, skip_serializing)]
+    allow_rejected: bool,
+    #[serde(skip_serializing)]
+    expected: Option<BTreeMap<PhotoId, String>>,
+    #[serde(skip_serializing)]
+    selection: Option<String>,
+    #[serde(skip_serializing)]
+    picks_of: Option<ShootId>,
     photo_ids: Vec<PhotoId>,
     folder: String,
     format: Option<export::Format>,
@@ -381,4 +534,142 @@ struct ExportPhotos {
 struct AddToApplePhotos {
     paths: Vec<String>,
     album: Option<String>,
+}
+
+impl ExportPhotos {
+    // The receipt is local to this destination, independently of the current
+    // order or selection. Format and naming can coexist in one folder.
+    pub(super) fn destination(&self) -> String {
+        json!([
+            export::expand_home(&self.folder),
+            self.shoot_folder.unwrap_or(true),
+            self.format.unwrap_or_default(),
+            self.naming.unwrap_or_default()
+        ])
+        .to_string()
+    }
+
+    fn settings_hash(&self) -> String {
+        let mut settings = json!(self);
+        if let Some(map) = settings.as_object_mut() {
+            for key in [
+                "photo_ids",
+                "run_id",
+                "record",
+                "learn",
+                "sequence_start",
+                "sequence_total",
+            ] {
+                map.remove(key);
+            }
+        }
+        blake3::hash(settings.to_string().as_bytes())
+            .to_hex()
+            .to_string()
+    }
+}
+
+fn inputs(info: &Value, settings: &str) -> String {
+    let mut output = info.clone();
+    if let Some(map) = output.as_object_mut() {
+        map.remove("revision");
+        map.remove("sequence");
+    }
+    let relevant = json!([
+        env!("CARGO_PKG_VERSION"),
+        export::RENDER_VERSION,
+        crate::denoise::VERSION,
+        settings,
+        output
+    ]);
+    blake3::hash(relevant.to_string().as_bytes())
+        .to_hex()
+        .to_string()
+}
+
+/// An unverified or missing file never qualifies to be skipped. Only ever
+/// open a regular file recorded under this destination. Never touch the RAW.
+fn matches_output(receipt: &Value, folder: &Path) -> bool {
+    let Some(name) = receipt["path"].as_str() else {
+        return false;
+    };
+    let path = Path::new(name);
+    if !path.starts_with(folder)
+        || !path
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file() && Some(m.len()) == receipt["bytes"].as_u64())
+    {
+        return false;
+    }
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut h = blake3::Hasher::new();
+    std::io::copy(&mut file, &mut h).is_ok() && receipt["digest"] == h.finalize().to_hex().as_str()
+}
+
+pub(super) fn plan(lib: &Library, mut args: Value) -> Result<Vec<Part>> {
+    let verify = args["verify"].as_bool().unwrap_or(false);
+    let mut opts = args["export"].clone();
+    if !opts.is_object() {
+        return Err(Error("Choose Export settings first".into()));
+    }
+    opts["photo_ids"] = args["photo_ids"].clone();
+    let a: ExportPhotos = parse(opts)?;
+    let destination = a.destination();
+    let settings = a.settings_hash();
+    let folder = export::expand_home(&a.folder);
+    // The Library and the destination may be on different volumes. Don't
+    // fall back to the startup disk if an external volume is disconnected.
+    let offline = folder.starts_with("/Volumes")
+        && folder
+            .ancestors()
+            .find(|p| p.parent() == Some(Path::new("/Volumes")))
+            .is_some_and(|p| !p.is_dir());
+    let free = if offline {
+        None
+    } else {
+        crate::library::free_bytes(&folder)
+    };
+    let mut changes = Vec::new();
+    let mut receipts = Vec::new();
+    let mut recorded = 0;
+    let mut denoise = 0;
+    let mut pending = Vec::new();
+    // Drop the database read lock before streaming any previous outputs.
+    lib.snapshot(|lib| freeze(lib, &mut args))?;
+    let count = a.photo_ids.len();
+    for (i, id) in a.photo_ids.into_iter().enumerate() {
+        let info = &args["frozen"][id.to_string()];
+        let photo = lib.find_photo(id)?;
+        if a.format != Some(export::Format::Original)
+            && crate::denoise::amount(&Recipe::from_value(&info["recipe"])?) > 0.0
+            && crate::denoise::base_file(&photo).is_some()
+            && crate::denoise::full_ready(&photo).is_none()
+        {
+            denoise += 1;
+            pending.push(id);
+        }
+        if a.format != Some(export::Format::Original) {
+            if let Some(r) = lib.export_receipt(id, &destination)? {
+                recorded += 1;
+                let same_name = a.naming != Some(export::Naming::Sequence)
+                    || r["position"] == json!([i + 1, count]);
+                if verify
+                    && same_name
+                    && r["inputs"] == inputs(info, &settings)
+                    && matches_output(&r, &folder)
+                {
+                    receipts.push(json!({"photo_id":id,"path":r["path"],"bytes":r["bytes"],
+                        "digest":r["digest"],"revision":r["revision"],"current_revision":info["revision"]}));
+                    continue;
+                }
+            }
+        }
+        changes.push(id);
+    }
+    one(
+        json!({"verified":verify,"receipts":receipts,"recorded":recorded,"changes":changes,
+        "denoise":denoise,"needs_denoise":pending,"destination_free":free}),
+    )
 }

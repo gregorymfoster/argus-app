@@ -1004,6 +1004,44 @@ fn raw_import_renders_its_previews_through_the_queue() {
 }
 
 #[test]
+fn focus_prioritizes_the_next_three_local_picks_over_the_rest() {
+    let (_tmp, tools, ids, _) = library(6, false);
+    json1(
+        &tools,
+        "set_verdict",
+        json!({"photo_ids":ids,"verdict":"pick","as":"person"}),
+    );
+    for id in &ids {
+        json1(
+            &tools,
+            "enqueue_job",
+            json!({"kind":"denoise","priority":2,"args":{
+                "photo_id":id,"half":true,"precompute":true
+            }}),
+        );
+    }
+    argus_engine::commands::dispatch(
+        &tools,
+        "focus_photo",
+        json!({"photo_id":ids[0],"next_ids":ids[1..].to_vec()}),
+    )
+    .unwrap();
+    let jobs = json1(&tools, "list_jobs", json!({"kind":"denoise"}));
+    let priority = |id: i64| {
+        jobs.as_array()
+            .unwrap()
+            .iter()
+            .find(|j| j["args"]["photo_id"] == id)
+            .unwrap()["priority"]
+            .as_i64()
+            .unwrap()
+    };
+    assert!(priority(ids[0]) > priority(ids[1]));
+    assert!(priority(ids[1]) == priority(ids[3]) && priority(ids[3]) > priority(ids[4]));
+    assert_eq!(priority(ids[4]), priority(ids[5]));
+}
+
+#[test]
 fn the_photo_open_in_edit_jumps_the_queue_and_runs_at_full() {
     let (_t, tools, ids, seen) = library(3, false);
     for &id in &ids {
@@ -1471,6 +1509,12 @@ fn suggest_heroes_names_photos_to_edit_first_and_skips_hand_edited_ones() {
             .map(|h| h["photo_id"].as_i64().unwrap())
             .collect()
     };
+    let quick = json1(
+        &tools,
+        "suggest_heroes",
+        json!({"preview_only":true,"photo_ids":[ids[1]]}),
+    );
+    assert_eq!(quick["heroes"][0]["photo_id"], ids[1]);
     let two = ask(2);
     assert_eq!(two.len(), 2);
     assert_ne!(two[0], two[1]);
@@ -1649,7 +1693,8 @@ fn apply_look_writes_the_previewed_match_as_one_undo_keeping_hand_edits_and_crop
     tools
         .call(
             "write_recipe",
-            json!({ "photo_ids": [other], "recipe": { "crop": crop } }),
+            json!({ "photo_ids": [other], "recipe": { "crop": crop, "global":{"denoise": 65, "noise": 12},
+                "local":[{"id":"own","mask":{"kind":"brush","dots":[{"x":0.25,"y":0.1,"r":0.05}]},"adjust":{"exposure":0.2}}] } }),
         )
         .unwrap();
     tools
@@ -1663,6 +1708,13 @@ fn apply_look_writes_the_previewed_match_as_one_undo_keeping_hand_edits_and_crop
     )
     .unwrap();
     let want = shown["frames"][0]["sliders"]["temp"].as_f64().unwrap();
+    assert!(shown["frames"][0]["revision"].is_string());
+    assert!(tools
+        .call(
+            "apply_shoot_look",
+            json!({"photo_id":hero,"photo_ids":[other],"expected":{(other.to_string()):"stale"}})
+        )
+        .is_err());
 
     let r = json1(
         &tools,
@@ -1690,9 +1742,14 @@ fn apply_look_writes_the_previewed_match_as_one_undo_keeping_hand_edits_and_crop
         .unwrap_or_default();
     assert_eq!(
         locals,
-        vec!["lights"],
+        vec!["own", "lights"],
         "the luminance Mask is found again on the frame, the brush stays behind: {now}"
     );
+    assert_eq!(
+        now["recipe"]["global"]["denoise"], 65.0,
+        "a frame keeps its own noise treatment"
+    );
+    assert_eq!(now["recipe"]["global"]["noise"], 12.0);
     assert_eq!(
         now["recipe"]["global"]["sharpen"], 60,
         "detail carries over: {now}"
@@ -2118,7 +2175,17 @@ fn denoise_has_a_lane_of_its_own() {
         }
     };
     queue("suggest", ids[0]);
+    json1(
+        &tools,
+        "enqueue_job",
+        json!({"kind":"download_originals","args":{"photo_ids":[ids[0]]}}),
+    );
     queue("denoise", ids[1]);
+    assert_eq!(
+        tick(jobs::Lane::Transfer).as_deref(),
+        Some("download_originals")
+    );
+    assert_eq!(tick(jobs::Lane::Transfer), None);
     assert_eq!(tick(jobs::Lane::Side).as_deref(), Some("denoise"));
     assert_eq!(tick(jobs::Lane::Side), None, "Suggestions aren't its work");
     queue("denoise_full", ids[1]);
@@ -2268,4 +2335,165 @@ fn queue_status_names_both_lanes_jobs() {
     assert_eq!(s["running"]["kind"], "suggest", "{s}");
     assert_eq!(s["also_running"][0]["kind"], "denoise", "{s}");
     assert_eq!(s["also_running"].as_array().unwrap().len(), 1, "{s}");
+}
+
+#[test]
+fn work_shoot_runs_only_reviewed_local_jobs_and_respects_pause() {
+    let (dir, tools, ids, _) = library(3, false);
+    let folder = dir.path().join("other");
+    write_jpeg(&folder.join("other.jpg"), 151);
+    let other = json1(&tools, "import_folder", json!({"folder":folder}))["shoot_id"]
+        .as_i64()
+        .unwrap();
+    let other_id = json1(&tools, "list_photos", json!({"shoot_id":other}))[0]["id"]
+        .as_i64()
+        .unwrap();
+    let queue = |kind: &str, args: Value, priority: i64| {
+        json1(
+            &tools,
+            "enqueue_job",
+            json!({"kind":kind,"args":args,"priority":priority}),
+        )["job_id"]
+            .as_i64()
+            .unwrap()
+    };
+    let blocked = [
+        queue("render_previews", json!({"shoot_id":other}), 111),
+        queue(
+            "send_photos",
+            json!({"shoot_id":1,"paths":["not-a-file"],"to":"apple_photos"}),
+            115,
+        ),
+        queue(
+            "analyze",
+            json!({"photo_ids":[ids[0],other_id],"shoot_id":1}),
+            113,
+        ),
+        queue(
+            "suggest",
+            json!({"photo_id":ids[1],"provider":"claude-api"}),
+            112,
+        ),
+        queue("backup", json!({"shoot_id":1,"place":"not-a-place"}), 114),
+        queue("resume_run", json!({"run_id":45}), 117),
+        queue("render_previews", json!({}), 118),
+    ];
+    let first = queue("render_previews", json!({"shoot_id":1}), 100);
+    let second = queue("analyze", json!({"photo_ids":[ids[1]]}), 101);
+    let next = json!({"shoot_id":1,"action":"next","job_ids":[first]});
+    let status = |id| {
+        Library::open(tools.library())
+            .unwrap()
+            .job(id)
+            .unwrap()
+            .status
+    };
+    json1(&tools, "set_queue", json!({"paused":true}));
+    let held = json1(&tools, "work_shoot", next.clone());
+    assert_eq!(held["state"], "held");
+    assert!(held["hold"].as_str().unwrap().contains("paused"));
+    assert_eq!(status(first), JobStatus::Queued);
+    json1(&tools, "set_queue", json!({"paused":false}));
+    wait_until_model_free();
+    let result = json1(&tools, "work_shoot", next.clone());
+    assert_eq!(result["ran"][0]["id"], first);
+    assert_eq!(result["ran"][0]["status"], "done");
+    assert_eq!(result["state"], "complete");
+    assert_eq!(status(second), JobStatus::Queued);
+    let again = json1(&Tools::new(tools.library()), "work_shoot", next);
+    assert_eq!(again["ran"], json!([]));
+    assert_eq!(again["done"], 1);
+    wait_until_model_free();
+    let rest = json1(&tools, "work_shoot", json!({"shoot_id":1}));
+    assert_eq!(rest["queued"], 1);
+    assert_eq!(rest["next"]["id"], second);
+    assert_eq!(rest["worker_present"], false);
+    for id in blocked {
+        assert!(tools
+            .call(
+                "work_shoot",
+                json!({"shoot_id":1,"action":"next","job_ids":[second,id]})
+            )
+            .is_err());
+        assert_eq!(status(id), JobStatus::Queued);
+    }
+    assert_eq!(status(second), JobStatus::Queued);
+    for args in [
+        json!({"shoot_id":1,"job_ids":[]}),
+        json!({"shoot_id":1,"action":"wait","wait_ms":10001}),
+        json!({"shoot_id":999}),
+    ] {
+        assert!(tools.call("work_shoot", args).is_err());
+    }
+}
+
+#[test]
+fn work_shoot_waits_without_claiming_and_recovers_only_selected_dead_claims() {
+    let (_dir, tools, _, _) = library(1, false);
+    let mut rounds = jobs::Rounds::default();
+    rounds
+        .tick(
+            &tools,
+            jobs::TickOptions {
+                drain: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        json1(&tools, "work_shoot", json!({"shoot_id":1}))["worker_present"],
+        true
+    );
+    drop(rounds);
+    assert_eq!(
+        json1(&tools, "queue_status", json!({}))["worker_present"],
+        false
+    );
+    let mut lib = Library::open(tools.library()).unwrap();
+    let ids: Vec<_> = (0..3)
+        .map(|n| {
+            let (id, _) = jobs::enqueue(
+                &mut lib,
+                "render_previews",
+                &json!({"shoot_id":1}),
+                Some(100),
+                Some(&format!("test:{n}")),
+            )
+            .unwrap();
+            assert_eq!(lib.claim_job().unwrap().unwrap().id, id);
+            id
+        })
+        .collect();
+    let selected = &ids[..2];
+    let wait = json1(
+        &tools,
+        "work_shoot",
+        json!({"shoot_id":1,"action":"wait","wait_ms":1,"job_ids":selected}),
+    );
+    assert_eq!(wait["state"], "running");
+    assert_eq!(wait["timed_out"], true);
+    assert_eq!(wait["running"].as_array().unwrap().len(), 2);
+    let next = json!({"shoot_id":1,"action":"next","job_ids":selected,"max_jobs":2,"now":true});
+    assert_eq!(json1(&tools, "work_shoot", next.clone())["ran"], json!([]));
+    // Simulate the worker crashing with a third, unreviewed job in flight.
+    let db = rusqlite::Connection::open(tools.library().join("library.db")).unwrap();
+    db.execute(
+        "UPDATE jobs SET pid = ?1 WHERE status = 'running'",
+        [i32::MAX as i64 + 1],
+    )
+    .unwrap();
+    let status = json1(
+        &tools,
+        "work_shoot",
+        json!({"shoot_id":1,"job_ids":selected}),
+    );
+    assert_eq!(status["state"], "recoverable");
+    assert_eq!(status["recoverable"], 2);
+    assert_eq!(lib.job(ids[0]).unwrap().status, JobStatus::Running);
+    wait_until_model_free();
+    let recovered = json1(&tools, "work_shoot", next);
+    assert_eq!(recovered["state"], "complete", "{recovered}");
+    assert_eq!(recovered["ran"].as_array().unwrap().len(), 2);
+    assert_eq!(lib.job(ids[2]).unwrap().status, JobStatus::Running);
+    assert!(jobs::config(&lib).unwrap().idle_only);
 }

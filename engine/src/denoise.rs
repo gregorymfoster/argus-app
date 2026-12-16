@@ -176,6 +176,29 @@ pub fn weight(amount: f64) -> f32 {
     1.0 - (1.0 - a) * (1.0 - a)
 }
 
+// A deep crop magnifies noise. Lift the estimate gently rather than adding
+// a fixed strength to every high-ISO frame. Never turn a clean frame noisy.
+fn cropped_amount(visible: f64, crop: &crate::geometry::Crop) -> f64 {
+    let base = crate::noise::auto_amount(visible);
+    if base == 0.0 {
+        return base;
+    }
+    let stops = -(crop.w * crop.h).clamp(0.125, 1.0).log2();
+    crate::noise::auto_amount(visible * (1.0 + 0.10 * stops)).min(base + 8.0)
+}
+
+#[test]
+fn crop_boost_is_bounded_and_leaves_clean_frames_alone() {
+    let crop = crate::geometry::Crop {
+        w: 0.4,
+        h: 0.4,
+        ..Default::default()
+    };
+    let base = crate::noise::auto_amount(0.17);
+    assert_eq!(cropped_amount(0.02, &crop), 0.0);
+    assert!(cropped_amount(0.17, &crop) > base && cropped_amount(0.17, &crop) <= base + 8.0);
+}
+
 /// Auto Denoise: give an AI-made Recipe for a RAW the Denoise Amount its measured noise
 /// calls for ([`crate::noise::auto_amount`] of the noise the edit's Exposure shows), unless
 /// the Recipe already says (a person's or a hero's Denoise, even 0, always wins). The noise
@@ -192,7 +215,10 @@ pub fn auto_fill(
     let Some(model) = facts.get("noise").and_then(crate::analyzers::noise::read) else {
         return Ok(None);
     };
-    let amount = crate::noise::auto_amount(crate::noise::visible(&model, recipe.global.exposure));
+    let amount = cropped_amount(
+        crate::noise::visible(&model, recipe.global.exposure),
+        &recipe.crop,
+    );
     if amount <= 0.0 {
         return Ok(None);
     }
@@ -218,14 +244,23 @@ pub fn base_file(photo: &Photo) -> Option<PathBuf> {
     )
 }
 
-/// Which base: the full-size one a 1:1 view and an export use, or the half-size one (a
-/// quarter of the tiles, so a quarter of the time and disk) that Prepare and a first open
-/// make first. A render at half size or below gets all of its Denoise from the half base;
-/// above that it shows the half base scaled up until the full one is made.
+/// Long edge of the view-size base: the size the Edit view renders at Fit (the tool layer's
+/// `MAX_PREVIEW_EDGE`, held equal there).
+pub const VIEW_EDGE: usize = 1536;
+
+/// Which base. Denoise is made at the size it is looked at (Greg, 2026-12-15): the model's
+/// time goes with the pixels, and a 61 MP frame shown at Fit is 1.6 MP.
+/// - View: the Edit view's own [`VIEW_EDGE`] image, 35 tiles for a 61 MP frame. Prepare and
+///   a first open make this one, and every render up to that size takes its Denoise from it.
+/// - Half: 280 tiles, made when a zoom goes past the view size, ahead of the full one.
+/// - Full: 1,080 tiles, what a 1:1 view and an export use.
+///
+/// A render bigger than the best base made so far shows that base scaled up meanwhile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Size {
     Full,
     Half,
+    View,
 }
 
 impl Size {
@@ -233,7 +268,15 @@ impl Size {
         match self {
             Size::Full => "full",
             Size::Half => "half",
+            Size::View => "view",
         }
+    }
+
+    /// The size a `denoise` job's `size` argument names.
+    pub fn parse(name: &str) -> Option<Size> {
+        [Size::Full, Size::Half, Size::View]
+            .into_iter()
+            .find(|s| s.name() == name)
     }
 }
 
@@ -242,17 +285,41 @@ pub fn half_file(photo: &Photo) -> Option<PathBuf> {
     Some(base_file(photo)?.with_extension("half.bin"))
 }
 
+/// Where `photo`'s view-size base lives, beside the full one.
+pub fn view_file(photo: &Photo) -> Option<PathBuf> {
+    Some(base_file(photo)?.with_extension("view.bin"))
+}
+
 /// Where `photo`'s base of `size` lives. None for non-RAW Photos.
 pub fn file_of(photo: &Photo, size: Size) -> Option<PathBuf> {
     match size {
         Size::Full => base_file(photo),
         Size::Half => half_file(photo),
+        Size::View => view_file(photo),
     }
 }
 
-/// The best base made so far: the full-size one, else the half-size one.
+/// The biggest base made so far: full, else half, else view size.
 pub fn ready(photo: &Photo) -> Option<PathBuf> {
-    full_ready(photo).or_else(|| half_file(photo).filter(|f| f.is_file()))
+    full_ready(photo)
+        .or_else(|| half_ready(photo))
+        .or_else(|| view_file(photo).filter(|f| f.is_file()))
+}
+
+/// The half-size base, if it has been computed.
+fn half_ready(photo: &Photo) -> Option<PathBuf> {
+    half_file(photo).filter(|f| f.is_file())
+}
+
+/// The base a render at `long_edge` (None: full size) takes its Denoise from: the view-size
+/// one for a render it covers, so the Edit view looks the same before and after a bigger
+/// base lands and never reads ~300 MB to show 1.6 MP; else the biggest made so far.
+pub fn ready_for(photo: &Photo, long_edge: Option<usize>) -> Option<PathBuf> {
+    let view = || view_file(photo).filter(|f| f.is_file());
+    match long_edge {
+        Some(e) if e <= VIEW_EDGE => view().or_else(|| ready(photo)),
+        _ => ready(photo),
+    }
 }
 
 /// The full-size base, if it has been computed.
@@ -317,16 +384,16 @@ fn queue_base(
         return Ok(());
     }
     if ready(&p).is_some() {
-        // The half-size base already shows the Amount at every size the Edit view renders
-        // at Fit. The full one waits for a zoom past half size or an export (2026-12-12:
-        // made on every open it took about a minute of the GPU per Photo while Greg edited).
+        // A base already shows the Amount at every size the Edit view renders at Fit. Bigger
+        // ones wait for a zoom or an export (2026-12-12: the full one made on every open took
+        // about a minute of the GPU per Photo while Greg edited).
         return Ok(());
     }
-    // Nothing yet: the half-size base, a quarter of the full one's wait.
+    // Nothing yet: the view-size base, 35 tiles of the full one's 1,080.
     crate::jobs::enqueue(
         lib,
         "denoise",
-        &serde_json::json!({ "photo_id": photo, "half": true }),
+        &serde_json::json!({ "photo_id": photo, "size": Size::View.name() }),
         Some(crate::jobs::PRIORITY_FOCUS),
         None,
     )?;
@@ -340,26 +407,46 @@ fn queue_base(
 pub const PRIORITY_FULL_OPEN: i64 = crate::jobs::PRIORITY_FOCUS_NEXT;
 
 /// A render of `photo` at `long_edge` px is on its way to the screen (a zoomed Loupe or Edit
-/// view, `render_detail`): when that is bigger than the half-size base covers and the Recipe
-/// has a Denoise Amount, queue the full-size base right behind the open Photo's work. Until
-/// it lands the view shows the half-size base scaled up. Returns whether it queued one.
+/// view, `render_detail`): when that is bigger than the view-size base covers and the Recipe
+/// has a Denoise Amount, queue the bigger bases right behind the open Photo's work: the
+/// half-size one first (a quarter of the wait), then, for a view past half size, the full
+/// one. Until they land the view shows the best base so far scaled up. Returns whether it
+/// queued the full-size base.
 pub fn queue_full_for_view(
     lib: &mut crate::library::Library,
     photo: &Photo,
     recipe: &Recipe,
     long_edge: u32,
 ) -> Result<bool> {
-    // Half the original's long edge (0 while its size is unknown: queue to be safe).
-    let covered = photo.width.max(photo.height) / 2;
     if base_file(photo).is_none()
         || amount(recipe) == 0.0
-        || long_edge <= covered
+        || long_edge as usize <= VIEW_EDGE
         || full_ready(photo).is_some()
     {
         return Ok(false);
     }
+    if half_ready(photo).is_none() {
+        // Its own key: the `denoise` job for this Photo may still be making the view base.
+        crate::jobs::enqueue(
+            lib,
+            "denoise",
+            &serde_json::json!({ "photo_id": photo.id, "size": Size::Half.name() }),
+            Some(PRIORITY_FULL_OPEN),
+            Some(&half_key(photo.id)),
+        )?;
+    }
+    // Half the original's long edge (0 while its size is unknown: queue to be safe).
+    let covered = photo.width.max(photo.height) / 2;
+    if long_edge <= covered {
+        return Ok(false);
+    }
     queue_full(lib, photo.id, PRIORITY_FULL_OPEN, false, false)?;
     Ok(true)
+}
+
+/// The Queue key of the half-size base a zoom asks for ([`queue_full_for_view`]).
+pub fn half_key(photo: crate::library::PhotoId) -> String {
+    format!("denoise_half:{photo}")
 }
 
 /// Priority of the full-size base that follows a precomputed half-size one: the very last
@@ -391,6 +478,8 @@ pub fn queue_full(
 /// kind, so it runs only while the Mac is idle (or overnight) and never ahead of the open
 /// Photo.
 pub const PRIORITY_PRECOMPUTE: i64 = 2;
+pub const PRIORITY_PRECOMPUTE_PICK: i64 = 3;
+pub(crate) const PRIORITY_NEXT_PICK: i64 = 4;
 
 /// How much the Library's cache may hold in denoised bases: about 130 half-size A7R V bases
 /// (~75 MB), a party Shoot's likely keepers with room to spare, or 33 full-size ones (~300 MB).
@@ -415,10 +504,13 @@ pub fn queue_precompute(
 ) -> Result<()> {
     for &id in photos {
         let Some(p) = lib.photo(id)? else { continue };
-        if base_file(&p).is_none() || full_ready(&p).is_some() {
+        if p.in_drive || base_file(&p).is_none() || full_ready(&p).is_some() {
             continue;
         }
-        // A likely keeper made only its half-size base ahead; now it's a Pick, the full one
+        // An actual Pick goes ahead of speculative keepers, even if
+        // Prepare already put the same work on the Queue.
+        lib.raise_job(&format!("denoise:{id}"), PRIORITY_PRECOMPUTE_PICK)?;
+        // A likely keeper made only its view-size base ahead; now it's a Pick, the full one
         // follows on an idle Mac.
         if ready(&p).is_some() {
             queue_full(lib, id, PRIORITY_FULL_IDLE, true, false)?;
@@ -427,8 +519,8 @@ pub fn queue_precompute(
         crate::jobs::enqueue(
             lib,
             "denoise",
-            &serde_json::json!({ "photo_id": id, "precompute": true, "half": true }),
-            Some(PRIORITY_PRECOMPUTE),
+            &serde_json::json!({ "photo_id": id, "precompute": true, "size": Size::View.name() }),
+            Some(PRIORITY_PRECOMPUTE_PICK),
             None,
         )?;
     }
@@ -444,13 +536,13 @@ pub fn queue_keepers(
 ) -> Result<()> {
     for &id in photos {
         let Some(p) = lib.photo(id)? else { continue };
-        if base_file(&p).is_none() || ready(&p).is_some() {
+        if p.in_drive || base_file(&p).is_none() || ready(&p).is_some() {
             continue;
         }
         crate::jobs::enqueue(
             lib,
             "denoise",
-            &serde_json::json!({ "photo_id": id, "precompute": true, "keeper": true, "half": true }),
+            &serde_json::json!({ "photo_id": id, "precompute": true, "keeper": true, "size": Size::View.name() }),
             Some(PRIORITY_PRECOMPUTE),
             None,
         )?;
@@ -502,7 +594,10 @@ pub fn wants_precompute(
         .get("noise")
         .and_then(crate::analyzers::noise::read)
         .is_some_and(|m| {
-            crate::noise::auto_amount(crate::noise::visible(&m, recipe.global.exposure)) > 0.0
+            cropped_amount(
+                crate::noise::visible(&m, recipe.global.exposure),
+                &recipe.crop,
+            ) > 0.0
         }))
 }
 
@@ -559,12 +654,36 @@ pub fn cache_bytes(root: &Path) -> u64 {
 /// Prepare's, the Shoot being edited) are never dropped for a precompute: once they fill the
 /// cap it stops, so an idle Mac doesn't make bases only to throw them away.
 pub fn make_room_to_precompute(root: &Path, size: Size) -> Result<bool> {
+    make_room(root, size, PRIORITY_NEXT_PICK)
+}
+
+// Leave space for the open frame and the next three half-size previews.
+// A likely keeper gets a smaller share than a Pick. Foreground work can
+// use the full cap and evict cold files as usual.
+fn precompute_cap(priority: i64) -> u64 {
+    let reserve_mib = if priority >= PRIORITY_NEXT_PICK {
+        400
+    } else if priority >= PRIORITY_PRECOMPUTE_PICK {
+        700
+    } else {
+        1024
+    };
+    CACHE_CAP - reserve_mib * 1024 * 1024
+}
+
+pub(crate) fn make_room(root: &Path, size: Size, priority: i64) -> Result<bool> {
+    let cap = precompute_cap(priority);
     let need = match size {
         Size::Full => 400,
         Size::Half => 100,
+        Size::View => 12,
     } * 1024
         * 1024;
-    let fits = |root: &Path| cache_bytes(root) + need <= CACHE_CAP;
+    // Never spend the last 2 GiB of free disk space on speculative work.
+    if crate::library::free_bytes(root).is_some_and(|free| free < need + 2 * 1024 * 1024 * 1024) {
+        return Ok(false);
+    }
+    let fits = |root: &Path| cache_bytes(root) + need <= cap;
     if fits(root) {
         return Ok(true);
     }
@@ -579,7 +698,8 @@ pub fn make_room_to_precompute(root: &Path, size: Size) -> Result<bool> {
         .filter_map(|e| {
             let m = e.metadata().ok()?;
             let t = m.modified().ok()?;
-            (m.is_file() && t < before).then(|| (t, e.path()))
+            (m.is_file() && t < before && e.path().extension().is_some_and(|v| v == "bin"))
+                .then(|| (t, e.path()))
         })
         .collect();
     stale.sort();
@@ -778,6 +898,15 @@ fn make(
         }
         // The grid a render at half size or below starts from ([`crate::Demosaiced::new`]).
         Size::Half => crate::pipeline::normalize_demosaic_half(&raw),
+        // The Edit view's own image; a RAW no bigger than that is its full size.
+        Size::View => match crate::Demosaiced::new(&raw, VIEW_EDGE) {
+            Some(d) => (d.rgb, d.width, d.height),
+            None => {
+                let (w, h) = raw.crop_size();
+                let rgb = demosaic_bilinear(&normalize_white_balance(&raw), w, h, raw.cfa);
+                (rgb, w, h)
+            }
+        },
     };
     drop(raw);
     let decode_s = secs(t);
@@ -902,10 +1031,10 @@ fn load(file: &Path) -> Result<(Vec<f32>, usize, usize)> {
     Ok((rgb, w, h))
 }
 
-/// The base in `file`, full-size or half-size, on the `w` x `h` grid of the image it blends
-/// into: pixel for pixel what [`crate::Demosaiced::new`] makes at that size (halved by 2x2
-/// quads when that path halves, then area-resized), or a half-size base scaled up when the
-/// image is bigger than it.
+/// The base in `file`, of any [`Size`], on the `w` x `h` grid of the image it blends into:
+/// pixel for pixel what [`crate::Demosaiced::new`] makes at that size (halved by 2x2 quads
+/// when that path halves, then area-resized), or a smaller base scaled up when the image is
+/// bigger than it.
 pub fn base_for(file: &Path, w: usize, h: usize) -> Result<Vec<f32>> {
     let (rgb, bw, bh) = load(file)?;
     // Mark it recently used, so the cache cap ([`evict`]) drops colder bases first.
@@ -1008,6 +1137,51 @@ pub fn blend(noisy: &mut [f32], denoised: &[f32], amount: f32) {
         .par_iter_mut()
         .zip(denoised.par_iter())
         .for_each(|(n, d)| *n += amount * (d - *n));
+}
+
+/// Keep fine luminance texture around coherent edges (hair, eyes and skin).
+/// Read the gradient from the clean base so random chroma noise cannot trip it.
+/// The endpoints stay exact and highlights never exceed the original peak.
+pub(crate) fn blend_detail(rgb: &mut [f32], clean: &[f32], width: usize, amount: f32) {
+    if amount >= 1. {
+        rgb.copy_from_slice(clean);
+        return;
+    }
+    if amount <= 0. || width == 0 {
+        return;
+    }
+    let stride = width * 3;
+    rgb.par_chunks_mut(stride).enumerate().for_each(|(y, row)| {
+        for (x, p) in row.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+            let i = y * stride + x * 3;
+            let d = &clean[i..i + 3];
+            let green = d[1];
+            let gx = if x > 0 {
+                (green - clean[i - 2]).abs()
+            } else {
+                0.
+            };
+            let gy = if y > 0 {
+                (green - clean[i - stride + 1]).abs()
+            } else {
+                0.
+            };
+            let edge = ((gx.max(gy) - 0.008) * 10.).clamp(0., 1.);
+            let peak = d[0].max(d[1]).max(d[2]);
+            let highlight = ((peak - 0.8) * 5.).clamp(0., 1.);
+            let detail = ((p[0] - d[0]) + 2. * (p[1] - d[1]) + (p[2] - d[2])) * 0.25;
+            let restore = amount
+                * (1. - amount)
+                * 0.55
+                * edge
+                * (1. - highlight)
+                * detail.clamp(-0.045, 0.045);
+            for c in 0..3 {
+                let w = amount * (1. - highlight * 0.45 * (1. - amount));
+                p[c] = (p[c] + w * (d[c] - p[c]) + restore).clamp(d[c].min(p[c]), d[c].max(p[c]));
+            }
+        }
+    });
 }
 
 /// How many model tiles a `w` x `h` image takes (for progress and time estimates).
@@ -1136,15 +1310,28 @@ pub fn denoise_on(
         }
         progress((row + 1) * xs.len(), total);
     }
-    for (p, &k) in weight.iter().enumerate() {
-        for c in 0..3 {
-            let i = p * 3 + c;
-            let v = srgb_decode((acc[i] / k).clamp(0.0, 1.0)) / gain;
-            // Where the brightened input clipped, the model never saw the real value.
-            acc[i] = if rgb[i] * gain >= 0.999 { rgb[i] } else { v };
-        }
-    }
+    unweight(&mut acc, &weight, rgb, w, gain);
     Ok(acc)
+}
+
+/// The summed tiles back to linear camera RGB: each pixel divided by its blend weight,
+/// decoded from sRGB and the brightening gain undone. A row at a time on every core: on one
+/// core this pass took 1.18 s of a 61 MP frame on the 4-core cloud box, 0.40 s this way
+/// (median of 5, 2026-12-14).
+fn unweight(acc: &mut [f32], weight: &[f32], rgb: &[f32], w: usize, gain: f32) {
+    acc.par_chunks_mut(w * 3)
+        .zip(weight.par_chunks(w))
+        .zip(rgb.par_chunks(w * 3))
+        .for_each(|((acc, weight), rgb)| {
+            for (p, &k) in weight.iter().enumerate() {
+                for c in 0..3 {
+                    let i = p * 3 + c;
+                    let v = srgb_decode((acc[i] / k).clamp(0.0, 1.0)) / gain;
+                    // Where the brightened input clipped, the model never saw the real value.
+                    acc[i] = if rgb[i] * gain >= 0.999 { rgb[i] } else { v };
+                }
+            }
+        });
 }
 
 /// `ARGUS_DENOISE_FAKE=1` (tests, UI checks): a 5x5 box blur in place of the model, so a
@@ -1348,11 +1535,64 @@ mod tests {
         );
     }
 
+    /// The row-parallel pass gives exactly what one pixel at a time gives, clipped pixels
+    /// included.
+    #[test]
+    fn unweight_matches_one_pixel_at_a_time() {
+        let (w, h, gain) = (641usize, 37usize, 3.5f32);
+        let mut seed = 0x9E3779B97F4A7C15u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 40) as f32 / (1u64 << 24) as f32
+        };
+        let rgb: Vec<f32> = (0..w * h * 3).map(|_| next() * 0.4).collect();
+        let weight: Vec<f32> = (0..w * h).map(|_| 0.001 + next() * 4.0).collect();
+        let sums: Vec<f32> = weight
+            .iter()
+            .flat_map(|&k| [k, k, k])
+            .map(|k| k * next())
+            .collect();
+        let want: Vec<f32> = (0..w * h * 3)
+            .map(|i| {
+                let v = srgb_decode((sums[i] / weight[i / 3]).clamp(0.0, 1.0)) / gain;
+                if rgb[i] * gain >= 0.999 {
+                    rgb[i]
+                } else {
+                    v
+                }
+            })
+            .collect();
+        assert!(rgb.iter().any(|v| v * gain >= 0.999), "no clipped pixel");
+        let mut got = sums.clone();
+        unweight(&mut got, &weight, &rgb, w, gain);
+        assert_eq!(got, want);
+    }
+
     #[test]
     fn gain_brightens_dark_frames_only() {
         assert_eq!(gain(&[0.95; 300]), 1.0);
         assert!((gain(&[0.09; 300]) - 10.0).abs() < 0.2);
         assert_eq!(gain(&[0.0; 300]), 16.0);
+    }
+
+    #[test]
+    fn background_work_leaves_room_for_the_next_picks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let cache = root.join(CACHE_DIR).join("denoise");
+        std::fs::create_dir_all(&cache).unwrap();
+        let mb = 1024 * 1024;
+        let f = std::fs::File::create(cache.join("fresh.bin")).unwrap();
+        f.set_len(CACHE_CAP - 900 * mb).unwrap();
+        assert!(!make_room(root, Size::Half, PRIORITY_PRECOMPUTE).unwrap());
+        assert!(make_room(root, Size::Half, PRIORITY_PRECOMPUTE_PICK).unwrap());
+        f.set_len(CACHE_CAP - 550 * mb).unwrap();
+        assert!(!make_room(root, Size::Half, PRIORITY_PRECOMPUTE_PICK).unwrap());
+        assert!(make_room(root, Size::Half, PRIORITY_NEXT_PICK).unwrap());
+        f.set_len(CACHE_CAP - 450 * mb).unwrap();
+        assert!(!make_room(root, Size::Half, PRIORITY_NEXT_PICK).unwrap());
     }
 
     /// 2026-12-12: 5 GB of older Shoots' bases left last night's Prepare room for 4 of its
@@ -1420,6 +1660,20 @@ mod tests {
     }
 
     /// The model removes most of the noise from a noisy gradient and keeps the gradient.
+    #[test]
+    fn texture_survives_without_restoring_color_noise() {
+        let den = vec![
+            0.1, 0.1, 0.1, 0.48, 0.48, 0.48, 0.51, 0.51, 0.51, 0.95, 0.95, 0.95,
+        ];
+        let mut n = den.iter().map(|v| v + 0.04).collect::<Vec<_>>();
+        let original = n.clone();
+        blend_detail(&mut n, &den, 4, 0.75);
+        assert!(n[3] > 0.49 && n[3] < original[3]);
+        assert!((n[6] - 0.52).abs() < 0.02);
+        blend_detail(&mut n, &den, 4, 1.);
+        assert_eq!(n, den);
+    }
+
     /// Two tiles side by side, so the seam blend runs on real model output: one row costs what
     /// one tile does (tiles in a row run in parallel), where 300x260 took 2x2 tiles and ~11 s.
     #[test]

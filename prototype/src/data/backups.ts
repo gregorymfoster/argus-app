@@ -40,6 +40,7 @@ export interface Place {
   history: BackupRun[];
   photos_in: number;
   waiting: number;
+  edits_pending?: boolean;
   /** Set for a place Argus uploads to itself through Google sign-in (ADR 0020). */
   google_drive?: { account: string } | null;
   status: 'up to date' | 'backing up' | 'waiting' | 'not connected' | 'failed' | 'never run';

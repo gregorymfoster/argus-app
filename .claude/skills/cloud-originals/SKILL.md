@@ -5,7 +5,7 @@ description: TLA+ model of Cloud originals (originals freed from the Mac to a Go
 
 # Cloud originals, model-checked
 
-`formal/CloudOriginals.tla` models one Photo whose original is freed (row, then unlink) and downloaded back (temp file, hash check, rename, then the row goes) by the app's Queue and `argus work` at once, each killed up to twice, while the person may bin or replace the copy in Drive at any moment. Created 2026-12-12 with the feature (ADR 0022), under the routine in `docs/formal.md`.
+`formal/CloudOriginals.tla` models one Photo whose original is freed (row, then unlink) and downloaded back (temp file, hash check, rename, then the row goes) by the app's Queue and two concurrent downloads, each killed up to twice, while the person may bin or replace the copy in Drive at any moment. Created 2026-12-12 with the feature (ADR 0022), under the routine in `docs/formal.md`.
 
 ## Run it
 
@@ -17,7 +17,7 @@ scripts/formal --mutations                                  # every rule catches
 
 ## The rules
 
-Config `CloudOriginals-two`: both processes, 2 runs each, up to 2 kills.
+Config `CloudOriginals-two`: a free and two downloads, 2 runs each, up to 2 kills.
 
 | Rule | In words | Harm if broken |
 | --- | --- | --- |
@@ -38,7 +38,7 @@ Two Photos (they share nothing but the lock); the Drive place removed while it h
 ## Coverage record
 
 model: CloudOriginals
-sync: 213cdceaf9f5488edf265cd43f27d64f39b4701f
+sync: 584cc52b6e6bc93556ddf968977a86024c0e5b82
 
 - covers: engine/src/library/places/cloud.rs
 

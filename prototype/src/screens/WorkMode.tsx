@@ -37,6 +37,8 @@ import { etaLeft } from "../ui/Progress";
 import { Button } from "@/components/ui/button";
 import { StatusFoot } from "../ui/StatusBar";
 import { RunningRow, useRunning } from "../ui/Running";
+import { Checkbox } from "@/components/ui/checkbox";
+import { deliveryApp, reconcileDelivery, usePendingDeliveries, type PendingDelivery } from "../data/exportRun";
 
 /** What a job kind is, for the grouped list. */
 const KIND: Record<string, string> = {
@@ -56,6 +58,7 @@ const KIND: Record<string, string> = {
   learn_edits: "Learning your edits",
   download_model: "Model download",
   resume_run: "Finishing interrupted work",
+  send_photos: "Sending to Photos",
 };
 
 /** Why a job or run stopped part way and waits to carry on (engine `interrupted`, run `note`). */
@@ -98,6 +101,40 @@ function StageRow({ s }: { s: Stage }) {
       </span>
       <span className="mono faint wm-num" data-testid="work-stage-left">{left}</span>
     </div>
+  );
+}
+
+/** Only present after a lost response from Photos. A generic Retry cannot
+ * decide which files the destination already has. */
+function DeliveryCheck({ job }: { job: PendingDelivery }) {
+  const [accepted, setAccepted] = useState<string[]>([]);
+  const [checked, setChecked] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const { uncertain, remaining, to, album } = job.args;
+  const app = deliveryApp(to);
+  const left = remaining.length - accepted.length;
+  return (
+    <section className="wm-card" data-testid="delivery-check">
+      <div className="wm-h trunc">Check {app}{album ? " · " + album : ""}</div>
+      <div className="faint">Argus lost the delivery confirmation. Mark the files that arrived so they won’t be sent twice.</div>
+      {uncertain.map((path) => (
+        <label className="wm-card-head" key={path} title={path}>
+          <Checkbox checked={accepted.includes(path)} disabled={busy} onCheckedChange={(yes) => {
+            setAccepted((a) => yes ? [...a, path] : a.filter((p) => p !== path));
+            setChecked(false);
+          }} />
+          <span className="trunc">{path.split("/").pop()}</span>
+        </label>
+      ))}
+      <div className="wm-card-head">
+        <label className="wm-card-head"><Checkbox disabled={busy} checked={checked} onCheckedChange={(yes) => setChecked(yes === true)} />I checked {app}</label>
+        <span className="grow" />
+        <Button size="sm" disabled={!checked || busy} onClick={() => {
+          setBusy(true);
+          void reconcileDelivery(job, accepted).finally(() => setBusy(false));
+        }}>{left ? "Send " + left + " remaining" : "Confirm delivery"}</Button>
+      </div>
+    </section>
   );
 }
 
@@ -157,6 +194,7 @@ export function WorkScreen() {
   const s = usePrepare();
   const q = useQueueOrDemo();
   const jobs = useQueuedJobs();
+  const pending = usePendingDeliveries();
   const runs = useRuns();
   // Import, Export and AI work run next to the Queue's job: all of it shows here (Greg, 2026-11-02).
   const running = useRunning(q);
@@ -387,6 +425,9 @@ export function WorkScreen() {
         )}
 
         <div className="wm-grid">
+          {pending.map((job) => (
+            <DeliveryCheck key={JSON.stringify([job.id, job.args.uncertain])} job={job} />
+          ))}
           {p && (
             <section className="wm-card wm-stages" data-testid="work-stages">
               <div className="wm-card-head">

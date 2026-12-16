@@ -8,7 +8,7 @@
 import { OTHER_SHOOTS, PHOTOS, SHOOT, STACKS, dropOtherShoot, refreshPhotos, showNoShoot, showShoot } from './shoot';
 import { IN_APP, call, callsInFlight, libraryUrl, type SlowCall } from './backend';
 import { writeQueue } from './writeQueue';
-import { loadRecipe } from './liveEdit';
+import { loadRecipe, savedRevisions, conflicts } from './liveEdit';
 import { marksFrom } from '../domain/rounds';
 import type { Look, Photo, Recipe, Shoot, Suggestion, Verdict } from '../domain/types';
 import { errorText } from './errors';
@@ -20,6 +20,7 @@ interface EnginePhoto {
   id: number;
   /** Changes whenever the Photo's Recipe does; null if it was never edited. */
   edit?: string | null;
+  adjusted_by_you?: boolean;
   shoot_id: number;
   file_name: string;
   kind: string;
@@ -94,6 +95,8 @@ function toPhoto(p: EnginePhoto, index: number): Photo {
     best: p.best ?? undefined,
     passMarks: p.round != null ? marksFrom(p.round, p.cut_in) : undefined,
     edit: p.edit ?? null,
+    adjustedByYou: p.adjusted_by_you,
+    shootId: p.shoot_id,
   };
 }
 
@@ -491,7 +494,15 @@ export function writeCull(w: CullWrite): Promise<Written> {
 /** Save the person's Recipe for a Photo as one batch (`edit`): one slider drag, one Mask. */
 export function saveRecipe(photoId: string, recipe: Recipe, label: string): Promise<Written> {
   return serial('edit', async () => {
-    const r = await call<{ batch_id: number }>('edit', { photo_id: Number(photoId), recipe, label });
+    const expected_revision = savedRevisions.get(photoId);
+    if (expected_revision === undefined) throw new Error('Open the Photo before saving changes.');
+    const r = await call<{ batch_id: number; revision: string }>('edit', { photo_id: Number(photoId), recipe, label, expected_revision }).catch((error) => {
+      conflicts.add(photoId);
+      window.dispatchEvent(new CustomEvent('argus:conflict', { detail: photoId }));
+      throw error;
+    });
+    savedRevisions.set(photoId, r.revision);
+    conflicts.delete(photoId);
     return { batch: r.batch_id, photos: [] };
   });
 }

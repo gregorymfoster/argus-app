@@ -195,18 +195,21 @@ fn apply_preset(lib: &mut Library, a: ApplyPreset, batch: Option<BatchId>) -> Re
     } else {
         format!("Preset: {}", p.name)
     };
-    let batch = batch_or(lib, batch, &label)?;
-    let mut out = BTreeMap::new();
-    for (id, r) in todo {
-        let version = lib.write_recipe(id, &r.to_value(), Author::Ai, Some(batch))?;
-        out.insert(id, json!({ "version": version }));
-    }
-    one(json!({ "batch_id": batch, "preset": p.id, "amount": amount * 100.0, "photos": out }))
+    agent::reviewed(lib, &a.expected, &a.photo_ids, |lib| {
+        let batch = batch_or(lib, batch, &label)?;
+        let mut out = BTreeMap::new();
+        for (id, r) in todo {
+            let version = lib.write_recipe(id, &r.to_value(), Author::Ai, Some(batch))?;
+            out.insert(id, json!({ "version": version }));
+        }
+        one(json!({ "batch_id": batch, "preset": p.id, "amount": amount * 100.0, "photos": out }))
+    })
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ApplyPreset {
+    expected: agent::Expected,
     photo_ids: Vec<PhotoId>,
     preset: String,
     amount: Option<f64>,

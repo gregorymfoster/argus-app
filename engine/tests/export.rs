@@ -260,7 +260,7 @@ fn original_format_copies_the_file_untouched_with_an_xmp_lightroom_reads() {
     let r = json1(
         &l.tools,
         "export_photos",
-        json!({ "photo_ids": [l.ids[0]], "folder": out, "format": "original", "naming": "original", "shoot_folder": false }),
+        json!({ "photo_ids": [l.ids[0]], "folder": out, "format": "original", "allow_rejected": true, "naming": "original", "shoot_folder": false }),
     );
     assert_eq!(names(&out), ["DSC00-2.JPG", "DSC00-2.xmp", "DSC00.xmp"]);
     assert_eq!(
@@ -538,4 +538,115 @@ fn an_export_holds_the_queue_and_learns_once_at_the_end() {
     ));
     export(json!({}));
     assert_eq!(learn_jobs(), 1, "one lesson once the export is done");
+}
+
+#[test]
+fn repeat_export_checks_the_delivered_bytes_and_keeps_sequence_positions() {
+    let l = library("Repeat");
+    let out = l.tmp.path().join("Exports");
+    let opts = json!({"folder":out,"shoot_folder":false,"naming":"sequence","long_edge":160});
+    let plan = || {
+        json1(
+            &l.tools,
+            "export_plan",
+            json!({"photo_ids":l.ids,"export":opts,"verify":true}),
+        )
+    };
+    let run = |ids: Value, positions: Value| {
+        let a = json1(
+            &l.tools,
+            "start_run",
+            json!({"kind":"export","args":{
+                "photo_ids":ids, "export":opts,"sequence_ids":positions
+            }}),
+        );
+        json1(&l.tools, "run_export", json!({"run_id":a["run_id"]}))
+    };
+    let initial = plan();
+    assert_eq!(initial["changes"], json!(l.ids));
+    #[cfg(unix)]
+    assert!(initial["destination_free"].is_number());
+    let first = run(json!(l.ids), json!(l.ids));
+    assert_eq!(first["files"].as_array().unwrap().len(), 3);
+    assert_eq!(plan()["changes"], json!([]));
+    let receipts = plan()["receipts"].clone();
+    assert_eq!(receipts.as_array().unwrap().len(), 3);
+    assert_eq!(receipts[0]["photo_id"], l.ids[0]);
+    assert_eq!(receipts[0]["revision"], "0");
+    assert_eq!(receipts[0]["digest"].as_str().unwrap().len(), 64);
+    let reversed = json1(
+        &l.tools,
+        "export_plan",
+        json!({
+            "photo_ids":[l.ids[2],l.ids[1],l.ids[0]],"export":opts,"verify":true
+        }),
+    );
+    assert_eq!(reversed["changes"], json!([l.ids[2], l.ids[0]]));
+    let old = Path::new(first["files"][1]["path"].as_str().unwrap());
+    let mut other = std::fs::read(old).unwrap();
+    other[1] ^= 1;
+    std::fs::write(old, &other).unwrap();
+    assert_eq!(plan()["changes"], json!([l.ids[1]]));
+    let second = run(plan()["changes"].clone(), json!(l.ids));
+    assert_eq!(second["files"].as_array().unwrap().len(), 1);
+    assert!(
+        second["files"][0]["path"]
+            .as_str()
+            .unwrap()
+            .contains("_002-2.jpg"),
+        "{second}"
+    );
+    assert_eq!(std::fs::read(old).unwrap(), other);
+    assert_eq!(plan()["changes"], json!([]));
+    std::fs::remove_file(first["files"][0]["path"].as_str().unwrap()).unwrap();
+    assert_eq!(plan()["changes"], json!([l.ids[0]]));
+    json1(
+        &l.tools,
+        "set_verdict",
+        json!({"photo_ids":[l.ids[2]],"verdict":"pick"}),
+    );
+    assert_eq!(plan()["changes"], json!([l.ids[0], l.ids[2]]));
+    let mut changed = opts;
+    changed["quality"] = json!(65);
+    let all = json1(
+        &l.tools,
+        "export_plan",
+        json!({"photo_ids":l.ids,"export":changed,"verify":true}),
+    );
+    assert_eq!(all["changes"], json!(l.ids));
+    json1(&l.tools, "usage_log", json!({"recording":false}));
+    let disabled = json1(
+        &l.tools,
+        "export_plan",
+        json!({
+            "photo_ids":l.ids,"export":{"folder":out,"shoot_folder":false,"naming":"sequence","long_edge":160},"verify":true
+        }),
+    );
+    assert_eq!(disabled["recorded"], 0);
+    assert_eq!(disabled["changes"], json!(l.ids));
+}
+
+#[test]
+fn exported_preview_works_offline_only_for_the_rendered_recipe() {
+    let l = library("Offline");
+    let id = l.ids[0];
+    let root = l.tools.library();
+    let lib = argus_engine::library::Library::open(root).unwrap();
+    let preview = || argus_engine::tools::edited_previews(&lib, &[id], 400).unwrap()[&id].clone();
+    let export = json1(
+        &l.tools,
+        "export_photos",
+        json!({"photo_ids":[id],"folder":l.tmp.path().join("delivery")}),
+    );
+    assert_eq!(export["failed"], json!([]));
+    std::fs::remove_dir_all(&l.src).unwrap();
+    let rel = preview().expect("a finished preview without the original");
+    assert!(rel.contains("-proof-"));
+    assert!(image::open(root.join(rel)).is_ok());
+    json1(
+        &l.tools,
+        "edit_recipe",
+        json!({"photo_ids":[id],"set":{"exposure":1.0}}),
+    );
+    assert!(preview().is_none(), "never show an earlier Recipe");
 }

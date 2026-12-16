@@ -32,7 +32,7 @@ Config `ImportRun-copy`: 2 files, names up to `-3`, up to 2 kills. Config `Impor
 
 ## Finding, fixed 2026-11-06
 
-A kill after a copy was renamed into place but before its row was committed (a window of up to 500 ms per batch) left the copy with no row; the resumed Import copied it again as `-2` and the first copy stayed, unreferenced. Reproduced by `resume::an_import_killed_after_a_copy_but_before_its_row_was_saved_does_not_copy_it_twice`. Fix: `copy_verified` reuses a file already under the name (or its `-N` names) with the same size and content hash. The old behaviour is a mutation in `formal/ImportRun.mutations`.
+A kill after a copy was renamed into place but before its row was committed (formerly up to 500 ms, now a batch of ready results) left the copy with no row; the resumed Import copied it again as `-2` and the first copy stayed, unreferenced. Reproduced by `resume::an_import_killed_after_a_copy_but_before_its_row_was_saved_does_not_copy_it_twice`. Fix: `copy_verified` reuses a file already under the name (or its `-N` names) with the same size and content hash. The old behaviour is a mutation in `formal/ImportRun.mutations`.
 
 ## Finding, fixed 2026-11-07
 
@@ -48,8 +48,10 @@ Imports without Copy (rows only); the card going away mid-Import (the `card` pau
 
 ## Coverage record
 
+2026-12-14. The owned Auto step after Import passes no external revision map. The copy, verification and resume steps are unchanged.
+
 model: ImportRun
-sync: bbef9969f3dcfe1fa2944717a3cea96c48594264
+sync: 23201ec2581c27c0389d7892d98d70bcde10e4bc
 
 - covers: engine/src/library/import.rs
 - covers: engine/src/tools/import.rs

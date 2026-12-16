@@ -552,6 +552,27 @@ fn signs_in_backs_up_to_drive_checks_md5s_and_never_bins_a_good_copy() {
         assert_eq!(f.files[&db].revisions, 1);
     }
 
+    let mut auto = p.clone();
+    auto.when = BackupWhen::AfterImport;
+    lib.update_backup_place(&auto).unwrap();
+    let mut editor = Library::open(&root).unwrap();
+    let photo = lib.photo_ids_in(None).unwrap()[0];
+    editor
+        .write_recipe(
+            photo,
+            &json!({"global":{"exposure":0.3}}),
+            argus_engine::library::Author::Person,
+            None,
+        )
+        .unwrap();
+    assert!(lib.backup_status(&[]).unwrap()[0].edits_pending);
+    assert!(lib.backups_due().unwrap().contains(&(p.id.clone(), false)));
+    let edits = lib
+        .run_backup(&p.id, None, false, "Edits", None, &|_, _| {})
+        .unwrap();
+    assert_eq!(edits.copied_files, 0);
+    assert!(!lib.backup_status(&[]).unwrap()[0].edits_pending);
+    lib.update_backup_place(&p).unwrap();
     // A run killed before its manifest was saved: the next finds the uploads by name and
     // adopts them, because size and MD5 match, without uploading them again.
     {
@@ -594,6 +615,22 @@ fn signs_in_backs_up_to_drive_checks_md5s_and_never_bins_a_good_copy() {
         .run_backup(&p.id, None, true, "Check", None, &|_, _| {})
         .unwrap();
     assert_eq!(bad.differ.len(), 2);
+    // A normal backup must repair the missing file and keep the changed one
+    // visible as a conflict, even across reopening the Library.
+    let reopened = Library::open(&root).unwrap();
+    assert_eq!(reopened.backup_status(&[]).unwrap()[0].photos_in, 0);
+    let retry = reopened
+        .run_backup(&p.id, None, false, "Repair", None, &|_, _| {})
+        .unwrap();
+    assert_eq!(retry.copied_files, 1);
+    assert!(!retry.failed.is_empty());
+    let status = &reopened.backup_status(&[]).unwrap()[0];
+    assert_eq!((status.photos_in, status.waiting), (1, 1));
+    assert_eq!(status.status, "failed");
+    let check = reopened
+        .run_backup(&p.id, None, true, "Check", None, &|_, _| {})
+        .unwrap();
+    assert_eq!(check.differ.len(), 1);
     assert_eq!(lib.backup_status(&[]).unwrap()[0].status, "failed");
     assert!(
         fake.lock().unwrap().binned.is_empty(),
@@ -779,12 +816,21 @@ fn frees_originals_only_once_drive_has_them_and_downloads_them_back_byte_for_byt
     );
     let s = lib.cloud_summary().unwrap();
     assert_eq!((s.photos, s.bytes), (1, bytes[0].len() as u64));
+    for f in fake.lock().unwrap().files.values_mut() {
+        f.trashed = false;
+    }
     // The freed Photo isn't missing, and a backup still runs without its file.
     assert!(lib.missing_originals().unwrap().is_empty());
     let again = lib
         .run_backup(&p.id, None, false, "Again", None, &|_, _| {})
         .unwrap();
     assert!(again.failed.is_empty(), "{:?}", again.failed);
+    let coverage = lib.backup_status(&[]).unwrap();
+    assert_eq!(
+        coverage[0].photos_in, 2,
+        "the offloaded original is still in Drive"
+    );
+    assert_eq!(coverage[0].waiting, 0);
     // The place holds the only copy now: it can't be removed.
     let err = lib.remove_backup_place(&p.id).unwrap_err();
     assert!(err.0.contains("only copy"), "{}", err.0);
@@ -814,6 +860,27 @@ fn frees_originals_only_once_drive_has_them_and_downloads_them_back_byte_for_byt
         "no download left behind"
     );
     fake.lock().unwrap().files.get_mut(&id).unwrap().data[20] ^= 0xff;
+
+    // Pause the first transfer after its last write. A second client sees a
+    // damaged remote copy. Its failed transfer must not destroy the first.
+    let overlap = std::cell::Cell::new(false);
+    let client = Library::open(&root).unwrap();
+    let r = lib
+        .download_originals(&ids[..1], None, &|done, total| {
+            if done == total && done > 0 && !overlap.replace(true) {
+                fake.lock().unwrap().files.get_mut(&id).unwrap().data[20] ^= 0xff;
+                let second = client
+                    .download_originals(&ids[..1], None, &|_, _| {})
+                    .unwrap();
+                assert_eq!(second.failed.len(), 1);
+                fake.lock().unwrap().files.get_mut(&id).unwrap().data[20] ^= 0xff;
+            }
+        })
+        .unwrap();
+    assert!(overlap.get());
+    assert_eq!(r.moved, 1, "{r:?}");
+    assert_eq!(std::fs::read(path(ids[0])).unwrap(), bytes[0]);
+    lib.free_up_space(&ids[..1], None, &|_, _| {}).unwrap();
 
     // Downloaded back: the same bytes, the row gone.
     let r = lib.download_originals(&ids, None, &|_, _| {}).unwrap();
@@ -859,6 +926,17 @@ fn free_up_space_and_download_run_on_the_queue() {
     assert_eq!(c["photo_ids"].as_array().unwrap().len(), 2);
     let places = run("backup_places", json!({}));
     assert_eq!(places["cloud"]["photos"], json!(2));
+
+    run(
+        "enqueue_job",
+        json!({"kind":"denoise","priority":1,"args":{
+            "photo_id":c["photo_ids"][0],"half":true,"precompute":true,"keeper":true
+        }}),
+    );
+    drain();
+    let jobs = run("list_jobs", json!({"kind":"denoise"}));
+    assert_eq!(jobs[0]["result"]["skipped"], "original in Drive", "{jobs}");
+    assert_eq!(run("cloud_originals", json!({}))["photos"], 2);
 
     run(
         "download_originals",
@@ -935,6 +1013,36 @@ fn a_space_limit_keeps_the_most_recently_used_originals_and_frees_the_rest() {
     lib.download_originals(&ids[1..], None, &|_, _| {}).unwrap();
     assert_eq!(lib.originals_to_free().unwrap(), vec![ids[0]]);
 
+    // A Pick wins even against the newer activity on a Reject. Recheck an
+    // already scheduled free after the person switches back to Keep all.
+    use argus_engine::library::{Author, Verdict};
+    lib.set_verdict(&ids[..1], Verdict::Pick, Author::Person, None, None)
+        .unwrap();
+    lib.set_verdict(&ids[1..], Verdict::Reject, Author::Person, None, None)
+        .unwrap();
+    assert_eq!(lib.originals_to_free().unwrap(), vec![ids[1]]);
+    assert_eq!(argus_engine::jobs::queue_due_cloud(&mut lib).unwrap(), 1);
+    run("set_keep_originals", json!({"keep":"all"}));
+    argus_engine::jobs::drain(&tools, argus_engine::compute::Compute::Full).unwrap();
+    assert!(path(ids[0]).exists() && path(ids[1]).exists());
+
+    let scratch = root.join("cache/denoise");
+    std::fs::create_dir_all(&scratch).unwrap();
+    std::fs::write(scratch.join("cold.bin"), vec![0; one as usize * 4]).unwrap();
+    let before = std::fs::read(root.join("library.db")).unwrap().len();
+    run(
+        "set_keep_originals",
+        json!({"keep":"working","limit_bytes":one}),
+    );
+    assert!(!scratch.join("cold.bin").exists());
+    assert!(root.join("library.db").metadata().unwrap().len() >= before as u64);
+    assert_eq!(
+        lib.originals_to_free().unwrap().len(),
+        2,
+        "previews also take space"
+    );
+    run("set_keep_originals", json!({"keep":"all"}));
+    argus_engine::jobs::drain(&tools, argus_engine::compute::Compute::Full).unwrap();
     // Previews only: every original Drive holds; Keep all: none.
     run("set_keep_originals", json!({ "keep": "previews" }));
     assert_eq!(lib.originals_to_free().unwrap().len(), 2);

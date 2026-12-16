@@ -79,6 +79,25 @@ pub struct UsageSummary {
 }
 
 impl Library {
+    /// Latest rendered output for this destination. When Usage recording is
+    /// disabled, do not use or write Export history.
+    pub(crate) fn export_receipt(&self, id: PhotoId, destination: &str) -> Result<Option<Value>> {
+        if !self.recording_usage() {
+            return Ok(None);
+        }
+        let data: Option<String> = self
+            .db
+            .query_row(
+                "SELECT data FROM usage_events WHERE photo_id=?1 AND kind='export'
+             AND json_extract(data,'$.destination')=?2 ORDER BY id DESC LIMIT 1",
+                params![id, destination],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(db_err)?;
+        Ok(data.and_then(|s| serde_json::from_str(&s).ok()))
+    }
+
     pub fn recording_usage(&self) -> bool {
         !matches!(self.setting(RECORD_KEY), Ok(Some(Value::Bool(false))))
     }

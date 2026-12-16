@@ -84,9 +84,9 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "set_keep_originals",
-            description: "Choose which originals stay on this Mac once a Google Drive place holds them: keep \"all\" (default), \"limit\" with limit_bytes (the most recently used originals up to that size stay; the rest live only in Drive, freed in the background), or \"previews\" (every original Drive holds leaves). Queues the first free at once.",
+            description: "Choose which originals stay on this Mac once a Google Drive place holds them: keep \"all\" (default), \"limit\" with limit_bytes (the most recently used originals up to that size stay; the rest live only in Drive, freed in the background), \"working\" (include previews and caches in the limit), or \"previews\" (every original Drive holds leaves). Queues the first free at once.",
             input_schema: json!({ "type": "object", "required": ["keep"], "properties": {
-                "keep": { "type": "string", "enum": ["all", "limit", "previews"] },
+                "keep": { "type": "string", "enum": ["all", "limit", "working", "previews"] },
                 "limit_bytes": { "type": "integer", "minimum": 0 } } }),
             read_only: false,
         },

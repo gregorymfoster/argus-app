@@ -1,7 +1,7 @@
 --------------------------- MODULE CloudOriginals ---------------------------
 (***************************************************************************)
 (* Cloud originals (ADR 0022): one Photo's original freed from the Mac to  *)
-(* its Google Drive place and downloaded back, by two processes at once    *)
+(* its Google Drive place and downloaded back, with two downloaders        *)
 (* (the app's Queue and `argus work`), either killed at any step.          *)
 (* Code: engine/src/library/places/cloud.rs. Checked with TLC by           *)
 (* scripts/formal; skill .claude/skills/cloud-originals.                   *)
@@ -16,6 +16,7 @@
 (*   FUnlink   remove_file, then the lock goes                             *)
 (*   DStart    download_originals: no row is "already"; row and file       *)
 (*             ("both") forgets the row under the lock; else download      *)
+(*   DWrite    each transfer owns a fresh file, initially incomplete      *)
 (*   DFetch    download_to the hidden .argus-download, hashed; a copy that *)
 (*             isn't the Photo's blake3 is removed and nothing changes     *)
 (*   DLock     Held::take                                                  *)
@@ -29,7 +30,9 @@ EXTENDS Naturals
 
 CONSTANTS MaxRuns, MaxCrashes
 
-Procs == {"free", "down"}
+Readers == {"down", "other"}
+Procs == {"free"} \cup Readers
+Slot(p) == p
 
 VARIABLES
     file,      \* the original's file is on this Mac
@@ -45,7 +48,7 @@ VARIABLES
 vars == <<file, good, row, drive, part, lock, pc, runs, crashes, seen, freedBlind>>
 
 Init ==
-    /\ file = TRUE /\ good = TRUE /\ row = FALSE /\ drive = "good" /\ part = "none"
+    /\ file = TRUE /\ good = TRUE /\ row = FALSE /\ drive = "good" /\ part = [p \in Readers |-> "none"]
     /\ lock = "none"
     /\ pc = [p \in Procs |-> "idle"]
     /\ runs = [p \in Procs |-> 0] /\ crashes = 0
@@ -93,46 +96,51 @@ FUnlink ==
     /\ UNCHANGED <<good, row, drive, part, runs, crashes, seen>>
 
 (* ---- Download ---- *)
-DStart ==
-    /\ Begin("down")
-    /\ IF ~row THEN Go("down", "idle")
-       ELSE IF file THEN Go("down", "lockboth")
-       ELSE Go("down", "fetch")
+DStart(p) ==
+    /\ Begin(p)
+    /\ IF ~row THEN Go(p, "idle")
+       ELSE IF file THEN Go(p, "lockboth")
+       ELSE Go(p, "write")
     /\ UNCHANGED <<file, good, row, drive, part, lock, crashes, seen, freedBlind>>
 
-DLockBoth ==
-    /\ pc["down"] = "lockboth" /\ lock = "none"
-    /\ lock' = "down" /\ Go("down", "both")
+DLockBoth(p) ==
+    /\ pc[p] = "lockboth" /\ lock = "none"
+    /\ lock' = p /\ Go(p, "both")
     /\ UNCHANGED <<file, good, row, drive, part, runs, crashes, seen, freedBlind>>
 
-DBoth ==
-    /\ pc["down"] = "both"
+DBoth(p) ==
+    /\ pc[p] = "both"
     /\ row' = IF file THEN FALSE ELSE row
-    /\ lock' = "none" /\ Go("down", "idle")
+    /\ lock' = "none" /\ Go(p, "idle")
     /\ UNCHANGED <<file, good, drive, part, runs, crashes, seen, freedBlind>>
 
-DFetch ==
-    /\ pc["down"] = "fetch"
-    /\ IF drive = "binned" THEN part' = "none" /\ Go("down", "idle")
-       ELSE IF drive = "changed" THEN part' = "none" /\ Go("down", "idle")  \* blake3 differs: removed
-       ELSE part' = "good" /\ Go("down", "lock")
+DWrite(p) ==
+    /\ pc[p] = "write"
+    /\ Go(p, "fetch") /\ part' = [part EXCEPT ![Slot(p)] = "bad"]
     /\ UNCHANGED <<file, good, row, drive, lock, runs, crashes, seen, freedBlind>>
 
-DLock ==
-    /\ pc["down"] = "lock" /\ lock = "none"
-    /\ lock' = "down" /\ Go("down", "place")
+DFetch(p) ==
+    /\ pc[p] = "fetch"
+    /\ IF drive = "binned" THEN part' = [part EXCEPT ![Slot(p)] = "none"] /\ Go(p, "idle")
+       ELSE IF drive = "changed" THEN part' = [part EXCEPT ![Slot(p)] = "none"] /\ Go(p, "idle")  \* blake3 differs: removed
+       ELSE part' = [part EXCEPT ![Slot(p)] = "good"] /\ Go(p, "lock")
+    /\ UNCHANGED <<file, good, row, drive, lock, runs, crashes, seen, freedBlind>>
+
+DLock(p) ==
+    /\ pc[p] = "lock" /\ lock = "none"
+    /\ lock' = p /\ Go(p, "place")
     /\ UNCHANGED <<file, good, row, drive, part, runs, crashes, seen, freedBlind>>
 
-DPlace ==
-    /\ pc["down"] = "place"
+DPlace(p) ==
+    /\ pc[p] = "place"
     /\ IF file THEN UNCHANGED <<file, good>>
-       ELSE file' = TRUE /\ good' = (part = "good")
-    /\ part' = "none" /\ Go("down", "forget")
+       ELSE file' = TRUE /\ good' = (part[Slot(p)] = "good")
+    /\ part' = [part EXCEPT ![Slot(p)] = "none"] /\ Go(p, "forget")
     /\ UNCHANGED <<row, drive, lock, runs, crashes, seen, freedBlind>>
 
-DForget ==
-    /\ pc["down"] = "forget"
-    /\ row' = FALSE /\ lock' = "none" /\ Go("down", "idle")
+DForget(p) ==
+    /\ pc[p] = "forget"
+    /\ row' = FALSE /\ lock' = "none" /\ Go(p, "idle")
     /\ UNCHANGED <<file, good, drive, part, runs, crashes, seen, freedBlind>>
 
 (* ---- The world ---- *)
@@ -151,13 +159,13 @@ Bin ==
     /\ UNCHANGED <<file, good, row, part, lock, pc, runs, crashes, seen, freedBlind>>
 
 Next == FStart \/ FCheck \/ FLock \/ FRecheck \/ FRow \/ FUnlink
-     \/ DStart \/ DLockBoth \/ DBoth \/ DFetch \/ DLock \/ DPlace \/ DForget
+     \/ (\E p \in Readers : DStart(p) \/ DLockBoth(p) \/ DBoth(p) \/ DWrite(p) \/ DFetch(p) \/ DLock(p) \/ DPlace(p) \/ DForget(p))
      \/ Crash \/ Bin
 
 Spec == Init /\ [][Next]_vars
 
 -----------------------------------------------------------------------------
-TypeOK == /\ part \in {"none", "good", "bad"}
+TypeOK == /\ part \in [Readers -> {"none", "good", "bad"}]
           /\ drive \in {"good", "changed", "binned"}
           /\ lock \in {"none"} \cup Procs
 

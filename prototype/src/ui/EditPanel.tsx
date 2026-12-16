@@ -81,11 +81,14 @@ interface Props {
   onPick: (label: string, then: (p: Picked) => void) => void;
   /** The AI takes, first in the panel (Suggestions.tsx TakesPanel). */
   takes?: ReactNode;
+  helpers: boolean | null;
+  onHelpers: (show: boolean) => void;
+  showingTake: boolean;
   /** Lens Blur's depth view and Refine brush, which live on the stage. */
   lensBlur: LensBlurUi;
 }
 
-export function EditPanel({ photo: p, recipe, look, versions, shown, onShown, onHover, onAuto, onPick, takes, lensBlur }: Props) {
+export function EditPanel({ photo: p, recipe, look, versions, shown, onShown, onHover, onAuto, onPick, takes, helpers, onHelpers, showingTake, lensBlur }: Props) {
   const { dispatch } = useLibrary();
   const [band, setBand] = useState<HslBand>(() => HSL_BANDS.find((b) => recipe.global.hsl?.[b]) ?? 'orange');
   const set = (r: Recipe, label: string, key?: string) => dispatch({ type: 'recipe/set', id: p.id, recipe: r, label, by: 'you', key });
@@ -96,6 +99,11 @@ export function EditPanel({ photo: p, recipe, look, versions, shown, onShown, on
   const toggleBw = () => dispatch({ type: 'recipe/global', id: p.id, key: 'saturation', value: bw ? 0 : -100, by: 'you' });
   const edited = Object.values(recipe.global).some((v) => v && (typeof v === 'number' || Object.keys(v).length)) || recipe.local.length > 0;
 
+  // Keep the controls steady while the person edits. Collapse on return
+  // to a saved frame. Tab and R still reveal the active Suggestions.
+  const [startOpen] = useState(() => !p.edit && !versions && !edited);
+  const showHelpers = showingTake || (helpers ?? startOpen);
+  const fixes = FIXES.filter(f => hasFix(recipe,f)).length;
   const toggleFix = (f: Preset) => (hasFix(recipe, f) ? set(removePreset(recipe, f), `Removed ${f.name}`) : set(applyPreset(recipe, f), f.name));
 
   const row = (d: Def) => (
@@ -186,6 +194,15 @@ export function EditPanel({ photo: p, recipe, look, versions, shown, onShown, on
         <span className="grow" />
         <span className="mono dev-note">{edited ? `edited${versions ? ` · v${versions}` : ''}` : 'as shot'}</span>
       </div>
+      {!showingTake && (
+        <button type="button" className="dev-section-toggle edit-helpers" aria-expanded={showHelpers}
+          onClick={() => onHelpers(!showHelpers)} data-testid="edit-helpers">
+          <ChevronDown size={12} className={showHelpers ? '' : '-rotate-90'} />
+          Suggestions and quick fixes
+          {fixes > 0 && <span className="mono dev-note">{fixes} applied</span>}
+        </button>
+      )}
+      {showHelpers && <>
       {takes}
       <div className="dev-block" data-testid="quick-fixes" onMouseLeave={() => onHover(null)}>
         <div className="dev-sub">
@@ -210,6 +227,7 @@ export function EditPanel({ photo: p, recipe, look, versions, shown, onShown, on
           })}
         </div>
       </div>
+      </>}
       <Section id="light" title="Light" aside={look ? <span className="faint dev-note">on {look.name}</span> : null} shown={shown.light} onShown={(v) => onShown({ ...shown, light: v })}>
         <div className="slider-list">{LIGHT.map(row)}</div>
       </Section>

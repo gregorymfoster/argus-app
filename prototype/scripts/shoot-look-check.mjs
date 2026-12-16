@@ -77,6 +77,16 @@ try {
   await p.waitForTimeout(400);
   await p.screenshot({ path: `${out}shoot-look-popover.png` });
 
+  const review = p.getByTestId('review-light');
+  if (await review.count()) {
+    const total = await p.getByTestId('apply-look-go').innerText();
+    await review.click();
+    check((await tiles.count()) % 2 === 0 && (await tiles.count()) > 0, 'exception review pairs each frame with a reference');
+    check(total === await p.getByTestId('apply-look-go').innerText(), 'viewing exceptions keeps the full checked selection');
+    await p.screenshot({ path: out + 'shoot-look-review.png' });
+    await review.click();
+  }
+
   // Leave one frame out, then Apply (↵): the rest get the look as one Undo.
   const leftOut = tiles.nth(1);
   const leftName = (await leftOut.locator('.apply-cap').innerText()).trim().replace(/\.\w+$/, '');
@@ -121,6 +131,27 @@ try {
     }
     check(got && Math.abs(got.w - 0.7) < 1e-9 && Math.abs(got.x - 0.1) < 1e-9, `Accept gives the frame beside it the same crop (${JSON.stringify(got)})`);
   } else console.log('skip crop step: needs DSC08006 and DSC08009');
+  // A real assistant and the app share revisions. Open its per-Photo draft in
+  // the existing Apply popover and deliberately keep just the second Photo.
+  const photo_ids = photos.slice(0, 2).map((ph) => ph.id);
+  const { revisions } = await api('review_selection', { photo_ids });
+  const proposal = await api('propose_edits', { expected: revisions, edits: photo_ids.map((photo_id, i) => ({ photo_id, set: { contrast: 12 + i } })) });
+  check(proposal.suggestion_ids?.length === 2, 'an assistant stages two different edits');
+  await p.getByTestId('review-assistant').click({ timeout: 30000 });
+  const offered = p.getByTestId('apply-edit-tile');
+  await p.locator('[data-testid="apply-edit-tile"][data-drawn="yes"]').nth(1).waitFor({timeout:60000});
+  const firstName = (await offered.first().locator('.apply-cap').innerText()).trim();
+  const skipped = photos.find((ph) => ph.file_name === firstName).id;
+  const kept = photo_ids.find((id) => id !== skipped);
+  for (let i = 0; i < 2; i++) {
+    if ((await offered.nth(i).getAttribute('aria-pressed')) !== String(i === 1)) await offered.nth(i).click();
+  }
+  await p.screenshot({ path: out + 'assistant-review.png' });
+  await p.getByTestId('apply-edit-go').click();
+  const changed = async () => (await api('review_selection', { photo_ids })).revisions;
+  for (let i = 0; i < 60 && (await changed())[kept] === revisions[kept]; i++) await p.waitForTimeout(250);
+  const now = await changed();
+  check(now[skipped] === revisions[skipped] && now[kept] !== revisions[kept], 'review applies only the checked assistant edit');
 } catch (e) {
   failures.push(String(e).split('\n')[0]);
   await browser.contexts()[0]?.pages()[0]?.screenshot({ path: `${out}shoot-look-failed.png` }).catch(() => {});

@@ -105,7 +105,15 @@ fn an_export_onto_a_full_disk_stops_at_the_first_photo() {
         String::from_utf8_lossy(&ok.stderr)
     );
     let out = Command::new(argus)
-        .args(["export", "1", "2", "3", "--library"])
+        .args([
+            "export",
+            "1",
+            "2",
+            "3",
+            "--expected",
+            r#"{"1":"0","2":"0","3":"0"}"#,
+            "--library",
+        ])
         .arg(&lib)
         .arg("--to")
         .arg(tmp.path().join("out"))

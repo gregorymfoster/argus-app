@@ -63,6 +63,11 @@ pub fn run_next_unblocked(
         return Ok(None);
     };
     drop(lib);
+    run_claimed(tools, job, compute).map(Some)
+}
+
+/// All lanes, including a scoped headless request, share execution and crash recovery.
+pub(super) fn run_claimed(tools: &Tools, job: Job, compute: Compute) -> Result<Job> {
     // What the queue shows for it now (`queue_status`), and what another Argus process
     // waiting on the model sees.
     let task = crate::progress::Task::for_job(job.id, job.label.clone());
@@ -98,7 +103,7 @@ pub fn run_next_unblocked(
     }));
     let lib = Library::open(tools.library())?;
     settle(&lib, &job, &outcome, &since)?;
-    Ok(Some(lib.job(job.id)?))
+    lib.job(job.id)
 }
 
 /// Record how a job ended. One that failed across the Mac's sleep (a model's connection

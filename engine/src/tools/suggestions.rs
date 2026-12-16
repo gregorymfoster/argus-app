@@ -41,7 +41,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
             name: "suggest_heroes",
             description: "Which Photos of a Shoot to edit by hand first, so the Shoot match (match_to_photo, pre_edit_shoot) learns the most from them: with none edited yet and count 1, the most typical frame; otherwise the frames that leave the least uncertainty about the rest, counting the ones already edited by hand. RAWs that aren't rejected; measures each, so a big Shoot takes a while. Changes nothing.",
             input_schema: json!({ "type": "object", "properties": {
-                "shoot_id": id, "count": { "type": "integer", "minimum": 1, "maximum": 8 } } }),
+                "shoot_id": id, "photo_ids": {"type":"array","items":id}, "preview_only":{"type":"boolean","description":"Rank from local previews, including originals in Drive."}, "count": { "type": "integer", "minimum": 1, "maximum": 8 } } }),
             read_only: true,
         },
         ToolSpec {
@@ -161,6 +161,8 @@ impl Tools {
                     &lib,
                     shoot,
                     a.count.unwrap_or(3).clamp(1, 8),
+                    a.photo_ids.as_deref(),
+                    a.preview_only,
                 )?;
                 one(json!({
                     "shoot_id": shoot,
@@ -218,18 +220,29 @@ impl Tools {
                 if ids.is_empty() {
                     return Err(Error("give suggestion_id or suggestion_ids".into()));
                 }
-                let (batch_id, done) = lib.accept_suggestions(&ids, Author::Person, a.amount)?;
-                let photos: Vec<Value> = done
+                let targets = ids
+                    .iter()
+                    .map(|&id| lib.suggestion(id).map(|s| s.photo_id))
+                    .collect::<Result<Vec<_>>>()?;
+                let author = if a.expected.is_some() {
+                    Author::Ai
+                } else {
+                    Author::Person
+                };
+                agent::reviewed(&mut lib, &a.expected, &targets, |lib| {
+                    let (batch_id, done) = lib.accept_suggestions(&ids, author, a.amount)?;
+                    let photos: Vec<Value> = done
                     .iter()
                     .map(|(version, s)| json!({ "photo_id": s.photo_id, "version": version, "title": s.title }))
                     .collect();
-                let mut v = json!({ "batch_id": batch_id, "photos": photos });
-                if let [(version, s)] = done.as_slice() {
-                    v["photo_id"] = json!(s.photo_id);
-                    v["version"] = json!(version);
-                    v["title"] = json!(s.title);
-                }
-                one(v)
+                    let mut v = json!({ "batch_id": batch_id, "photos": photos, "revisions":lib.revisions(&done.iter().map(|(_,s)|s.photo_id).collect::<Vec<_>>())? });
+                    if let [(version, s)] = done.as_slice() {
+                        v["photo_id"] = json!(s.photo_id);
+                        v["version"] = json!(version);
+                        v["title"] = json!(s.title);
+                    }
+                    one(v)
+                })
             }
             "dismiss_suggestion" => {
                 let a: SuggestionArg = parse(args)?;
@@ -270,6 +283,7 @@ struct ListSuggestions {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AcceptSuggestion {
+    expected: agent::Expected,
     suggestion_id: Option<i64>,
     suggestion_ids: Option<Vec<i64>>,
     amount: Option<f64>,

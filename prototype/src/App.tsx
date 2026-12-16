@@ -2,7 +2,9 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { useHotkeys } from '@/ui/hotkeys';
 import { useKeyEcho } from './ui/motion';
 import { toast } from 'sonner';
-import { PHOTOS, SHOOT } from './data/shoot';
+import { EmptyState } from './ui/Empty';
+import { Button } from './components/ui/button';
+import { PHOTOS, PHOTO_BY_ID, SHOOT } from './data/shoot';
 import { lastRemovalAt, takeRemovedToast, undoRemoval } from './data/remove';
 import { RemoveDialog, askRemove, showRemoved } from './ui/Remove';
 import { MergeDialog } from './ui/Merge';
@@ -20,9 +22,12 @@ import { recipeOf, useLibrary } from './store/library';
 import { runAuto } from './data/auto';
 import { usePref, type Screen } from './store/variants';
 import { go, routeNow, useRoute } from './router';
+import { useDeliveries } from './data/exportRun';
+import { reviewCommands } from './data/review';
 import { refreshEditStamps } from './data/editedThumbs';
 import { Sidebar } from './ui/Sidebar';
 import { Palette, VariantsPanel, type Command } from './ui/Overlays';
+import { exportDraft, forgetExport } from './data/exportDraft';
 import { exportWithPrevious } from './ui/Export';
 import { picksOf } from './data/modes';
 import { TipProvider } from './ui/kit';
@@ -51,6 +56,7 @@ export function App() {
   const route = useRoute();
   useKeyEcho();
   const { state, dispatch } = useLibrary();
+  useDeliveries();
   const [palette, setPalette] = useState(false);
   // Greg: click Import and walk away; the cull runs after it, at the Compute setting.
   const [cullPref, setCullPref] = usePref<'1' | '0'>('import-cull', '1');
@@ -172,9 +178,19 @@ export function App() {
   const lastBatch = state.past[state.past.length - 1]?.batch;
   useEffect(() => {
     if (!LIVE) return;
-    // Twice: an Undo's engine call isn't awaited by the store.
-    const ts = [400, 1500].map((ms) => setTimeout(() => void Promise.resolve(lastBatch).catch(() => {}).then(refreshEditStamps), ms));
-    return () => ts.forEach(clearTimeout);
+    let timer: ReturnType<typeof setTimeout>;
+    const refresh = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => void refreshEditStamps(), 200);
+    };
+    window.addEventListener('argus:versions', refresh);
+    let active = true;
+    void Promise.resolve(lastBatch).then(() => { if (active) refresh(); }, () => {});
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      window.removeEventListener('argus:versions', refresh);
+    };
   }, [state.past.length, state.future.length, lastBatch, route]);
 
   useHotkeys('mod+k', () => setPalette((p) => !p), { preventDefault: true, enableOnFormTags: true });
@@ -203,6 +219,12 @@ export function App() {
   const prep = usePrepare();
   const preparing = !!prep?.prepare && prep.prepare.state !== 'done';
   const commands: Command[] = useMemo(() => [
+      ...reviewCommands(() => {
+        const r = routeNow();
+        if (r.name === 'edit' || r.name === 'loupe') return [r.id];
+        if ((r.name === 'moments' || r.name === 'export') && r.ids) return r.ids;
+        return gridSelection.review.length ? gridSelection.review : picksOf(state).map((p) => p.id);
+      }, picksOf(state)),
       // Left Work's Stages card (Greg, 2026-11-29): rare, so it lives here.
       ...(preparing ? [{ label: 'Stop preparing the Shoot', run: () => void stopPrepare() }] : []),
       { label: 'Export Picks with Previous', hint: '⌥⇧⌘E', run: () => exportWithPrevious(picksOf(state)) },
@@ -228,8 +250,13 @@ export function App() {
       ...(SHOOT.id !== 'none' && !inCollection() ? [{ label: `Remove ${SHOOT.name} from Library…`, run: () => askRemove({ shoot: { id: SHOOT.id, name: SHOOT.name, count: state.imported } }) }] : []),
     ], [state, dispatch, preparing]);
   // One Export (Greg, 2026-11-29): ⌘E opens Export mode on the grid's selection, else on the Picks; ⇧⌘E always the Picks.
-  useHotkeys('mod+e', () => go(routeNow().name === 'cull' && gridSelection.ids.length ? { name: 'export', ids: gridSelection.ids } : { name: 'export' }), { preventDefault: true });
-  useHotkeys('mod+shift+e', () => go({ name: 'export' }), { preventDefault: true });
+  useHotkeys('mod+e', () => {
+    const from = routeNow().name;
+    if (from === 'export') return;
+    const ids = from === 'cull' && gridSelection.ids.length ? gridSelection.ids : from === 'edit' ? exportDraft()?.ids : undefined;
+    go({ name: 'export', ids });
+  }, { preventDefault: true });
+  useHotkeys('mod+shift+e', () => { forgetExport(); go({ name: 'export' }); }, { preventDefault: true, enabled: route.name !== 'export' });
   // Lightroom's Export with Previous: last settings, no dialog.
   useHotkeys('mod+alt+shift+e', () => exportWithPrevious(picksOf(state)), { preventDefault: true }, [state]);
   useHotkeys('mod+shift+i', () => go({ name: 'import' }), { preventDefault: true });
@@ -247,8 +274,16 @@ export function App() {
   const screen: Screen = route.name;
   const sidebar = route.name === 'import' || route.name === 'cull' || route.name === 'people';
 
+  // Resolve explicit requests before mounting an editor or its keyboard shortcuts.
+  const requested = route.name === 'export' || route.name === 'moments' ? route.ids : inHand === undefined ? undefined : [inHand];
+  const missing = requested?.filter(id => !Object.hasOwn(PHOTO_BY_ID, id));
   let body;
-  switch (route.name) {
+  if (missing?.length || requested?.length === 0) {
+    body = <EmptyState art="tray" testId="missing-selection" title="Selection unavailable">
+      {missing?.filter(Boolean).length ? 'Missing from this view: ' + missing.join(', ') : 'No Photos selected.'}
+      <Button size="sm" onClick={() => go({ name: 'cull' })}>Back to Library</Button>
+    </EmptyState>;
+  } else switch (route.name) {
     case 'import':
     case 'cull':
       body = (

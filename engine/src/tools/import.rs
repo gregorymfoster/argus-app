@@ -196,6 +196,7 @@ fn queue_after_import(
             .begin_batch(Author::Person, "Auto on import")
             .and_then(|b| {
                 let a = AutoEdit {
+                    expected: None,
                     photo_ids: None,
                     shoot_id: Some(shoot),
                     compute: None,

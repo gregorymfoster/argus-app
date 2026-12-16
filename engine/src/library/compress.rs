@@ -79,7 +79,7 @@ impl Library {
         Ok(self
             .photo_paths(shoot)?
             .iter()
-            .any(|(_, stored, _)| eligible(stored)))
+            .any(|(_, stored, ..)| eligible(stored)))
     }
 
     /// Whether the background pass over the whole Library is due: no pass is queued or
@@ -111,8 +111,8 @@ impl Library {
         let files: Vec<(String, u64)> = self
             .photo_paths(shoot)?
             .into_iter()
-            .filter(|(_, stored, _)| eligible(stored))
-            .map(|(_, stored, bytes)| (stored, bytes))
+            .filter(|(_, stored, ..)| eligible(stored))
+            .map(|(_, stored, bytes, _)| (stored, bytes))
             .collect();
         let total: u64 = files.iter().map(|f| f.1).sum();
         let mut done = 0;
@@ -277,8 +277,11 @@ mod pass_tests {
         let r = lib.compress_with(None, None, &|_, _| {}, &fake).unwrap();
         let asked: Vec<_> = asked.lock().unwrap().clone();
         assert_eq!(asked.len(), 1, "{asked:?}");
+        // macOS may spell the temporary directory /var or /private/var.
+        let copy = asked[0].canonicalize().unwrap();
         assert!(
-            asked[0].starts_with(&root),
+            copy.starts_with(root.join("originals").canonicalize().unwrap())
+                && copy.ends_with("a.ARW"),
             "only the Library's own copy: {asked:?}"
         );
         assert_eq!((r.compressed, r.saved_bytes, r.done), (1, 10, true));

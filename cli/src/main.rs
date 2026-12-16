@@ -1,8 +1,9 @@
 use argus_engine::compute::Compute;
-use argus_engine::library::{Author, Library, PhotoFilter, Verdict};
+use argus_engine::library::{Library, PhotoFilter, Verdict};
 use argus_engine::recipe::Recipe;
 use argus_engine::tools::Tools;
 use argus_engine::{decode, develop, embedded_preview, jpeg_dimensions, DevelopOptions, RgbImage};
+mod catalog;
 mod edit_fit;
 mod fit;
 mod mcp;
@@ -20,6 +21,7 @@ use std::{
 #[derive(Parser)]
 #[command(
     name = "argus",
+    version = argus_engine::tools::agent::VERSION,
     about = "Argus engine CLI: render RAWs and drive a Library headlessly"
 )]
 struct Cli {
@@ -29,6 +31,20 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// List tool names, optionally matching a phrase.
+    Tools {
+        #[arg(long)]
+        query: Option<String>,
+    },
+    /// Show the full instructions and JSON input schema for one tool.
+    Describe { name: String },
+    /// Check the Library, build, Queue and unfinished Runs without starting a worker.
+    Doctor {
+        #[arg(long)]
+        library: PathBuf,
+        #[arg(long)]
+        shoot: Option<i64>,
+    },
     /// Propose a straighten and crop for image files (JPEG, PNG) with no Library, one line of
     /// JSON each: the scene-gated turn, the plain line detector's, and the crop rectangle on
     /// the unturned frame. A bench and debug tool (bench/straighten_bench.py, crop_bench.py).
@@ -55,9 +71,11 @@ enum Cmd {
         #[arg(long, value_delimiter = ',')]
         set: Vec<String>,
     },
-    /// Change edit settings on Photos (one undoable batch), e.g.
-    /// `argus edit 3 4 --library L exposure=0.3 temp=-10 hsl.blue.sat=-20`.
+    /// Save an undoable batch of slider changes against reviewed Recipe revisions.
     Edit {
+        /// JSON revisions from review_selection.
+        #[arg(long)]
+        expected: String,
         #[arg(long)]
         library: PathBuf,
         /// Photo ids, then setting=value pairs.
@@ -70,6 +88,9 @@ enum Cmd {
     /// Export Photos into a folder (never overwrites): JPEG or TIFF with their edits, or
     /// `--format original` for the untouched original plus an XMP sidecar for Lightroom.
     Export {
+        /// JSON revisions returned by review_selection.
+        #[arg(long)]
+        expected: String,
         #[arg(required = true)]
         ids: Vec<i64>,
         #[arg(long)]
@@ -290,10 +311,13 @@ enum Cmd {
     /// Serve the Library's tools over MCP on stdio, for Claude Desktop, Claude Code and other
     /// MCP clients (see docs/mcp.md).
     Mcp {
+        /// Advertise a small working set with on-demand tool discovery.
+        #[arg(long)]
+        compact: bool,
         #[arg(long)]
         library: PathBuf,
     },
-    /// Set a Verdict (pick, reject, unflagged) on Photos by id, as the person (or --ai).
+    /// Set a Verdict (pick, reject, unflagged) on Photos by id, as the AI (or --person).
     Flag {
         verdict: Verdict,
         #[arg(required = true)]
@@ -302,9 +326,12 @@ enum Cmd {
         library: PathBuf,
         #[arg(long)]
         reason: Option<String>,
-        /// Record the change as the AI's, not the person's.
-        #[arg(long)]
+        /// Keep accepting the old spelling. AI authorship is the default.
+        #[arg(long, hide = true, conflicts_with = "person")]
         ai: bool,
+        /// Record a choice you made yourself.
+        #[arg(long)]
+        person: bool,
     },
     /// Set a star Rating (0-5, Lightroom stars; 0 clears it) on Photos.
     Rate {
@@ -313,9 +340,12 @@ enum Cmd {
         ids: Vec<i64>,
         #[arg(long)]
         library: PathBuf,
-        /// Record the change as the AI's, not the person's.
-        #[arg(long)]
+        /// Keep accepting the old spelling. AI authorship is the default.
+        #[arg(long, hide = true, conflicts_with = "person")]
         ai: bool,
+        /// Record a choice you made yourself.
+        #[arg(long)]
+        person: bool,
     },
 }
 
@@ -570,10 +600,23 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             );
         }
         Cmd::Serve { library, port } => serve::run(&library, port)?,
-        Cmd::Mcp { library } => mcp::run(&library)?,
+        Cmd::Tools { query } => println!(
+            "{}",
+            serde_json::to_string(&catalog::names(query.as_deref().unwrap_or("")))?
+        ),
+        Cmd::Describe { name } => println!("{}", catalog::describe(&name)?),
+        Cmd::Doctor { library, shoot } => {
+            print_parts(
+                Tools::new(&library)
+                    .call_agent("agent_status", serde_json::json!({"shoot_id":shoot}))?,
+                Path::new(""),
+            )?;
+        }
+        Cmd::Mcp { library, compact } => mcp::run(&library, compact)?,
         Cmd::Edit {
             library,
             args,
+            expected,
             relative,
         } => {
             let (ids, settings): (Vec<&String>, Vec<&String>) =
@@ -584,13 +627,15 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 let (k, v) = parse_setting(kv)?;
                 set.insert(k.to_string(), serde_json::json!(v));
             }
-            let args = serde_json::json!({ "photo_ids": ids, "set": set, "relative": relative });
+            let expected: serde_json::Value = serde_json::from_str(&expected)?;
+            let args = serde_json::json!({ "photo_ids": ids, "set": set, "relative": relative,"expected":expected });
             print_parts(
-                Tools::new(&library).call("edit_recipe", args)?,
+                Tools::new(&library).call_agent("edit_recipe", args)?,
                 Path::new(""),
             )?;
         }
         Cmd::Export {
+            expected,
             ids,
             library,
             to,
@@ -599,10 +644,10 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             quality,
             naming,
         } => {
-            let args = serde_json::json!({ "photo_ids": ids, "folder": std::path::absolute(&to)?,
+            let args = serde_json::json!({ "photo_ids": ids, "expected":serde_json::from_str::<serde_json::Value>(&expected)?, "folder": std::path::absolute(&to)?,
                 "format": format, "long_edge": long_edge, "quality": quality, "naming": naming });
             print_parts(
-                Tools::new(&library).call("export_photos", args)?,
+                Tools::new(&library).call_agent("export_photos", args)?,
                 Path::new(""),
             )?;
         }
@@ -613,13 +658,32 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             out,
         } => {
             let args: serde_json::Value = serde_json::from_str(&args)?;
+            // An explicit first Import can create a new Library, just like
+            // `argus import`. Other agent calls require an existing Library.
+            if name == "import_folder" && !Library::is_library(&library) {
+                Library::open(&library)?;
+            }
             let tools = Tools::new(&library);
             if Tools::specs().iter().any(|s| s.name == name) {
-                print_parts(tools.call(&name, args)?, &out)?;
+                print_parts(tools.call_agent(&name, args)?, &out)?;
+            } else if name == "render_detail" {
+                if !Library::is_library(&library) {
+                    return Err("Open an existing Library first.".into());
+                }
+                print_parts(tools.render_detail(args)?, &out)?;
             } else {
                 // The app's own commands (suggest_name, thumbnail, ...), as `argus serve` runs them.
-                let v = argus_engine::commands::dispatch(&tools, &name, args)?;
-                println!("{}", serde_json::to_string_pretty(&v)?);
+                if matches!(name.as_str(), "as_person" | "flag" | "rate" | "edit") {
+                    return Err(
+                        "Use set_verdict, set_rating or edit_recipe with the agent interface."
+                            .into(),
+                    );
+                }
+                let mut v = argus_engine::commands::dispatch(&tools, &name, args)?;
+                let mut images = Vec::new();
+                extract_images(&mut v, &mut images)?;
+                print_parts(images, &out)?;
+                println!("{v}");
             }
         }
         Cmd::Cull {
@@ -696,27 +760,35 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             ids,
             library,
             reason,
-            ai,
+            person,
+            ..
         } => {
-            let mut lib = Library::open(&library)?;
-            let author = if ai { Author::Ai } else { Author::Person };
-            lib.set_verdict(&ids, verdict, author, reason.as_deref(), None)?;
-            println!(
-                "{{\"flagged\":{},\"verdict\":\"{}\"}}",
-                ids.len(),
-                verdict.as_str()
-            );
+            let args = serde_json::json!({"verdict":verdict,"photo_ids":ids,"reason":reason,"as":if person{"person"}else{"ai"}});
+            // Only the explicit --person shortcut may record a personal decision.
+            let tools = Tools::new(&library);
+            let parts = if person {
+                tools.call("set_verdict", args)?
+            } else {
+                tools.call_agent("set_verdict", args)?
+            };
+            print_parts(parts, Path::new(""))?;
         }
         Cmd::Rate {
             stars,
             ids,
             library,
-            ai,
+            person,
+            ..
         } => {
-            let mut lib = Library::open(&library)?;
-            let author = if ai { Author::Ai } else { Author::Person };
-            lib.set_rating(&ids, stars, author, None)?;
-            println!("{{\"rated\":{},\"stars\":{stars}}}", ids.len());
+            let args = serde_json::json!({"stars":stars,"photo_ids":ids,"as":if person{"person"}else{"ai"}});
+            // Only the explicit --person shortcut may record a personal decision.
+            let tools = Tools::new(&library);
+            let parts = if person {
+                tools.call("set_rating", args)?
+            } else {
+                tools.call_agent("set_rating", args)?
+            };
+            print_parts(parts, Path::new(""))?;
         }
     }
     Ok(())
@@ -734,6 +806,36 @@ fn parse_setting(kv: &str) -> Result<(&str, f64), Box<dyn std::error::Error>> {
     Ok((k.trim(), v))
 }
 
+// App commands can return JPEGs deep in a list of frames. Keep them off stdout.
+fn extract_images(
+    v: &mut serde_json::Value,
+    images: &mut Vec<argus_engine::tools::Part>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use base64::Engine as _;
+    use serde_json::Value;
+    match v {
+        Value::Object(o) => {
+            for value in o.values_mut() {
+                extract_images(value, images)?;
+            }
+        }
+        Value::Array(a) => {
+            for value in a {
+                extract_images(value, images)?;
+            }
+        }
+        Value::String(s) => {
+            if let Some(data) = s.strip_prefix("data:image/jpeg;base64,") {
+                let bytes = base64::engine::general_purpose::STANDARD.decode(data)?;
+                *v = serde_json::json!({"image_index":images.len()});
+                images.push(argus_engine::tools::Part::Jpeg(bytes));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 /// Print a tool's JSON parts; write JPEG parts to `out` (`out-2.jpg`, ... when several).
 fn print_parts(
     parts: Vec<argus_engine::tools::Part>,
@@ -743,7 +845,7 @@ fn print_parts(
     let mut n = 0;
     for p in parts {
         match p {
-            Part::Json(v) => println!("{}", serde_json::to_string_pretty(&v)?),
+            Part::Json(v) => println!("{v}"),
             Part::Jpeg(bytes) => {
                 n += 1;
                 let path = if n == 1 {

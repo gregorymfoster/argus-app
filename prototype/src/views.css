@@ -234,6 +234,8 @@
 /* A narrow window gives Edit's stage the room; ⌘← ⌘→ still walk the Picks. The rail's right
    edge is the column edge, so the panel after it adds no second hairline. */
 .workspace > .moment-rail + .panel { border-left: none; }
+@media (min-width: 1181px) { .picks-main .filmstrip { display: none; } }
+.picks-rail .rail-foot { white-space: normal; }
 @media (max-width: 1180px) { .picks-rail { display: none; } }
 /* Under the Mac's traffic lights (no sidebar): the rail starts below them, as the sidebar does. */
 .mac-app .workspace.full .moment-rail { padding-top: 26px; }
@@ -312,3 +314,10 @@
 .guide-status { flex: none; max-width: 160px; font-size: 11px; text-align: right; padding-top: 1px; }
 .guide-foot { display: flex; align-items: center; gap: 8px; padding: 8px 10px 0 16px; font-size: 11px; color: var(--text-2); min-width: 0; }
 .guide-now { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+
+.edit-helpers.dev-section-toggle { padding: 8px 12px; width: 100%; border-bottom: 1px solid var(--border); flex: none; }
+.export-v2 .ex-details > summary { cursor: pointer; padding: 12px 0; font-size: 12px; color: var(--text-2); }
+.export-v2 .ex-details > summary:hover { color: var(--text); }
+.export-v2 .ex-details { border-bottom: 1px solid var(--border); }
+
+@container (max-width: 1140px) { .export-facts { display: none; } }

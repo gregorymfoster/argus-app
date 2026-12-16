@@ -127,6 +127,8 @@ pub enum Lane {
     Main,
     /// Only [`SIDE_KINDS`].
     Side,
+    /// Drive and other backup I/O must not block interactive work.
+    Transfer,
 }
 
 impl Lane {
@@ -134,7 +136,8 @@ impl Lane {
     pub fn kinds(self) -> Option<(&'static [&'static str], bool)> {
         match self {
             Lane::All => None,
-            Lane::Main => Some((SIDE_KINDS.as_slice(), false)),
+            Lane::Main => Some((OTHER_LANES.as_slice(), false)),
+            Lane::Transfer => Some((TRANSFER_KINDS, true)),
             Lane::Side => Some((SIDE_KINDS.as_slice(), true)),
         }
     }

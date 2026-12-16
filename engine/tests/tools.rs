@@ -867,3 +867,377 @@ fn auto_adds_gentle_quick_fixes_where_they_fit_and_keeps_yours() {
     );
     assert!(fixes_on(&tools, band).is_empty());
 }
+
+#[test]
+fn review_handoff_is_ordered_scoped_and_guarded() {
+    let (_dir, t) = library(32);
+    let (_other_dir, other) = library(2);
+    let mut all = ids(&t);
+    all.reverse();
+    let pair = &all[30..];
+    let review = json1(&t, "review_selection", json!({"photo_ids":all}));
+    let reference = &review["selection"];
+    json1(
+        &t,
+        "move_photos",
+        json!({"photo_ids":[pair[1]],"new_shoot_name":"Second"}),
+    );
+    assert_eq!(
+        json1(&t, "review_selection", json!({"selection":reference}))["photo_ids"],
+        json!(all)
+    );
+    assert!(other
+        .call("review_selection", json!({"selection":reference}))
+        .unwrap_err()
+        .to_string()
+        .contains("Library"));
+    let sheet = json1(
+        &t,
+        "get_contact_sheet",
+        json!({"selection":reference,"edited":true,"page":2}),
+    );
+    assert_eq!(sheet["photos"][0]["n"], 31);
+    assert_eq!(sheet["photos"][0]["photo_id"], pair[0]);
+    let selection = json1(
+        &t,
+        "review_selection",
+        json!({"selection":reference,"numbers":[31,32]}),
+    );
+    assert_eq!(selection["photo_ids"], json!(pair));
+    let args = json!({"photo_ids":pair,"expected":selection["revisions"],"relative":true,"set":{"exposure":1.0}});
+    let commit = json1(&t, "edit_recipe", args.clone());
+    assert!(t.call("edit_recipe", args).is_err());
+    assert!(t
+        .call("get_contact_sheet", json!({"selection":reference}))
+        .is_err());
+    let edited = json1(
+        &t,
+        "get_contact_sheet",
+        json!({"photo_ids":pair,"edited":true}),
+    );
+    assert_eq!(edited["photos"][0]["preview"], "edited");
+    json1(
+        &t,
+        "edit_recipe",
+        json!({"photo_ids":[pair[1]],"set":{"contrast":20}}),
+    );
+    assert!(t
+        .call(
+            "undo_batch",
+            json!({"batch_id":commit["batch_id"],"expected":commit["revisions"]})
+        )
+        .is_err());
+    assert!(t
+        .call(
+            "write_recipe",
+            json!({"photo_ids":pair,"recipe":{},"expected":commit["revisions"]})
+        )
+        .is_err());
+    assert_eq!(
+        json1(&t, "read_recipe", json!({"photo_id":pair[0]}))["version"],
+        1
+    );
+    let frame = json1(
+        &t,
+        "render_photo",
+        json!({"photo_id":pair[1],"version":1,"framing_version":2}),
+    );
+    assert_eq!(frame["recipe"]["global"]["exposure"], 1.0);
+    assert_eq!(
+        json1(&t, "read_recipe", json!({"photo_id":pair[1]}))["version"],
+        2
+    );
+}
+
+#[test]
+fn assistant_proposals_are_distinct_guarded_and_undo_together() {
+    let (_dir, t) = library(3);
+    let photos = ids(&t);
+    let (a, b) = (photos[0], photos[1]);
+    let review = || json1(&t, "review_selection", json!({"photo_ids":[a,b]}))["revisions"].clone();
+    let recipe = |id| json1(&t, "read_recipe", json!({"photo_id":id}))["recipe"]["global"].clone();
+    let mut request = json!({"expected":review(),"edits":[
+        {"photo_id":a,"set":{"exposure":0.5},"note":"Lift shadows"},
+        {"photo_id":b,"set":{"exposure":-0.3},"relative":true}]});
+    let proposal = json1(&t, "propose_edits", request.clone());
+    let ids = &proposal["suggestion_ids"];
+    assert_eq!(ids.as_array().unwrap().len(), 2);
+    assert!(recipe(a).is_null());
+    json1(
+        &t,
+        "edit_recipe",
+        json!({"photo_ids":[b],"set":{"vibrance":15}}),
+    );
+    assert!(t
+        .call("accept_suggestion", json!({"suggestion_ids":ids}))
+        .is_err());
+    assert!(recipe(a).is_null(), "stale draft rolled back");
+    request["apply"] = json!(true);
+    assert!(t.call("propose_edits", request.clone()).is_err());
+    request["expected"] = review();
+    let applied = json1(&t, "propose_edits", request.clone());
+    assert!(t.call("propose_edits", request).is_err());
+    assert_eq!(recipe(a)["exposure"], 0.5);
+    assert_eq!(recipe(b)["exposure"], -0.3);
+    assert_eq!(recipe(b)["vibrance"], 15.0);
+    json1(
+        &t,
+        "undo_batch",
+        json!({"batch_id":applied["batch_id"],"expected":applied["revisions"]}),
+    );
+    assert_ne!(recipe(a)["exposure"], 0.5);
+    assert_eq!(recipe(b)["vibrance"], 15.0);
+    let staged = json1(
+        &t,
+        "propose_edits",
+        json!({"expected":review(),"edits":[{"photo_id":a,"set":{"contrast":10}},{"photo_id":b,"set":{"contrast":22}}]}),
+    );
+    json1(
+        &t,
+        "accept_suggestion",
+        json!({"suggestion_id":staged["suggestion_ids"][0]}),
+    );
+    assert_eq!(recipe(a)["contrast"], 10.0);
+    assert_ne!(recipe(b)["contrast"], 22.0);
+}
+
+#[test]
+fn assistant_review_tracks_flags_and_guards_the_export_until_frozen() {
+    let (dir, t) = library(4);
+    let photos = ids(&t);
+    let pair = &photos[..2];
+    let flag = |ids: &[i64], verdict: &str| {
+        json1(
+            &t,
+            "set_verdict",
+            json!({"photo_ids":ids,"verdict":verdict,"as":"person"}),
+        )
+    };
+    flag(pair, "pick");
+    let old = json1(&t, "review_selection", json!({"photo_ids":pair}));
+    let opts = json!({"folder":dir.path().join("output")});
+    let plan = json!({"photo_ids":pair,"expected":old["revisions"],"export":opts});
+    flag(&photos[1..2], "reject");
+    assert!(t
+        .call("review_selection", json!({"selection":old["selection"]}))
+        .is_err());
+    assert!(t.call("export_plan", plan.clone()).is_err());
+    let start = |args: Value| t.call("start_run", json!({"kind":"export","args":args}));
+    assert!(start(plan.clone()).is_err());
+    assert!(t
+        .call(
+            "export_photos",
+            json!({"photo_ids":pair,"folder":dir.path()})
+        )
+        .is_err());
+    let mut intentional = plan.clone();
+    intentional["allow_rejected"] = json!(true);
+    assert_eq!(
+        json1(&t, "export_plan", intentional)["changes"],
+        json!(pair)
+    );
+
+    flag(&photos[1..2], "pick");
+    let all = json1(&t, "review_selection", json!({"picks_of":1}));
+    assert_eq!(all["photo_ids"], json!(pair));
+    let reopened = json1(
+        &t,
+        "review_selection",
+        json!({"selection":all["selection"]}),
+    );
+    assert_eq!(reopened["picks_of"], 1);
+    let mut approved = plan;
+    approved["picks_of"] = json!(1);
+    flag(&photos[2..3], "pick");
+    assert!(t
+        .call("get_contact_sheet", json!({"selection":all["selection"]}))
+        .is_err());
+    flag(&photos[1..2], "unflagged");
+    let err = start(approved.clone()).unwrap_err().0;
+    assert!(
+        err.contains(&format!("added [{}]", photos[2]))
+            && err.contains(&format!("removed [{}]", photos[1])),
+        "{err}"
+    );
+    flag(&photos[2..3], "unflagged");
+    flag(&photos[1..2], "pick");
+    let run = json1(&t, "start_run", json!({"kind":"export","args":approved}));
+    flag(pair, "reject");
+    let done = json1(&t, "run_export", json!({"run_id":run["run_id"]}));
+    assert_eq!(
+        done["exported"], 2,
+        "later decisions cannot change an approved Run"
+    );
+}
+
+#[test]
+fn assistant_cull_applies_distinct_decisions_and_undo_respects_people() {
+    let (_dir, t) = library(3);
+    let p = ids(&t);
+    let verdict = json1(
+        &t,
+        "set_verdict",
+        json!({"photo_ids":[p[0]],"verdict":"pick","as":"person"}),
+    );
+    let rate = json1(
+        &t,
+        "set_rating",
+        json!({"photo_ids":[p[1]],"stars":4,"as":"person"}),
+    );
+    for one in [&verdict, &rate] {
+        assert!(one["batch_id"].is_number() && one["revisions"].is_object());
+    }
+    let before = json1(&t, "list_photos", json!({}));
+    let review = json1(&t, "review_selection", json!({"photo_ids":p}));
+    let request = json!({"expected":review["revisions"],"decisions":[
+        {"photo_id":p[0],"verdict":"reject","stars":1},
+        {"photo_id":p[1],"verdict":"pick","reason":"best smile","stars":3},
+        {"photo_id":p[2],"verdict":"reject","reason":"blink","stars":2}
+    ]});
+    let mut bad = request.clone();
+    bad["decisions"][2]["stars"] = json!(6);
+    assert!(t.call("cull_batch", bad).is_err());
+    assert_eq!(json1(&t, "list_photos", json!({})), before);
+    let out = json1(&t, "cull_batch", request.clone());
+    assert_eq!(out["kept_person_verdicts"], json!([p[0]]));
+    assert_eq!(out["kept_person_ratings"], json!([p[1]]));
+    let after = json1(&t, "list_photos", json!({}));
+    assert_eq!(after[0]["stars"], 1);
+    assert_eq!(after[0]["verdict"], "pick");
+    assert_eq!(after[1]["stars"], 4);
+    assert_eq!(after[1]["reason"], "best smile");
+    assert_eq!(after[2]["verdict"], "reject");
+    assert_eq!(after[2]["reason"], "blink");
+    let undo = |batch: &Value| json!({"batch_id":batch["batch_id"],"expected":batch["revisions"]});
+    json1(&t, "undo_batch", undo(&out));
+    assert_eq!(json1(&t, "list_photos", json!({})), before);
+    let second = json1(&t, "cull_batch", request);
+    json1(
+        &t,
+        "set_rating",
+        json!({"photo_ids":[p[2]],"stars":5,"as":"person"}),
+    );
+    assert!(t.call("undo_batch", undo(&second)).is_err());
+    assert_eq!(json1(&t, "list_photos", json!({}))[2]["stars"], 5);
+}
+
+#[test]
+fn assistant_compact_sheet_retains_every_field_and_photo_in_order() {
+    let (_dir, t) = library(100);
+    let p = ids(&t);
+    json1(
+        &t,
+        "set_verdict",
+        json!({"photo_ids":[p[1],p[95]],"verdict":"pick","as":"person"}),
+    );
+    for page in 1..=4 {
+        let normal = call(&t, "get_contact_sheet", json!({"shoot_id":1,"page":page}));
+        let compact = call(
+            &t,
+            "get_contact_sheet",
+            json!({"shoot_id":1,"page":page,"compact":true}),
+        );
+        let (Part::Json(info), Part::Json(small)) = (&normal[0], &compact[0]) else {
+            panic!()
+        };
+        assert_eq!(jpeg(&normal[1]), jpeg(&compact[1]));
+        assert!(small.to_string().len() * 2 < info.to_string().len());
+        let mut restored = small.clone();
+        let map = restored.as_object_mut().unwrap();
+        let shared = map.remove("shared").unwrap();
+        let fields = map.remove("fields").unwrap();
+        for row in map["photos"].as_array_mut().unwrap() {
+            let mut obj = shared.clone();
+            for (key, value) in fields
+                .as_array()
+                .unwrap()
+                .iter()
+                .zip(row.as_array().unwrap())
+            {
+                obj[key.as_str().unwrap()] = value.clone();
+            }
+            *row = obj;
+        }
+        assert_eq!(&restored, info);
+    }
+}
+
+#[test]
+fn assistant_short_selection_survives_restart_without_losing_scope_or_order() {
+    let (dir, t) = library(25);
+    let (_second, foreign) = library(25);
+    let mut photos = ids(&t);
+    photos.reverse();
+    let review = json1(
+        &t,
+        "review_selection",
+        json!({"photo_ids":photos,"short":true,"compact":true}),
+    );
+    let token = &review["selection"];
+    assert!(token.as_str().unwrap().len() < 70 && review.get("revisions").is_none());
+    let restarted = Tools::new(dir.path().join("Argus.library"));
+    let next = json1(
+        &restarted,
+        "review_selection",
+        json!({"selection":token,"short":true}),
+    );
+    assert_eq!(&next["selection"], token);
+    assert_eq!(next["photo_ids"], json!(photos));
+    assert!(t
+        .call(
+            "review_selection",
+            json!({"selection":"argus:1:invalid:s0"})
+        )
+        .is_err());
+    assert!(foreign
+        .call("review_selection", json!({"selection":token}))
+        .is_err());
+    let cached = json1(&restarted, "get_contact_sheet", json!({"selection":token}));
+    assert_eq!(cached["photos"][0]["photo_id"], photos[0]);
+    let approved =
+        json!({"photo_ids":photos,"selection":token,"export":{"folder":dir.path().join("out")}});
+    json1(&restarted, "export_plan", approved.clone());
+    json1(
+        &t,
+        "set_verdict",
+        json!({"photo_ids":[photos[0]],"verdict":"pick","as":"person"}),
+    );
+    assert!(restarted.call("export_plan", approved).is_err());
+    assert!(restarted
+        .call("review_selection", json!({"selection":token}))
+        .is_err());
+    assert!(restarted
+        .call(
+            "export_photos",
+            json!({"photo_ids":photos,"folder":dir.path(),"selection":token})
+        )
+        .is_err());
+}
+
+#[test]
+fn agent_undo_checks_the_shared_look_even_without_a_new_recipe_version() {
+    let (_dir, t) = library(2);
+    let photos = ids(&t);
+    let review = || json1(&t, "review_selection", json!({"photo_ids":photos}))["revisions"].clone();
+    let set = |contrast| {
+        json1(
+            &t,
+            "set_look",
+            json!({"shoot_id":1,"set":{"contrast":contrast},"expected":review()}),
+        )
+    };
+    set(5);
+    let old = set(10);
+    let latest = set(20);
+    let undo = |batch: &Value| json!({"batch_id":batch["batch_id"],"expected":batch["revisions"]});
+    assert!(t.call_agent("undo_batch", undo(&old)).is_err());
+    assert_eq!(review(), latest["revisions"]);
+    t.call_agent("undo_batch", undo(&latest)).unwrap();
+    assert_eq!(review(), old["revisions"]);
+    assert!(t
+        .call_agent(
+            "set_verdict",
+            json!({"as":"person","photo_ids":photos,"verdict":"pick"})
+        )
+        .is_err());
+}

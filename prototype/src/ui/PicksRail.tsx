@@ -1,10 +1,10 @@
-// Edit mode's left rail: the Shoot's Picks as thumbnails, two across (Greg, 2026-11-29; it was a
-// list of camera file names), in the order to work through them: Picks with no edit yet, then
-// the edited ones. The group heading says which are not edited (no dot on each, **Proposed** 2026-11-29: 34 dots on a fresh Shoot said nothing); the file name is the tip. Clicking opens it;
-// Edit's ⌘← ⌘→ follow the Picks.
-
-import { Check } from 'lucide-react';
+// Capture order stays fixed while editing and matches the arrow keys.
+import { useState } from 'react';
+import { toast } from 'sonner';
+import { representativePicks } from '../data/shootLook';
+import { errorText } from '../data/errors';
 import { go } from '../router';
+import { exportDraft } from '../data/exportDraft';
 import { useLibrary } from '../store/library';
 import { isEdited, picksOf } from '../data/modes';
 import type { Photo, Verdict } from '../domain/types';
@@ -26,8 +26,23 @@ export const keepInView = (el: HTMLElement | null) => {
 export function PicksRail({ open, onFlag, onRemove }: { open: string; onFlag?: (id: string, v: Verdict) => void; onRemove?: (id: string) => void }) {
   const { state } = useLibrary();
   const picks = picksOf(state);
-  const bare = picks.filter((p) => !isEdited(state, p));
+  const [selection, setSelection] = useState<{ key: string; ids: string[] | null }>();
+  const key = picks.map((p) => p.id).join(',');
+  const chosen = selection?.key === key ? selection.ids : undefined;
+  const suggest = async () => {
+    if (chosen) return setSelection(undefined);
+    setSelection({ key, ids: null });
+    try {
+      const ids = await representativePicks(picks.map((p) => p.id));
+      setSelection(ids.length ? { key, ids } : undefined);
+      if (!ids.length) toast('No more unedited RAW Picks to suggest');
+    } catch (e) {
+      setSelection(undefined);
+      toast(errorText(e));
+    }
+  };
   const done = picks.filter((p) => isEdited(state, p));
+  const personal = done.filter((p) => p.adjustedByYou || state.versions[p.id]?.some((v) => v.by === 'you'));
   const row = (p: Photo, note: string) =>
     onFlag ? (
       <FlagMenu key={p.id} v="pick" onSet={(x) => onFlag(p.id, x)} onRemove={onRemove && (() => onRemove(p.id))}>
@@ -41,37 +56,29 @@ export function PicksRail({ open, onFlag, onRemove }: { open: string; onFlag?: (
       <PhotoView photo={p} size="tile" edits recipe={state.recipes[p.id]} look={state.look} />
     </button>
   );
-  const group = (title: string, list: Photo[], note: string, action?: React.ReactNode) =>
-    list.length > 0 && (
-      <>
-        <div className="rail-group">
-          <span>
-            {title} <span className="mono">{list.length}</span>
-          </span>
-          {action}
-        </div>
-        {list.map((p) => row(p, note))}
-      </>
-    );
   return (
     <nav className="moment-rail picks-rail" aria-label="Picks" data-testid="picks-rail">
       <div className="rail-head">
         <span>{picks.length} Picks</span>
-        <span className="mono faint">{done.length} edited</span>
+        <span className="mono faint">{done.length} with edits</span>
       </div>
       <span className="burst-progress rail-bar">
         <span style={{ width: `${picks.length ? (done.length / picks.length) * 100 : 0}%` }} />
       </span>
+      {picks.length >= 3 && (
+        <Button size="sm" variant="ghost" disabled={chosen === null} onClick={() => void suggest()} data-testid="pick-references" title="Find up to three RAW Picks in different light. Edit these first, then use Apply Look.">
+          {chosen === null ? 'Reading previews…' : chosen ? 'Show all Picks' : 'Suggest starting photos'}
+        </Button>
+      )}
       <div className="rail-list">
-        {group('Not edited', bare, 'not edited')}
-        {group('Edited', done, 'edited')}
+        {chosen && <span className="rail-group">Edit these first, then Apply Look</span>}
+        {(chosen ? chosen.flatMap((id) => picks.filter((p) => p.id === id)) : picks).map((p) => row(p, isEdited(state, p) ? 'edited' : 'not edited'))}
         {!picks.length && <div className="faint rail-empty">No Picks yet. Keep some in Cull (⌘2).</div>}
       </div>
-      {done.length === picks.length && picks.length > 0 && (
+      {picks.length > 0 && (
         <div className="rail-foot">
-          <Check size={12} className="text-done" />
-          <span className="grow">Every Pick is edited</span>
-          <Button size="sm" variant="default" onClick={() => go({ name: 'export' })}>
+          <span className="grow">{personal.length} adjusted by you</span>
+          <Button size="sm" variant="default" onClick={() => go({ name: 'export', ids: exportDraft()?.ids })}>
             Export
           </Button>
         </div>

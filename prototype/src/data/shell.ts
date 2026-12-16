@@ -58,3 +58,13 @@ export async function appVersion(): Promise<string> {
   const { getVersion } = await import('@tauri-apps/api/app');
   return getVersion();
 }
+
+export async function selectionClipboard(selection?: string): Promise<string> {
+  if (IN_APP && navigator.platform.startsWith('Mac')) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return invoke('selection_clipboard', { selection: selection ?? null });
+  }
+  if (!selection) return navigator.clipboard.readText();
+  await navigator.clipboard.writeText(selection);
+  return selection;
+}

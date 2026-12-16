@@ -22,6 +22,7 @@ mod places;
 mod previews;
 mod ratings;
 mod remove;
+mod review;
 mod runs;
 mod scan;
 mod search;
@@ -448,12 +449,15 @@ impl Library {
         batch: Option<BatchId>,
         keep_person: bool,
     ) -> Result<Vec<PhotoId>> {
+        // Individual actions and each decision in a mixed cull share the same write path.
+        if self.db.is_autocommit() {
+            return self.atomic(|lib| {
+                lib.write_verdict(photos, verdict, author, reason, batch, keep_person)
+            });
+        }
         let mut kept = Vec::new();
         let at = time::now();
-        let tx = self
-            .db
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(db_err)?;
+        let tx = &self.db;
         for &id in photos {
             let exists: bool = tx
                 .query_row("SELECT 1 FROM photos WHERE id = ?1", [id], |_| Ok(true))
@@ -504,7 +508,6 @@ impl Library {
                 .map_err(db_err)?;
             }
         }
-        tx.commit().map_err(db_err)?;
         let changed: Vec<PhotoId> = photos
             .iter()
             .copied()

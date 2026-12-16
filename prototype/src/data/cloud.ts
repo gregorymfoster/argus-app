@@ -12,7 +12,7 @@ import { errorText } from './errors';
 import { PHOTOS } from './shoot';
 import { STRESS } from './demo';
 
-export type Keep = { keep: 'all' } | { keep: 'limit'; limit_bytes: number } | { keep: 'previews' };
+export type Keep = { keep: 'all' } | { keep: 'limit' | 'working'; limit_bytes: number } | { keep: 'previews' };
 
 export interface Cloud {
   /** Originals only in Drive now, and the disk they freed. */

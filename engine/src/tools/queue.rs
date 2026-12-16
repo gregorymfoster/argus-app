@@ -43,6 +43,18 @@ pub(super) fn specs() -> Vec<ToolSpec> {
             read_only: false,
         },
         ToolSpec {
+            name: "work_shoot",
+            description: "Inspect local Queue work for one Shoot. wait observes progress for up to wait_ms (default 2000). next runs one local job synchronously, even with the app closed. Repeat for ready or recoverable. ran lists results. now skips only idle delays. Never runs deliveries, transfers, cloud models or maintenance. Optional job_ids narrow the scope.",
+            input_schema: json!({"type":"object", "required":["shoot_id"],"properties":{
+                "shoot_id":id, "job_ids":ids,
+                "action":{"enum":["status","wait","next"],"default":"status"},
+                "wait_ms":{"type":"integer","minimum":1,"maximum":10000},
+                "max_jobs":{"type":"integer","minimum":1,"maximum":16},
+                "now":{"type":"boolean"}
+            }}),
+            read_only:false,
+        },
+        ToolSpec {
             name: "queue_status",
             description: "How the background queue stands: the running job and its progress, how many are queued, done today and failed, a rough ETA in seconds, its Compute level and settings, boost (\"idle\" or \"overnight\") when it is running at Full above that level, and on_battery / battery_paused when the Mac is unplugged and background work waits for the charger (the open Photo's work still runs).",
             input_schema: json!({ "type": "object", "properties": {} }),
@@ -133,6 +145,10 @@ impl Tools {
             "reorder_jobs" => {
                 let a: ReorderJobs = parse(args)?;
                 one(json!({ "moved": lib.reorder_jobs(&a.job_ids)? }))
+            }
+            "work_shoot" => {
+                drop(lib);
+                one(jobs::scoped::work(self, parse(args)?)?)
             }
             "queue_status" => one(queue_status(self, &lib)?),
             "set_queue" => {
@@ -309,6 +325,7 @@ struct SetQueue {
 fn queue_status(tools: &Tools, lib: &Library) -> Result<Value> {
     let mut v = to_json(lib.queue_summary()?)?;
     let c = jobs::config(lib)?;
+    v["worker_present"] = json!(jobs::worker_present(lib.root()));
     v["compute"] = json!(c.compute);
     v["paused"] = json!(c.paused);
     v["idle_boost_min"] = json!(c.idle_boost_min);

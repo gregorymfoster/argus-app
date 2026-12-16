@@ -1,3 +1,4 @@
+import { useEyeFlags } from '../data/facts';
 // Cull mode (⌘2, mocked as MO-Cull and MO-Cull-Together, Greg 2026-11-01): the Shoot one
 // moment at a time, every frame of it side by side (Lightroom's Survey). A moment is a Stack,
 // best frame first, or a short run of single frames, so one pass decides every Photo. Z keeps,
@@ -74,6 +75,7 @@ const ROUND_LABEL = { pick: 'Kept', reject: 'Cut' } as const;
 /** `only`: a selection from the grid (C) to go through as one moment, in place of the Shoot's own. */
 export function CullModeScreen({ start, pass = 1, only }: { start?: string; pass?: number; only?: string[] }) {
   const { state, dispatch } = useLibrary();
+  const eyesOf = useEyeFlags();
   const [rev, setRev] = useState(0); // bumps after a merge re-stacks the Shoot
   useEffect(() => void setLastPass(pass), [pass]);
   // Pass 1 is the whole Shoot; Round k the Picks that reached Round k-1, restacked: a Stack keeps
@@ -85,7 +87,7 @@ export function CullModeScreen({ start, pass = 1, only }: { start?: string; pass
     (): Moment[] => {
       // A selection is one moment of single frames: ↵ keeps what you picked and rejects the rest.
       const chosen = (only ?? []).filter((id) => PHOTO_BY_ID[id]);
-      if (chosen.length > 1) return [{ id: `sel:${chosen.join()}`, kind: 'singles', photoIds: chosen }];
+      if (chosen.length > 0) return [{ id: `sel:${chosen.join()}`, kind: 'singles', photoIds: chosen }];
       return moments(pass === 1 ? imported : imported.filter((p) => inPass(roundIn(state, p.id), pass)));
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -386,6 +388,7 @@ export function CullModeScreen({ start, pass = 1, only }: { start?: string; pass
     // Your flag, told apart at a glance (Greg, 2026-11-01): a Pick gets a thick blue ring and a
     // solid badge, a Reject fades with a red cross, and a frame you haven't flagged says so.
     const mine = markOf(p.id);
+    const eyes = selection && eyesOf(p.id);
     return (
       <figure
         key={p.id}
@@ -410,7 +413,8 @@ export function CullModeScreen({ start, pass = 1, only }: { start?: string; pass
               <Sparkles size={10} /> Best
             </span>
           )}
-          {size === 'full' && <span className="mono faint trunc">{p.file}</span>}
+          {(selection || size === 'full') && <span className="mono faint trunc" title={p.file}>{p.file}</span>}
+          {eyes && (eyes.closed || eyes.soft) && <span className="v-chip">{eyes.closed ? 'Possible blink' : 'Soft focus'}</span>}
           <span className="grow" />
           <Stars n={r.stars} you={r.you} onSet={(n) => stars(p.id, n)} size={10} />
         </figcaption>

@@ -19,6 +19,44 @@ pub fn queue_due_backups(lib: &mut Library) -> Result<usize> {
     Ok(due.len())
 }
 
+// A distinct key lets the final After Import job cover frames committed
+// after the first upload started, including a folder renamed on completion.
+fn queue_import_copies(lib: &mut Library) -> Result<()> {
+    for run in lib.unfinished_runs()? {
+        if run.kind != "import" || !matches!(run.status, crate::library::RunStatus::Running) {
+            continue;
+        }
+        let Some(shoot) = run.args["shoot_id"].as_i64() else {
+            continue;
+        };
+        for place in lib.backup_places()? {
+            if place.google_drive.is_none()
+                || !place.available()
+                || place.when != crate::library::BackupWhen::AfterImport
+                || place.copies == crate::library::Copies::Edits
+            {
+                continue;
+            }
+            let key = format!("import-copy:{}:{}", place.id, run.id);
+            if lib
+                .jobs(None, Some("backup"), 100)?
+                .iter()
+                .any(|j| j.args["import_run"] == run.id && j.args["place"] == place.id)
+            {
+                continue;
+            }
+            enqueue(
+                lib,
+                "backup",
+                &json!({"place":place.id,"shoot_id":shoot,"import_run":run.id,"why":"During Import"}),
+                None,
+                Some(&key),
+            )?;
+        }
+    }
+    Ok(())
+}
+
 /// Queue the daily pass that compresses the Library's own RAW originals, when one is due
 /// and there is a RAW to compress. Only macOS can.
 pub fn queue_due_compression(lib: &mut Library) -> Result<bool> {
@@ -32,6 +70,7 @@ pub fn queue_due_compression(lib: &mut Library) -> Result<bool> {
 /// Queue a `free_up_space` job for originals past the space limit on this Mac (ADR 0022),
 /// unless one is already queued or running.
 pub fn queue_due_cloud(lib: &mut Library) -> Result<usize> {
+    lib.trim_working_cache()?;
     let mut ids = lib.originals_to_free()?;
     if ids.is_empty() {
         return Ok(0);
@@ -78,6 +117,31 @@ pub struct TickOptions {
     pub lane: Lane,
 }
 
+/// Advisory presence only. Never use this signal to claim a job. The OS drops
+/// the shared lock on quit or crash. A probe holds the exclusive lock only for
+/// the duration of try_lock, and never waits for another process.
+fn presence_path(root: &std::path::Path) -> Option<PathBuf> {
+    let key = blake3::hash(root.canonicalize().ok()?.as_os_str().as_encoded_bytes());
+    Some(std::env::temp_dir().join(format!("argus-worker-{key}.lock")))
+}
+
+pub fn worker_present(root: &std::path::Path) -> Option<bool> {
+    let lock = match std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(presence_path(root)?)
+    {
+        Ok(lock) => lock,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(false),
+        Err(_) => return None,
+    };
+    match lock.try_lock() {
+        Ok(()) => Some(false),
+        Err(std::fs::TryLockError::WouldBlock) => Some(true),
+        Err(_) => None,
+    }
+}
+
 /// The background queue, one round at a time. The app's [`Worker`] and `argus work` both
 /// go round by it, so a shell run keeps the app's housekeeping: the battery override ends
 /// on the charger, Run now ends when the queue empties, due backups get queued, Prepare
@@ -86,14 +150,28 @@ pub struct TickOptions {
 pub struct Rounds {
     awake: power::Awake,
     last_due: Option<std::time::Instant>,
+    presence: Option<(PathBuf, std::fs::File)>,
 }
 
 impl Rounds {
     pub fn tick(&mut self, tools: &Tools, opts: TickOptions) -> Result<Tick> {
-        if opts.lane == Lane::Side {
+        if matches!(opts.lane, Lane::Side | Lane::Transfer) {
             return self.tick_side(tools, opts);
         }
         let mut lib = Library::open(tools.library())?;
+        if self.presence.as_ref().map(|(root, _)| root.as_path()) != Some(lib.root()) {
+            self.presence = presence_path(lib.root()).and_then(|path| {
+                let f = std::fs::File::options()
+                    .read(true)
+                    .write(true)
+                    .create(true)
+                    .truncate(false)
+                    .open(path)
+                    .ok()?;
+                f.try_lock_shared().ok()?;
+                Some((lib.root().to_owned(), f))
+            });
+        }
         let mut cfg = config(&lib).unwrap_or_default();
         if cfg.battery_override && !power::on_battery() {
             // Plugged in again: the next unplug waits for the charger as usual.
@@ -204,7 +282,16 @@ impl Rounds {
     /// A round of the side lane: the same gate and holds as the main lane, its own kinds
     /// only, and none of the housekeeping (the main lane does that once).
     fn tick_side(&mut self, tools: &Tools, opts: TickOptions) -> Result<Tick> {
-        let lib = Library::open(tools.library())?;
+        let mut lib = Library::open(tools.library())?;
+        if opts.lane == Lane::Transfer
+            && !opts.drain
+            && self
+                .last_due
+                .is_none_or(|at| at.elapsed() >= Duration::from_secs(15))
+        {
+            self.last_due = Some(std::time::Instant::now());
+            queue_import_copies(&mut lib)?;
+        }
         if !lib.has_queued_jobs().unwrap_or(true) {
             self.awake.set(false);
             return Ok(Tick::Empty);
@@ -229,7 +316,7 @@ impl Rounds {
         let compute = opts.compute.unwrap_or(compute);
         self.awake.set(crate::prepare::wants_awake(&cfg, true));
         drop(lib);
-        let ran = run_next_unblocked(tools, compute, min_priority, held, &first, &[], Lane::Side);
+        let ran = run_next_unblocked(tools, compute, min_priority, held, &first, &[], opts.lane);
         if matches!(ran, Ok(None)) {
             self.awake.set(false);
         }
@@ -269,6 +356,7 @@ impl Worker {
         let handles = [
             (Lane::Main, "argus-queue"),
             (Lane::Side, "argus-queue-side"),
+            (Lane::Transfer, "argus-transfers"),
         ]
         .into_iter()
         .map(|(lane, name)| {
@@ -325,6 +413,8 @@ fn work(
     let mut rounds = Rounds::default();
     while !flag.load(Ordering::Relaxed) {
         let Some(library) = current() else {
+            rounds.presence = None;
+            open = None;
             sleep(Duration::from_secs(2));
             continue;
         };

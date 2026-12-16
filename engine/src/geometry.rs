@@ -121,6 +121,33 @@ pub fn inscribed_scale(w: f64, h: f64, angle: f64) -> f64 {
     (w / (w * c + h * s)).min(h / (w * s + h * c))
 }
 
+/// Normalized visible coordinates -> original upright coordinates, in DOMMatrix
+/// order. This uses the same inscribed rectangle and rotation as the pixel loop.
+pub fn to_original(width: u32, height: u32, crop: &Crop) -> [f64; 6] {
+    let c = crop.clamped();
+    let (mut w, mut h) = (width.max(1) as f64, height.max(1) as f64);
+    if c.turns % 2 == 1 {
+        std::mem::swap(&mut w, &mut h);
+    }
+    let k = inscribed_scale(w, h, c.angle);
+    let (s, co) = (-c.angle).to_radians().sin_cos();
+    let point = |u: f64, v: f64| {
+        let x = (c.x + c.w * u - 0.5) * k * w;
+        let y = (c.y + c.h * v - 0.5) * k * h;
+        let (x, y) = (0.5 + (x * co - y * s) / w, 0.5 + (x * s + y * co) / h);
+        match c.turns {
+            1 => (y, 1.0 - x),
+            2 => (1.0 - x, 1.0 - y),
+            3 => (1.0 - y, x),
+            _ => (x, y),
+        }
+    };
+    let (x, y) = point(0., 0.);
+    let (a, b) = point(1., 0.);
+    let (d, e) = point(0., 1.);
+    [a - x, b - y, d - x, e - y, x, y]
+}
+
 /// Rotate, straighten and crop `img`. The identity Crop returns it unchanged.
 pub fn apply(img: RgbImage, crop: &Crop) -> RgbImage {
     let crop = crop.clamped();

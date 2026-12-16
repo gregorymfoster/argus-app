@@ -4,7 +4,7 @@
 (* that works a Library: the app's Worker, `argus work`, `argus serve` and *)
 (* `argus mcp` each go round it (jobs/worker.rs). Processes start, crash   *)
 (* or quit; jobs fail, fail across a sleep, are cancelled and retried.     *)
-(* Checked with TLC by scripts/formal; skill .claude/skills/queue-model.   *)
+(* Checked with TLC by scripts/formal; skill .claude/skills/queue.         *)
 (*                                                                         *)
 (* Each action is one SQLite statement or transaction in the code:         *)
 (*   Start     Worker::start / argus work: Library::requeue_stale_jobs,    *)
@@ -17,10 +17,12 @@
 (*             queued job, UPDATE it running (pid = this process) WHERE    *)
 (*             status = 'queued'                                           *)
 (*                                                                         *)
-(* A process has two workers (Worker::start, jobs/policy.rs Lane): in the  *)
-(* app the main lane claims every kind but Denoise and the side lane only  *)
-(* Denoise, each one job at a time; `argus work` goes round with one       *)
-(* worker that claims any kind. A crash or quit ends both.                 *)
+(*   work_shoot next recovers only matching dead jobs before claiming in   *)
+(*   the same transaction. Reap models a recovery with no runnable job.    *)
+(*   The scoped config treats job 1 as the only reviewed local match.       *)
+(* The app has three workers. One runs Denoise, another handles transfers, *)
+(* and the main worker claims all remaining kinds. A CLI worker takes any   *)
+(* kind. A crash ends every worker in the process.                          *)
 (*   Succeed   jobs/run.rs settle -> finish_job(Ok) WHERE running          *)
 (*   Fail      settle -> finish_job(Err) WHERE running                     *)
 (*   Asleep    settle -> interrupt_job(asleep) WHERE running               *)
@@ -31,6 +33,7 @@
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
+    Scoped,      \* process 2 serves work_shoot only
     P,           \* Argus processes on one Library: 1 the app, 2 `argus work` (or serve, mcp)
     C,           \* threads that queue jobs (a command, the Worker)
     J,           \* job rows that may be queued; jobs 1 and 2 share a dedupe key
@@ -38,13 +41,15 @@ CONSTANTS
     MaxCrashes   \* crashes per process
 
 Procs == 1..P
-Lanes == 1..2    \* 1 the main lane (or the only worker), 2 the side lane
+Lanes == 1..3    \* 1 the main lane (or the only worker), 2 Denoise, 3 transfers
 Callers == 1..C
 Jobs == 1..J
 Side == {J}      \* the Denoise jobs: the last job
-(* claim_with's lane filter: process 1 is the app with both lanes, any other *)
+(* claim_with's lane filter: process 1 is the app with three lanes, any other *)
 (* (`argus work`) has the one worker that takes every kind.                 *)
-Takes(p, l, j) == IF p = 1 THEN (l = 2) <=> (j \in Side) ELSE l = 1
+Takes(p, l, j) == IF p = 1 THEN l = (IF j \in Side THEN 2 ELSE IF j = J-1 THEN 3 ELSE 1) ELSE l = 1
+ScopedCaller(p) == Scoped /\ p = 2
+Allowed(p, j) == ~ScopedCaller(p) \/ j = 1
 Key == [j \in Jobs |-> IF j <= 2 THEN 1 ELSE j]
 
 Status == {"none", "queued", "running", "done", "failed", "cancelled", "deduped"}
@@ -86,14 +91,22 @@ Start(p) ==
     /\ ~up[p] /\ starts[p] < MaxStarts
     /\ up' = [up EXCEPT ![p] = TRUE]
     /\ starts' = [starts EXCEPT ![p] = @ + 1]
-    /\ status' = Requeue(p)
+    /\ status' = IF ScopedCaller(p) THEN status ELSE Requeue(p)
     /\ UNCHANGED <<work, ins, crashes, cancelled, ran, owner>>
 
 (* The same, from a live process's rounds: a crashed `argus work` leaves no job *)
 (* stuck as running while the app goes on.                                      *)
 Reap(p) ==
+    /\ ~ScopedCaller(p)
     /\ up[p] /\ \E j \in Jobs : status[j] = "running" /\ ~up[owner[j]]
     /\ status' = [j \in Jobs |-> IF status[j] = "running" /\ ~up[owner[j]] THEN "queued" ELSE status[j]]
+    /\ UNCHANGED <<up, work, ins, starts, crashes, cancelled, ran, owner>>
+
+DeadMatch(p, j) == ScopedCaller(p) /\ Allowed(p, j) /\ status[j] = "running" /\ ~up[owner[j]]
+
+ScopedReap(p, j) ==
+    /\ up[p] /\ DeadMatch(p, j)
+    /\ status' = [status EXCEPT ![j] = "queued"]
     /\ UNCHANGED <<up, work, ins, starts, crashes, cancelled, ran, owner>>
 
 Crash(p) ==
@@ -121,7 +134,9 @@ Insert(c) ==
 
 (* claim_with: the read and the conditional write in one transaction. *)
 Claim(p, l, j) ==
-    /\ up[p] /\ work[p][l] = 0 /\ status[j] = "queued"
+    /\ up[p] /\ work[p][l] = 0
+    /\ status[j] = "queued" \/ DeadMatch(p, j)
+    /\ Allowed(p, j)
     /\ Takes(p, l, j)
     /\ status' = [status EXCEPT ![j] = "running"]
     /\ work' = [work EXCEPT ![p][l] = j]
@@ -157,14 +172,24 @@ Retry ==
                                     ELSE IF status[j] = "failed" THEN "cancelled" ELSE status[j]]
     /\ UNCHANGED <<up, work, ins, starts, crashes, cancelled, ran, owner>>
 
+(* A person has confirmed which files the destination took. Only this
+   one failed delivery returns to the Queue, and only if its key is free. *)
+Reconcile(j) ==
+    /\ status[j] = "failed"
+    /\ ~\E other \in Jobs : Key[other] = Key[j] /\ status[other] \in Active
+    /\ status' = [status EXCEPT ![j] = "queued"]
+    /\ UNCHANGED <<up, work, ins, starts, crashes, cancelled, ran, owner>>
+
 Next ==
     \/ \E p \in Procs : Start(p) \/ Reap(p) \/ Crash(p)
+    \/ \E p \in Procs, j \in Jobs : ScopedReap(p, j)
     \/ \E p \in Procs, l \in Lanes : Succeed(p, l) \/ Fail(p, l) \/ Asleep(p, l)
     \/ \E p \in Procs, l \in Lanes, j \in Jobs : Claim(p, l, j)
     \/ \E c \in Callers, j \in Jobs : Check(c, j)
     \/ \E c \in Callers : Insert(c)
     \/ \E j \in Jobs : Cancel(j)
     \/ Retry
+    \/ \E j \in Jobs : Reconcile(j)
     \/ UNCHANGED vars
 
 Spec == Init /\ [][Next]_vars
@@ -174,7 +199,7 @@ TypeOK ==
     /\ status \in [Jobs -> Status]
     /\ work \in [Procs -> [Lanes -> {0} \cup Jobs]]
 
-(* No job runs in two processes, or in both lanes of one, at once (two culls of *)
+(* No job runs in two processes, or in two lanes of one, at once (two culls of *)
 (* one Shoot, two exports, two Denoise runs writing one base).                 *)
 NoDoubleRun == \A j \in Jobs : ran[j] <= 1
 
@@ -185,6 +210,9 @@ RunnerSeesRunning == \A p \in Procs, l \in Lanes :
 (* A lane runs only its own kinds: Denoise never takes the main lane's place in *)
 (* the app, so previews and Suggestions keep their order, one at a time.        *)
 LaneKeepsItsKinds == \A p \in Procs, l \in Lanes : work[p][l] # 0 => Takes(p, l, work[p][l])
+
+(* A scoped caller can run only a matching local job of the requested Shoot. *)
+ScopedClaimsStayLocal == \A p \in Procs, l \in Lanes : work[p][l] # 0 => Allowed(p, work[p][l])
 
 (* At most one queued or running job per dedupe key. *)
 OneActivePerKey == \A j, k \in Jobs :

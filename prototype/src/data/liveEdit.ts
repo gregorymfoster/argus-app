@@ -6,20 +6,28 @@ import { emptyRecipe } from '../domain/render';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { call } from './backend';
 import { photoFacts } from './facts';
-import type { LocalAdjust, MaskRef, Recipe } from '../domain/types';
+import type { MaskRef, Recipe } from '../domain/types';
 
 /** Long edge of edit renders; the engine caps it at 1536. */
 const EDGE = 1536;
 
 interface Rendered {
   images: string[];
+  to_original?: number[];
 }
 
-/** The Photo's saved Recipe, or null when it was never edited. */
+// Update the base only when the caller adopts the corresponding Recipe.
+export const savedRevisions = new Map<string, string>();
+export const conflicts = new Set<string>();
+export async function readSaved(photoId: string) {
+  const r = await call<{ recipe: Recipe; revision: string } | null>('read_recipe', { photo_id: Number(photoId) });
+  return { recipe: r?.recipe ? { ...emptyRecipe(), ...r.recipe } : null, revision: r?.revision ?? '0' };
+}
+
 export async function loadRecipe(photoId: string): Promise<Recipe | null> {
-  const r = await call<{ recipe: Recipe } | null>('read_recipe', { photo_id: Number(photoId) });
-  // A Recipe written by a tool or script can leave out what it doesn't set; fill the rest in.
-  return r?.recipe ? { ...emptyRecipe(), ...r.recipe } : null;
+  const r = await readSaved(photoId);
+  savedRevisions.set(photoId, r.revision);
+  return r.recipe;
 }
 
 /** Where the engine would copy from for a Spot at x, y, r on `recipe` (`pick_spot_source`). */
@@ -72,7 +80,7 @@ type Job = { photoId: string; recipe: Recipe; seq: number };
  */
 export function useLiveRender(photoId: string, recipe: Recipe | null, enabled: boolean) {
   // Tagged with its Photo: a render still out when the person moves on is not shown on the next one.
-  const [out, setOut] = useState<{ photoId: string; url: string | null; seq: number } | null>(null);
+  const [out, setOut] = useState<{ photoId: string; url: string | null; seq: number; matrix?: number[] } | null>(null);
   const [busy, setBusy] = useState(false);
   const state = useRef({
     seq: 0,
@@ -106,7 +114,7 @@ export function useLiveRender(photoId: string, recipe: Recipe | null, enabled: b
         const seq = lane === 'full' ? j.seq + 0.5 : j.seq;
         if (seq > s.shown) {
           s.shown = seq;
-          setOut({ photoId: j.photoId, url: r.images[0] ?? null, seq });
+          setOut({ photoId: j.photoId, url: r.images[0] ?? null, matrix: r.to_original, seq });
         }
       } catch (e) {
         console.error('render failed', e);
@@ -138,7 +146,7 @@ export function useLiveRender(photoId: string, recipe: Recipe | null, enabled: b
   }, [photoId, json, enabled, stamp]);
   useEffect(() => () => clearTimeout(state.current.settle), []);
 
-  return { url: out?.photoId === photoId ? out.url : null, busy };
+  return { url: out?.photoId === photoId ? out.url : null, matrix: out?.photoId === photoId ? out.matrix : undefined, busy };
 }
 
 /** Long edge of the Mask images the overlay tints; masks are soft, so this is plenty. */
@@ -166,13 +174,14 @@ async function toAlpha(jpeg: string): Promise<string> {
 const maskCache = new Map<string, Promise<string>>();
 
 /** The engine's own Mask (view_mask weights) for one Photo, cached by its description. */
-function engineMask(photoId: string, mask: MaskRef, whole: boolean): Promise<string> {
-  const key = `${photoId}:${whole}:${JSON.stringify(mask)}`;
+function engineMask(photoId: string, mask: MaskRef, recipe: string, stamp: number): Promise<string> {
+  const key = `${photoId}:${stamp}:${recipe}:${JSON.stringify(mask)}`;
   let p = maskCache.get(key);
   if (!p) {
-    p = call<Rendered>('view_mask', { photo_id: Number(photoId), mask, long_edge: MASK_EDGE, as: 'weights', whole }).then((r) => toAlpha(r.images[0]));
+    p = call<Rendered>('view_mask', { photo_id: Number(photoId), mask, long_edge: MASK_EDGE, as: 'weights', recipe: JSON.parse(recipe) }).then((r) => toAlpha(r.images[0]));
     p.catch(() => maskCache.delete(key));
     maskCache.set(key, p);
+    while (maskCache.size > 48) maskCache.delete(maskCache.keys().next().value!);
   }
   return p;
 }
@@ -181,21 +190,26 @@ function engineMask(photoId: string, mask: MaskRef, whole: boolean): Promise<str
  * The real Masks of `locals`, as alpha images keyed by local id, for tinting over the
  * engine's render. Only fetched while `enabled` (Masks shown); a Mask that fails is left out.
  */
-export function useEngineMasks(photoId: string, locals: LocalAdjust[], enabled: boolean, whole = false) {
-  const [masks, setMasks] = useState<Record<string, string>>({});
-  const json = JSON.stringify(locals.map((l) => [l.id, l.mask]));
+export function useEngineMasks(photoId: string, draft: Recipe, enabled: boolean) {
+  const [out, setOut] = useState<{ key: string; masks: Record<string, string> }>();
+  const stamp = useBaseStamp();
+  // Range masks see the toned image before local adjustments. Geometry and
+  // tone must both come from the displayed draft, even before a save lands.
+  const recipe = JSON.stringify({ ...draft, local: [] });
+  const json = JSON.stringify(draft.local.map(l => [l.id, l.mask]));
+  const key = JSON.stringify([photoId, stamp, recipe, json]);
   useEffect(() => {
     if (!enabled) return;
     let on = true;
     const list = JSON.parse(json) as [string, MaskRef][];
-    Promise.all(list.map(([id, m]) => engineMask(photoId, m, whole).then((url) => [id, url] as const, () => null))).then((got) => {
-      if (on) setMasks(Object.fromEntries(got.filter((g) => g !== null)));
-    });
-    return () => {
-      on = false;
-    };
-  }, [photoId, json, enabled, whole]);
-  return masks;
+    const timer = window.setTimeout(() => {
+      void Promise.all(list.map(([id, m]) => engineMask(photoId, m, recipe, stamp).then(url => [id, url] as const, () => null))).then(got => {
+        if (on) setOut({ key, masks: Object.fromEntries(got.filter(g => g !== null)) });
+      });
+    }, 60);
+    return () => { on = false; clearTimeout(timer); };
+  }, [photoId, recipe, stamp, json, key, enabled]);
+  return out?.key === key ? out.masks : undefined;
 }
 
 export interface FoundFace {

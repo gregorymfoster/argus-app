@@ -25,7 +25,6 @@
 //! Only originals Import copied into the Library can leave. A file the Library reads where
 //! it is (`elsewhere`) belongs to the person and is never removed.
 
-use super::drive::cache_dir;
 use super::*;
 use crate::google_drive::{Config, Drive};
 use std::collections::BTreeSet;
@@ -46,6 +45,8 @@ pub enum KeepOriginals {
     All,
     /// The originals used most recently, up to `limit_bytes`; the rest live only in Drive.
     Limit { limit_bytes: u64 },
+    /// Copied originals, previews and disposable caches share one soft limit.
+    Working { limit_bytes: u64 },
     /// Only previews stay: every original Drive holds leaves.
     Previews,
 }
@@ -182,7 +183,7 @@ impl Library {
             .into_iter()
             .filter(|p| p.google_drive.is_some() && p.copies != Copies::Edits)
             .filter_map(|p| {
-                let m = read_manifest(&cache_dir(&self.root, &p.id))?;
+                let m = self.manifest_of(&p)?;
                 Some((p, m))
             })
             .collect())
@@ -242,7 +243,27 @@ impl Library {
         budget: Option<Duration>,
         progress: &dyn Fn(u64, u64),
     ) -> Result<CloudReport> {
+        self.free_originals(photos, budget, progress, false)
+    }
+
+    pub(crate) fn free_originals(
+        &self,
+        photos: &[PhotoId],
+        budget: Option<Duration>,
+        progress: &dyn Fn(u64, u64),
+        automatic: bool,
+    ) -> Result<CloudReport> {
         let started = Instant::now();
+        let keep = self.keep_originals()?;
+        let mut planned = BTreeMap::new();
+        if automatic {
+            let requested: BTreeSet<_> = photos.iter().copied().collect();
+            for id in self.originals_to_free()? {
+                if requested.contains(&id) {
+                    planned.insert(id, self.activity_stamp(id)?);
+                }
+            }
+        }
         let places = self.drive_manifests()?;
         let mut drives: BTreeMap<String, Drive> = BTreeMap::new();
         let mut r = CloudReport {
@@ -258,6 +279,9 @@ impl Library {
                 break;
             }
             progress(n as u64, total);
+            if automatic && !planned.contains_key(&id) {
+                continue;
+            }
             let path = resolve_path(&self.root, &stored);
             let row = self.cloud_row(id)?;
             if row.is_some() && !path.exists() {
@@ -287,8 +311,7 @@ impl Library {
                         drives.insert(place.id.clone(), d);
                     }
                     Err(e) => {
-                        r.failed.push(format!("{stored}: {}", e.0));
-                        continue;
+                        return Err(e);
                     }
                 }
             }
@@ -301,6 +324,10 @@ impl Library {
             match drive.file(&file_id) {
                 Ok(Some(f)) if !f.trashed && f.size == bytes && f.md5.as_deref() == Some(&md5) => {}
                 Ok(_) => {
+                    let mut state = self.place_state(&place.id)?;
+                    state.repair.insert(stored.clone());
+                    state.last_error = Some("An original in Google Drive is missing or changed. Back up again to repair it.".into());
+                    self.save_state(&place.id, &state)?;
                     r.failed.push(format!(
                         "{stored}: the copy in Google Drive is gone or changed, so the original stays; the next backup uploads it again"
                     ));
@@ -312,6 +339,13 @@ impl Library {
                 }
             }
             let _held = Held::take(&self.root)?;
+            if automatic
+                && (self.keep_originals()? != keep
+                    || self.busy_originals()?.contains(&id)
+                    || planned.get(&id) != Some(&self.activity_stamp(id)?))
+            {
+                continue;
+            }
             if !path.exists() {
                 // Another process freed it meanwhile (or the person moved it).
                 if self.cloud_row(id)?.is_some() {
@@ -367,9 +401,16 @@ impl Library {
                     // (renamed in only once checked, or never removed): the row goes.
                     let _held = Held::take(&self.root)?;
                     if path.exists() {
-                        self.forget_cloud_row(id)?;
+                        match verify_local(&path, &hash, bytes) {
+                            Ok(()) => {
+                                self.forget_cloud_row(id)?;
+                                r.already += 1;
+                            }
+                            Err(e) => r.failed.push(e.0),
+                        }
+                    } else if let Some(row) = self.cloud_row(id)? {
+                        todo.push((id, stored, bytes, hash, path, row));
                     }
-                    r.already += 1;
                 }
                 Some(row) => todo.push((id, stored, bytes, hash, path, row)),
             }
@@ -403,35 +444,29 @@ impl Library {
                     );
                 }
                 let drive = &drives[&row.place];
-                let name = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                let dir = path.parent().unwrap_or(&self.root).to_path_buf();
-                std::fs::create_dir_all(&dir).map_err(|e| io(&dir, e))?;
-                let part = dir.join(format!(".{name}{PART}"));
-                let got = drive.download_to(&row.file_id, &part, &|n| {
+                let dir = path.parent().unwrap_or(&self.root);
+                std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
+                // Keep the same exclusive file from the first write through publication.
+                // A second downloader can fail without truncating this one's bytes.
+                let mut part = tempfile::Builder::new()
+                    .prefix(PART)
+                    .tempfile_in(dir)
+                    .map_err(|e| io(dir, e))?;
+                let (md5, b3, n) = drive.download_to(&row.file_id, &mut part, &|n| {
                     progress((base + n).min(total), total)
-                });
-                let (md5, b3, n) = match got {
-                    Ok(x) => x,
-                    Err(e) => {
-                        let _ = std::fs::remove_file(&part);
-                        return Err(e);
-                    }
-                };
+                })?;
                 if n != bytes || b3 != hash || md5 != row.md5 {
-                    let _ = std::fs::remove_file(&part);
                     return Err(Error(format!(
                         "the copy in Google Drive doesn't match this Photo ({n} bytes); nothing changed. Check the backup in Settings › Storage and backup"
                     )));
                 }
                 let _held = Held::take(&self.root)?;
-                // Under the lock: the file first, then the row.
-                if path.exists() {
-                    let _ = std::fs::remove_file(&part);
-                } else {
-                    std::fs::rename(&part, &path).map_err(|e| io(&path, e))?;
+                match part.persist_noclobber(&path) {
+                    Ok(_) => (),
+                    Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {
+                        verify_local(&path, &hash, bytes)?;
+                    }
+                    Err(e) => return Err(io(&path, e.error)),
                 }
                 self.forget_cloud_row(id)
             })();
@@ -481,15 +516,71 @@ impl Library {
             .map_err(db_err)
     }
 
-    /// The Photos whose originals should leave now under [`KeepOriginals`]: those on this
-    /// Mac that a Drive place holds, least recently used first, past the limit. Used means
-    /// the latest of its Import, any edit, flag, star or Export (the Usage log), and
-    /// [`Library::touch_original`].
-    pub fn originals_to_free(&self) -> Result<Vec<PhotoId>> {
-        let keep = self.keep_originals()?;
-        if keep == KeepOriginals::All {
-            return Ok(Vec::new());
+    pub(crate) fn trim_working_cache(&self) -> Result<()> {
+        let KeepOriginals::Working { limit_bytes } = self.keep_originals()? else {
+            return Ok(());
+        };
+        let denoise = crate::denoise::cache_bytes(&self.root);
+        let cap = limit_bytes / 4;
+        if denoise <= cap {
+            return Ok(());
         }
+        let mut keep = Vec::new();
+        for id in self.busy_originals()? {
+            if let Some(p) = self.photo(id)? {
+                keep.extend(crate::denoise::base_file(&p));
+                keep.extend(crate::denoise::half_file(&p));
+                keep.extend(crate::denoise::view_file(&p));
+            }
+        }
+        crate::denoise::evict(&self.root, cap, &keep)?;
+        Ok(())
+    }
+
+    // Recheck the active Photo and available room when the Queue reaches a
+    // speculative download. A fast scroll never starts a backlog of transfers.
+    pub(crate) fn room_for_pick(&self, focus: PhotoId, id: PhotoId) -> Result<bool> {
+        if self.setting("focused_photo")?.and_then(|v| v.as_i64()) != Some(focus) {
+            return Ok(false);
+        }
+        let limit = match self.keep_originals()? {
+            KeepOriginals::Limit { limit_bytes } => limit_bytes,
+            KeepOriginals::Working { limit_bytes } => {
+                limit_bytes.saturating_sub(super::super::storage::working_bytes(&self.root)?)
+            }
+            _ => return Ok(false),
+        };
+        let Some(p) = self.photo(id)? else {
+            return Ok(false);
+        };
+        if !p.in_drive
+            || p.verdict != crate::library::Verdict::Pick
+            || self.is_cloud_original(focus)?
+        {
+            return Ok(false);
+        }
+        let (here,want):(i64,i64)=self.db.query_row("SELECT
+            COALESCE(SUM(CASE WHEN p.path LIKE 'originals/%' AND c.photo_id IS NULL THEN p.bytes ELSE 0 END),0),
+            COALESCE(MAX(CASE WHEN p.id=?1 THEN p.bytes END),0)
+            FROM photos p LEFT JOIN cloud_originals c ON c.photo_id=p.id",[id],|r|Ok((r.get(0)?,r.get(1)?))).map_err(db_err)?;
+        Ok(want > 0
+            && here.saturating_add(want) as u64 <= limit
+            && crate::library::free_bytes(&self.root)
+                .is_some_and(|b| b > (want as u64).saturating_add(2_000_000_000)))
+    }
+
+    /// Prefer the current week's Picks, then candidates, then Rejects. Older
+    /// Shoots fall back to recency. Background ratings and Suggestions never
+    /// make an original hot. A click is a stronger signal than a tie at Import.
+    pub fn originals_to_free(&self) -> Result<Vec<PhotoId>> {
+        let limit = match self.keep_originals()? {
+            KeepOriginals::All => return Ok(Vec::new()),
+            KeepOriginals::Limit { limit_bytes } => limit_bytes,
+            KeepOriginals::Working { limit_bytes } => {
+                limit_bytes.saturating_sub(super::super::storage::working_bytes(&self.root)?)
+            }
+            KeepOriginals::Previews => 0,
+        };
         let places = self.drive_manifests()?;
         if places.is_empty() {
             return Ok(Vec::new());
@@ -497,60 +588,85 @@ impl Library {
         let mut q = self
             .db
             .prepare(
-                "SELECT p.id, p.path, p.bytes, p.hash,
-                   MAX(p.imported_at,
-                       COALESCE((SELECT MAX(at) FROM usage_events u WHERE u.photo_id = p.id), ''),
-                       COALESCE((SELECT at FROM originals_used o WHERE o.photo_id = p.id), '')),
-                   COALESCE((SELECT at FROM originals_used o WHERE o.photo_id = p.id), '')
-                 FROM photos p",
+                "WITH activity AS (
+                SELECT p.id,p.path,p.bytes,p.hash, v.verdict, o.at AS opened,
+                       MAX(p.imported_at,COALESCE(o.at,''),COALESCE(v.at,''),
+                           COALESCE((SELECT MAX(at) FROM recipe_versions
+                                     WHERE photo_id=p.id AND author='person'),'')) AS used
+                FROM photos p LEFT JOIN verdicts v ON v.photo_id=p.id
+                LEFT JOIN originals_used o ON o.photo_id=p.id
+             )
+             SELECT id,path,bytes,hash FROM activity
+             ORDER BY CASE WHEN julianday(used) < julianday('now','-7 days') THEN 0
+                         WHEN verdict='pick' THEN 3 WHEN verdict='reject' THEN 1 ELSE 2 END DESC,
+                      used DESC,opened DESC,id DESC",
             )
             .map_err(db_err)?;
-        type Use = (PhotoId, String, i64, String, String, String);
-        let rows: Vec<Use> = q
-            .query_map([], |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                ))
-            })
-            .map_err(db_err)?
-            .collect::<std::result::Result<_, _>>()
-            .map_err(db_err)?;
-        // Newest use first; the limit counts every original still here, even ones Drive
-        // doesn't hold yet, since they take the same disk.
-        // Times are to the second: within one, a Photo the person opened beats its Import.
-        let mut here: Vec<(PhotoId, u64, bool, (String, String))> = rows
-            .into_iter()
-            .filter(|(_, stored, ..)| eligible(stored) && resolve_path(&self.root, stored).exists())
-            .map(|(id, stored, bytes, hash, used, touched)| {
-                let bytes = bytes.max(0) as u64;
-                let held = Self::drive_entry(&places, &stored, bytes, &hash).is_some();
-                (id, bytes, held, (used, touched))
-            })
-            .collect();
-        here.sort_by(|a, b| b.3.cmp(&a.3).then(b.0.cmp(&a.0)));
-        let limit = match keep {
-            KeepOriginals::Limit { limit_bytes } => limit_bytes,
-            _ => 0,
-        };
-        // Strictly by recency: once the limit is reached, every older original goes, so a
-        // small old one never stays while a newer big one leaves.
-        let mut kept = 0u64;
-        let mut full = false;
-        let mut out = Vec::new();
-        for (id, bytes, held, _) in here {
-            full = full || kept + bytes > limit;
-            if full && held {
-                out.push(id);
+        let mut rows = q.query([]).map_err(db_err)?;
+        let mut remaining = limit;
+        let mut eligible_files = Vec::new();
+        let active = self.busy_originals()?;
+        while let Some(row) = rows.next().map_err(db_err)? {
+            let id = row.get(0).map_err(db_err)?;
+            let stored: String = row.get(1).map_err(db_err)?;
+            if !eligible(&stored) || !resolve_path(&self.root, &stored).is_file() {
+                continue;
+            }
+            let bytes = row.get::<_, i64>(2).map_err(db_err)?.max(0) as u64;
+            let hash: String = row.get(3).map_err(db_err)?;
+            if active.contains(&id) || Self::drive_entry(&places, &stored, bytes, &hash).is_none() {
+                // Reserve everything we cannot move before fitting the first Pick.
+                remaining = remaining.saturating_sub(bytes);
             } else {
-                kept += bytes;
+                eligible_files.push((id, bytes));
             }
         }
-        Ok(out)
+        let mut free = Vec::new();
+        for (id, bytes) in eligible_files {
+            if bytes <= remaining {
+                remaining -= bytes;
+            } else {
+                free.push(id);
+            }
+        }
+        free.reverse(); // The least valuable goes first, even if a slice is interrupted.
+        Ok(free)
+    }
+
+    fn busy_originals(&self) -> Result<BTreeSet<PhotoId>> {
+        // Live and resumable Exports own only the frames still to write.
+        let mut q = self
+            .db
+            .prepare(
+                "SELECT j.value FROM runs r, json_each(r.args, '$.photo_ids') j
+             WHERE r.kind='export' AND r.status IN ('running','paused')
+             AND NOT EXISTS (SELECT 1 FROM run_items i WHERE i.run_id=r.id
+                 AND i.photo_id=j.value AND i.done=1)
+             UNION SELECT p.id FROM photos p JOIN runs r ON json_extract(r.args, '$.shoot_id')=p.shoot_id
+             WHERE r.kind='import' AND r.status IN ('running','paused')
+             UNION SELECT p.id FROM photos p JOIN jobs j ON json_extract(j.args,'$.shoot_id')=p.shoot_id
+             WHERE j.status IN ('running','queued') AND j.kind IN ('analyze','render_previews','compress_originals')
+             UNION SELECT o.photo_id FROM originals_used o
+             JOIN settings s ON s.key='focused_photo' AND CAST(s.value AS INTEGER)=o.photo_id
+             WHERE julianday(o.at) > julianday('now','-30 minutes')",
+            )
+            .map_err(db_err)?;
+        let rows = q.query_map([], |r| r.get(0)).map_err(db_err)?;
+        rows.collect::<std::result::Result<_, _>>().map_err(db_err)
+    }
+
+    // Compare the particular Photo before and after the Drive request. A
+    // change during this pass can always wait for the next Queue tick.
+    fn activity_stamp(&self, id: PhotoId) -> Result<(String, String, i64)> {
+        self.db
+            .query_row(
+                "SELECT COALESCE((SELECT verdict || at FROM verdicts WHERE photo_id=?1),''),
+                    COALESCE((SELECT at FROM originals_used WHERE photo_id=?1),''),
+                    COALESCE((SELECT MAX(version) FROM recipe_versions WHERE photo_id=?1),0)",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .map_err(db_err)
     }
 
     fn forget_cloud_row(&self, id: PhotoId) -> Result<()> {
@@ -571,6 +687,19 @@ impl Library {
             .map(|n| n as u64)
             .map_err(db_err)
     }
+}
+
+fn verify_local(path: &Path, hash: &str, bytes: u64) -> Result<()> {
+    if path.symlink_metadata().map_err(|e| io(path, e))?.is_file() {
+        let (actual, n) = hash_file(path).map_err(|e| io(path, e))?;
+        if n == bytes && actual == hash {
+            return Ok(());
+        }
+    }
+    Err(Error(format!(
+        "{} differs from the original. Kept the local file and the Drive reference.",
+        path.display()
+    )))
 }
 
 /// Whether an original may leave the Mac: one Import copied into the Library.

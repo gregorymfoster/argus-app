@@ -108,7 +108,60 @@ pub fn render_photo_held(
     primaries: Primaries,
     held: Option<crate::denoise::Held>,
 ) -> Result<RgbImage> {
-    let mut img = develop_photo(photo, recipe, long_edge, analysis, primaries, held)?;
+    let base = held
+        .map(Base::Held)
+        .or_else(|| cached_base(photo, recipe, long_edge));
+    render_with_base(photo, recipe, long_edge, analysis, primaries, base)
+}
+
+fn cached_base(photo: &Photo, recipe: &Recipe, long_edge: Option<usize>) -> Option<Base> {
+    if crate::denoise::amount(recipe) > 0.0 {
+        crate::denoise::ready_for(photo, long_edge).map(Base::File)
+    } else {
+        None
+    }
+}
+
+/// Resolve the cached base exactly once. A worker finishing during a render must
+/// never cause the returned JPEG to be described as denoised after the fact.
+pub(crate) fn inspected(
+    lib: &Library,
+    photo: &Photo,
+    recipe: &Recipe,
+    long_edge: Option<usize>,
+) -> Result<(RgbImage, &'static str)> {
+    if photo.original() == crate::library::Original::InDrive {
+        return Err(Error::original_in_drive(&photo.file_name));
+    }
+    let base = cached_base(photo, recipe, long_edge);
+    let state = match &base {
+        Some(Base::File(p)) if Some(p.clone()) == crate::denoise::half_file(photo) => "half",
+        Some(Base::File(p)) if Some(p.clone()) == crate::denoise::view_file(photo) => "view",
+        Some(_) => "full",
+        None if crate::denoise::amount(recipe) == 0.0 => "off",
+        None if photo.kind != "raw" => "unsupported",
+        None => "pending",
+    };
+    let img = render_with_base(
+        photo,
+        recipe,
+        long_edge,
+        masks_for(lib, photo, recipe),
+        Primaries::Srgb,
+        base,
+    )?;
+    Ok((img, state))
+}
+
+fn render_with_base(
+    photo: &Photo,
+    recipe: &Recipe,
+    long_edge: Option<usize>,
+    analysis: Option<Arc<Analysis>>,
+    primaries: Primaries,
+    base: Option<Base>,
+) -> Result<RgbImage> {
+    let mut img = develop_photo(photo, recipe, long_edge, analysis, primaries, base)?;
     crate::heal::apply(&mut img, &recipe.spots);
     let mut img = crate::geometry::apply(img, &recipe.crop);
     crate::effects::post_crop(&mut img, &recipe.render_adjust());
@@ -121,7 +174,7 @@ fn develop_photo(
     long_edge: Option<usize>,
     analysis: Option<Arc<Analysis>>,
     primaries: Primaries,
-    held: Option<crate::denoise::Held>,
+    base: Option<Base>,
 ) -> Result<RgbImage> {
     let path = Path::new(&photo.path);
     if !path.exists() {
@@ -134,11 +187,7 @@ fn develop_photo(
         "raw" => {
             // AI Denoise: blend the denoised base in once it exists (crate::denoise).
             let amount = crate::denoise::amount(recipe);
-            let base = match held {
-                Some(h) => Some(Base::Held(h)),
-                None => crate::denoise::ready(photo).map(Base::File),
-            }
-            .filter(|_| amount > 0.0);
+            let base = base.filter(|_| amount > 0.0);
             match long_edge
                 .map(|e| demosaiced(path, e))
                 .transpose()?
@@ -254,7 +303,7 @@ fn blended(d: &Demosaiced, den: &[f32], amount: f32) -> Result<Demosaiced> {
         )));
     }
     let mut rgb = d.rgb.clone();
-    crate::denoise::blend(&mut rgb, den, amount);
+    crate::denoise::blend_detail(&mut rgb, den, d.width, amount);
     Ok(Demosaiced {
         rgb,
         width: d.width,

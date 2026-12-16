@@ -110,23 +110,12 @@ export function MeterLine() {
   if (!m) return null;
   const a = ai(m.now);
   const on = busy(a);
-  const f = metric(m);
-  const series = m.history.slice(-90).map((p) => f(ai(p)));
+  const label = on ? `AI is using ${shareOfMac(a.cpu_pct, a.gpu_pct, CORES)}% of the Mac` : 'AI idle';
   return (
     <MeterPanel m={m} open={open} onOpenChange={setOpen}>
-      <button className={`meter-line ${on ? 'on' : ''}`} data-testid="meter" title="What the AI is using on this Mac">
-        <Gauge size={12} className="meter-icon" />
-        {on ? (
-          // One number a person can read (Greg, 2026-11-29); the title and the panel keep the parts.
-          <span className="meter-nums" title={`The busier of the processor and the graphics chip. Processor ${pct(a.cpu_pct / CORES)} of ${CORES} cores · ${a.gpu_pct != null ? `graphics ${pct(a.gpu_pct)} · ` : ''}${gb(a.mem_bytes)} of memory`}>
-            AI is using <span className="mono">{shareOfMac(a.cpu_pct, a.gpu_pct, CORES)}%</span> of the Mac
-          </span>
-        ) : (
-          <span className="mono meter-nums faint">AI idle{a.mem_bytes > 0 ? ` · ${gb(a.mem_bytes)} loaded` : ''}</span>
-        )}
-        <span className="grow" />
-        {/* A flat line at zero read as a full orange progress bar beside "AI idle" (2026-11-30). */}
-        {series.some((v) => v >= 1) && <Spark values={series} max={Math.max(...series, 50)} w={28} h={12} />}
+      <button className={`meter-line ${on ? 'on' : ''}`} data-testid="meter"
+        aria-label="AI usage" title={`${label} · ${gb(a.mem_bytes)} of memory`}>
+        <Gauge size={13} className="meter-icon" />
       </button>
     </MeterPanel>
   );

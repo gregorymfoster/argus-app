@@ -34,7 +34,7 @@ export function StatusFoot({ className = '', children }: { className?: string; c
 }
 
 /** One running piece of work: icon, label, done of total, a short bar and time left. */
-function Work({ q, icon, label, done, total, eta_s, testid, title, more }: { q: QueueStatus; icon: ReactNode; label: string; done?: number; total?: number; eta_s?: number | null; testid: string; title?: string; more?: number }) {
+function Work({ q, icon, label, done, total, eta_s, testid, title }: { q: QueueStatus; icon: ReactNode; label: string; done?: number; total?: number; eta_s?: number | null; testid: string; title?: string }) {
   const left = eta(eta_s ?? null);
   const sized = total != null && total > 0;
   return (
@@ -53,7 +53,6 @@ function Work({ q, icon, label, done, total, eta_s, testid, title, more }: { q: 
           </span>
         )}
         {left && <span className="sb-eta">{left}</span>}
-        {more ? <span className="sb-more">+{more} queued</span> : null}
       </button>
     </QueuePopover>
   );
@@ -100,18 +99,21 @@ function WorkItems() {
     ]);
   }
   // Import, Export, Apple Photos, an AI cull or Auto: the same list Work mode's Running shows.
-  for (const w of running) items.push([w.key, <Work q={q} icon={runningIcon(w.kind, 12, `sb-icon${w.kind === 'import' ? '' : ' on'}`)} label={w.kind === 'export' ? 'Exporting' : w.label} done={w.done} total={w.total} eta_s={w.eta_s} testid={w.testid} title={w.detail ? `${w.label} · ${w.detail}` : undefined} />]);
+  const primary = running.find(w => w.kind === 'export' || w.kind === 'import') ?? running[0];
+  if (primary) {
+    const w = primary;
+    items.unshift([w.key, <Work q={q} icon={runningIcon(w.kind, 12, `sb-icon${w.kind === 'import' ? '' : ' on'}`)} label={w.kind === 'export' ? 'Exporting' : w.label} done={w.done} total={w.total} eta_s={w.eta_s} testid={w.testid} title={w.detail ? `${w.label} · ${w.detail}` : undefined} />]);
+  }
   // The Queue (Suggestions, culls, previews, Keywords): only while it has something to say.
-  const r = q.running;
+  const r = q.failed ? null : q.running;
   // While Prepare runs its line stands for the Queue's.
-  if (!items.some(([k]) => k === 'prepare') && (r || q.queued > 0 || q.failed > 0)) {
-    const label = q.paused ? 'Background work paused' : r ? r.label : q.queued ? queueLine(q) : `${q.failed} failed, open to retry`;
-    const more = r || q.paused ? q.queued : 0;
-    items.push(['queue', <Work q={q} icon={<Sparkles size={12} className="sb-icon" />} label={label} done={r?.done} total={r && r.total > 0 ? r.total : undefined} eta_s={r && !r.waiting && !q.paused ? q.eta_s : null} more={more} testid="queue-progress" title={r?.waiting ? `Waiting: ${plain(r.waiting)}` : 'Background work'} />]);
+  if (q.failed > 0 || (!primary && !items.some(([k]) => k === 'prepare') && (r || q.queued > 0))) {
+    const label = q.failed ? `${q.failed} failed, open to retry` : q.paused ? 'Background work paused' : r ? r.label : queueLine(q);
+    items.push(['queue', <Work q={q} icon={<Sparkles size={12} className="sb-icon" />} label={label} done={r?.done} total={r && r.total > 0 ? r.total : undefined} eta_s={r && !r.waiting && !q.paused ? q.eta_s : null} testid="queue-progress" title={r?.waiting ? `Waiting: ${plain(r.waiting)}` : 'Background work'} />]);
   }
   return (
     <>
-      {items.map(([key, node]) => (
+      {items.filter(([key]) => !primary || key !== 'prepare').map(([key, node]) => (
         <Fragment key={key}>
           <span className="sb-sep" />
           {node}

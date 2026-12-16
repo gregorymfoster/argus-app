@@ -230,34 +230,37 @@ impl Model {
             vu + rho * ve * (-dist(&z[a], &z[b]) / (2.0 * length * length)).exp()
                 + if a == b { (1.0 - rho) * ve } else { 0.0 }
         };
-        let left = |chosen: &[usize]| -> f64 {
-            let css: Vec<Vec<f64>> = chosen
-                .iter()
-                .map(|&a| chosen.iter().map(|&b| cov(a, b)).collect())
-                .collect();
-            (0..n)
-                .map(|i| {
-                    let c: Vec<f64> = chosen.iter().map(|&a| cov(i, a)).collect();
-                    let w = solve(css.clone(), c.clone());
-                    cov(i, i) - c.iter().zip(&w).map(|(p, q)| p * q).sum::<f64>()
-                })
-                .sum()
-        };
-        let mut chosen: Vec<usize> = edited.to_vec();
+        // Conditioning on one frame drops trace(K) by ||K[:,i]||² / K[i,i].
+        // Reuse the columns already chosen instead of solving a fresh linear
+        // system for every pair of Photos. Memory stays O(n * number chosen).
+        let mut columns: Vec<Vec<f64>> = Vec::new();
         let mut out = Vec::new();
-        while out.len() < k {
-            let best = free
-                .iter()
-                .copied()
-                .filter(|i| !out.contains(i))
-                .map(|i| {
-                    let mut s = chosen.clone();
-                    s.push(i);
-                    (left(&s), i)
-                })
-                .min_by(|a, b| a.0.total_cmp(&b.0));
-            let Some((_, i)) = best else { break };
-            chosen.push(i);
+        for step in 0..edited.len() + k {
+            let column = |i: usize| {
+                let residual =
+                    |j: usize| cov(i, j) - columns.iter().map(|c| c[i] * c[j]).sum::<f64>();
+                let scale = residual(i).max(1e-10).sqrt();
+                (0..n).map(|j| residual(j) / scale).collect::<Vec<_>>()
+            };
+            if let Some(&i) = edited.get(step) {
+                columns.push(column(i));
+                continue;
+            }
+            let mut best = None;
+            let mut gain = f64::NEG_INFINITY;
+            for &i in &free {
+                if out.contains(&i) {
+                    continue;
+                }
+                let c = column(i);
+                let g = c.iter().map(|v| v * v).sum();
+                if g > gain {
+                    best = Some((i, c));
+                    gain = g;
+                }
+            }
+            let Some((i, c)) = best else { break };
+            columns.push(c);
             out.push(i);
         }
         out
@@ -271,19 +274,48 @@ pub fn suggest_heroes(
     lib: &Library,
     shoot: crate::library::ShootId,
     k: usize,
+    selection: Option<&[crate::library::PhotoId]>,
+    preview_only: bool,
 ) -> Result<(Vec<Photo>, usize)> {
     let mut photos = Vec::new();
     let mut facts = Vec::new();
     let mut edited = Vec::new();
+    let selected = selection.map(|ids| {
+        ids.iter()
+            .copied()
+            .collect::<std::collections::HashSet<_>>()
+    });
     for p in lib.list_photos(&crate::library::PhotoFilter {
         shoot: Some(shoot),
         verdict: None,
     })? {
-        if p.kind != "raw" || p.verdict == crate::library::Verdict::Reject {
+        if selected.as_ref().is_some_and(|s| !s.contains(&p.id))
+            || p.kind != "raw"
+            || p.verdict == crate::library::Verdict::Reject
+        {
             continue;
         }
-        let Ok((f, _)) = measure(lib, &p) else {
-            continue;
+        let f = if preview_only {
+            let Ok(preview) = crate::render::open_preview(&p) else {
+                continue;
+            };
+            let rgb = preview.thumbnail(144, 144).to_rgb8();
+            // Auto is deliberately constant across previews. Its dimensions
+            // cancel when comparing distances between these frames.
+            crate::edit_head::facts(
+                &crate::RgbImage {
+                    width: rgb.width() as usize,
+                    height: rgb.height() as usize,
+                    data: rgb.into_raw(),
+                },
+                &Adjust::default(),
+                None,
+            )
+        } else {
+            let Ok((f, _)) = measure(lib, &p) else {
+                continue;
+            };
+            f
         };
         if matches!(lib.read_recipe(p.id)?, Some(v) if v.author == Author::Person) {
             edited.push(photos.len());
@@ -472,7 +504,10 @@ pub fn sliders_from(
 pub fn matched(facts: &[(String, f64)], auto: &Adjust, samples: &[Sample], smart: bool) -> Adjust {
     let off = Model::shipped().offset_with(facts, samples, smart);
     let a = crate::edit_head::sliders(auto);
-    let v: [f64; 9] = std::array::from_fn(|j| a[j] + off[j]);
+    let mut v: [f64; 9] = std::array::from_fn(|j| a[j] + off[j]);
+    if smart {
+        protect_light(facts, &mut v);
+    }
     let r = |x: f64| x.round();
     Adjust {
         exposure: (v[0] * 20.0).round() / 20.0,
@@ -489,9 +524,60 @@ pub fn matched(facts: &[(String, f64)], auto: &Adjust, samples: &[Sample], smart
     .clamped()
 }
 
+fn fact(facts: &[(String, f64)], name: &str) -> f64 {
+    facts
+        .iter()
+        .find(|(k, _)| k == name)
+        .map_or(0., |(_, v)| *v)
+}
+
+pub(crate) fn review_light(f: &[(String, f64)]) -> Option<&'static str> {
+    if fact(f, "clip_hi") > 0.04 {
+        Some("bright highlights")
+    } else if fact(f, "face_area") > 0.012 && fact(f, "face_l") < -10. {
+        Some("shaded face")
+    } else if fact(f, "a_mean").hypot(fact(f, "b_mean")) > 23. {
+        Some("colored light")
+    } else {
+        None
+    }
+}
+
+// Corrections are small and continuous. Allow some fill only when the
+// highlights have room. Avoid steering stage lighting toward neutral gray.
+fn protect_light(f: &[(String, f64)], v: &mut [f64; 9]) {
+    let clip = ((fact(f, "clip_hi") - 0.01) / 0.055).clamp(0., 1.);
+    let cast = ((fact(f, "a_mean").hypot(fact(f, "b_mean")) - 16.) / 18.).clamp(0., 1.);
+    let shade = ((-fact(f, "face_l") - 6.) / 12.).clamp(0., 1.)
+        * (fact(f, "face_area") / 0.025).clamp(0., 1.);
+    v[0] += 0.2 * shade * (1. - clip);
+    v[2] -= clip * 12.;
+    v[4] -= clip * 6.;
+    v[3] += 4. * shade * clip;
+    v[6] *= 1. - 0.55 * cast;
+    v[7] *= 1. - 0.55 * cast;
+    v[8] -= v[8].max(0.) * 0.4 * cast;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn protect_faces_colored_light_and_highlights() {
+        let mut v = [0., 0., 0., 0., 0., 0., 18., -14., 12.];
+        let mut facts = vec![
+            ("face_area".to_string(), 0.04),
+            ("face_l".to_string(), -18.),
+            ("a_mean".to_string(), 32.),
+        ];
+        protect_light(&facts, &mut v);
+        assert!(v[0] > 0. && v[0] <= 0.2 && v[6] < 18. && v[7] > -14.);
+        facts.push(("clip_hi".into(), 0.1));
+        v[0] = 0.;
+        protect_light(&facts, &mut v);
+        assert!(v[0] <= 0. && v[2] < 0. && v[4] < 0.);
+    }
 
     #[test]
     fn heroes_start_typical_then_cover_the_odd_scenes() {

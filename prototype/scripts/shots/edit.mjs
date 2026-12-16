@@ -66,8 +66,7 @@ await check('smoke-edit-cull', async () => {
   await p.keyboard.press('z');
   await p.getByText(/Picked .*⌘Z undoes it/).first().waitFor({ timeout: 3000 });
   await p.getByTestId('pick-row-p15').waitFor({ timeout: 3000 });
-  // A frame in the filmstrip has the same menu.
-  await p.locator('[data-testid^="film-"]').first().click({ button: 'right' });
+  await p.locator('[data-testid^="pick-row-"]:visible, [data-testid^="film-"]:visible').first().click({ button: 'right' });
   await p.getByTestId('flag-menu-pick').waitFor({ timeout: 3000 });
   await p.keyboard.press('Escape');
   await ctx.close();
@@ -102,6 +101,7 @@ await check('smoke-edit-v2-recommended-fixes-people-crop', async () => {
   if ((await temp()) !== t0 + 12) throw new Error(`Warm film should add 12 to temp ${t0}, got ${await temp()}`);
   await applyPresetTab(p, 'natural', 'Essentials');
   if ((await temp()) !== t0) throw new Error(`switching Looks left temp ${await temp()}, was ${t0}`);
+  if (await p.getByTestId('edit-helpers').getAttribute('aria-expanded') === 'false') await p.getByTestId('edit-helpers').click();
   await p.getByTestId('fix-shadows').click();
   if ((await p.getByTestId('fix-shadows').getAttribute('aria-pressed')) !== 'true') throw new Error('Lift shadows did not turn on');
   await p.getByTestId('fix-shadows').click();
@@ -269,7 +269,11 @@ await check('smoke-history-restore-and-undo', async () => {
   const lowered = await val();
   await p.getByRole('tab', { name: 'History' }).click();
   const versions = p.locator('button.version');
+  const before = await versions.count();
   await versions.last().click();
+  await p.getByTestId('version-preview').waitFor();
+  if (await versions.count() !== before) throw new Error('preview wrote a Version');
+  await p.getByTestId('restore-version').click();
   await settled(p, 200, async () => {
     if (!/Restored v1/.test((await versions.first().textContent()) ?? '')) throw new Error('the newest Version is not "Restored v1"');
   });
@@ -286,6 +290,7 @@ await check('smoke-history-restore-and-undo', async () => {
 
 await check('smoke-suggestions-preview-accept-undo', async () => {
   const { p, ctx } = await page('#/edit/p15');
+  if (await p.getByTestId('edit-helpers').getAttribute('aria-expanded') === 'false') await p.getByTestId('edit-helpers').click();
   const takes = await p.locator('[data-testid="take"]').count();
   if (takes < 3) throw new Error(`expected your edit plus takes, got ${takes}`);
   await p.keyboard.press('Tab');

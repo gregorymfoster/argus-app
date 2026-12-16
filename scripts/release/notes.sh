@@ -19,7 +19,7 @@ SHOTS="https://raw.githubusercontent.com/$RELEASE_REPO/main/screenshots"
 cat <<MD
 ![Argus](https://raw.githubusercontent.com/gregorymfoster/argus-app/main/prototype/src/assets/brand/hero-wide.webp)
 
-Argus is a photo editor for the Mac that culls and edits a whole shoot with an AI model running on your own computer. Your photos stay on your Mac.
+Argus can cull and edit a whole shoot with an AI model running on your Mac. If you connect an external assistant, it can request previews from your Library.
 
 ![Argus showing a shoot of 34 photos, each rated with stars by the AI cull]($SHOTS/grid.jpg)
 

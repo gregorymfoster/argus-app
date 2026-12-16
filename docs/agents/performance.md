@@ -98,3 +98,13 @@ Now a base is cached by inode (a base is only replaced by a rename), and `denois
 - One Library connection per process. Each command opens SQLite, sets pragmas and checks the schema (0.47 ms, about 70% of a cheap call like `list_jobs`). A pooled connection would halve idle engine time; it needs care around `migrate` and long writers (ADR 0009).
 - Code splitting. The UI ships 886 KB of JS in one chunk; Edit, Look, Settings and the Agent panel could load on first use. Startup is already under a second from local files, so this mostly saves parse time and memory.
 - Smaller `photos` rows. 546 bytes per Photo (1,000 Photos: 546 KB, 11 ms); dropping fields the grid doesn't read would trim All photos on big Libraries.
+
+## Mac review check, December 12, 2026
+
+Run `node scripts/review.mjs` in `prototype` with a fast CLI built. It uses two disposable Shoots, a simulated clipboard and a second client. It checks the order of a pair returned from a 95-Photo selection, a concurrent save, History preview and handle placement in WebKit. The handle check uses a 600 px box at 150% zoom, all four turns and a 7° straighten.
+
+For the RAW benchmark, use `node scripts/drag-latency.mjs --browser webkit --raws DIR --recipe FILE --card DIR --drags 10`. Use two RAWs with the test frame first in filename order. Pass a folder containing its Denoise base with `--bases DIR` to exercise the cache. The output under `out/perf` includes process RSS for the engine only. The card imports once, so only drags during that interval see contention.
+
+To compare Export, I used six 61 MP RAWs, five plain and one cropped with four Masks and a full Denoise base. I rendered the same 1600 px JPEGs with two concurrent per-Photo calls and with the engine loop, alternating order after a warm-up. The old call pattern took 1.46 and 2.63 seconds. The engine loop took 1.74 and 1.95 seconds. Every filename and byte matched. Two trials tell us little about sustained throughput. A separate cold run without full bases was stopped during Denoise and is excluded.
+
+The first Import fix released SQLite between batches, but under parallel tests a stream of small JPEGs kept reacquiring the writer. Foreground Queue and Verdict write pairs hit 493 ms at the 95th percentile. Import now publishes the first Photo and then gathers up to 16 arrivals for at most 16 ms outside SQLite. In a focused 110-JPEG run, the first Photo appeared after 9 ms and Import finished in 95 ms. The slowest of eight foreground pairs took 0.5 ms. This is a small synthetic sample. See `importing_a_card_leaves_room_for_foreground_writes` for the fixture.

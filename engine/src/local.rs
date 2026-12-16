@@ -37,11 +37,6 @@ pub fn finish(
         .par_chunks(3)
         .flat_map_iter(|p| base_fin.px([p[0], p[1], p[2]]))
         .collect();
-    let guide: Vec<f32> = out
-        .par_chunks(3)
-        .map(|p| (LUMA[0] * p[0] + LUMA[1] * p[1] + LUMA[2] * p[2]).clamp(0.0, 1.0))
-        .collect();
-
     // Each local with its Amount (Lightroom's, 0..2 here): how much of the adjusted render
     // the Mask lets through, so 150% pushes past the sliders the way Lightroom's does.
     let mut locals: Vec<(Mask, Adjust, f32)> = Vec::new();
@@ -91,6 +86,20 @@ pub fn finish(
             .iter()
             .any(|x| matches!(x.shape, Shape::Color { .. }))
     });
+    let wants_guide = wants_ai
+        || locals.iter().any(|(m, _, _)| {
+            m.all()
+                .iter()
+                .any(|x| matches!(x.shape, Shape::Luminance { .. }))
+        });
+    let guide: Vec<f32> = if wants_guide {
+        out.par_chunks(3)
+            .map(|p| (LUMA[0] * p[0] + LUMA[1] * p[1] + LUMA[2] * p[2]).clamp(0.0, 1.0))
+            .collect()
+    } else {
+        Vec::new()
+    };
+
     let base_rgb = wants_rgb.then(|| out.clone());
     let canvas = Canvas {
         width: w,
@@ -101,9 +110,10 @@ pub fn finish(
     };
 
     let n = w * h;
-    let mut skin = vec![0f32; n];
-    let mut eyes = vec![0f32; n];
-    let mut teeth = vec![0f32; n];
+    let plane = |needed| if needed { vec![0f32; n] } else { Vec::new() };
+    let mut skin = plane(g.skin > 0.0 || locals.iter().any(|(_, a, _)| a.skin > 0.0));
+    let mut eyes = plane(g.eyes > 0.0 || locals.iter().any(|(_, a, _)| a.eyes > 0.0));
+    let mut teeth = plane(g.teeth > 0.0 || locals.iter().any(|(_, a, _)| a.teeth > 0.0));
     let add = |dst: &mut [f32], src: &[f32], k: f32| {
         dst.par_iter_mut().zip(src).for_each(|(d, s)| *d += s * k);
     };
@@ -113,6 +123,34 @@ pub fn finish(
         (g.teeth > 0.0 || locals.iter().any(|(_, a, _)| a.teeth > 0.0)).then(|| canvas.mouths());
 
     for (mask, delta, amount) in &locals {
+        let effects = crate::effects::local_part(delta);
+        if effects.is_none() && delta.skin <= 0.0 && delta.eyes <= 0.0 && delta.teeth <= 0.0 {
+            if let Some(radial) = crate::masks::Radial::simple(mask) {
+                if delta.is_tonally_neutral() || *amount == 0.0 {
+                    continue;
+                }
+                let fin = Finish::new(matrix, look, &global.plus(delta).clamped());
+                let (xs, ys) = radial.bounds(w, h);
+                out[ys.start * w * 3..ys.end * w * 3]
+                    .par_chunks_mut(3 * w)
+                    .enumerate()
+                    .for_each(|(row, pixels)| {
+                        let y = row + ys.start;
+                        for x in xs.clone() {
+                            let k = radial.weight(x, y, w, h) * amount;
+                            if k > 1e-3 {
+                                let j = (y * w + x) * 3;
+                                let t = fin.px([cam[j], cam[j + 1], cam[j + 2]]);
+                                for i in 0..3 {
+                                    let channel = &mut pixels[3 * x + i];
+                                    *channel += (t[i] - *channel) * k;
+                                }
+                            }
+                        }
+                    });
+                continue;
+            }
+        }
         let weight = match canvas.plane(mask) {
             Ok(mut p) => {
                 if *amount != 1.0 {
@@ -139,7 +177,7 @@ pub fn finish(
                     }
                 });
         }
-        if let Some(fx) = crate::effects::local_part(delta) {
+        if let Some(fx) = effects {
             let mut e = out.clone();
             crate::effects::apply(&mut e, w, h, &fx, scale);
             out.par_chunks_mut(3)

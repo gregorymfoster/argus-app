@@ -349,6 +349,8 @@ pub(super) fn execute(tools: &Tools, job: &Job, compute: Compute) -> Result<Valu
             #[derive(Deserialize)]
             struct A {
                 place: String,
+                #[serde(rename = "import_run")]
+                _import_run: Option<i64>,
                 shoot_id: Option<ShootId>,
                 #[serde(default)]
                 verify: bool,
@@ -412,11 +414,21 @@ pub(super) fn execute(tools: &Tools, job: &Job, compute: Compute) -> Result<Valu
             };
             let id = job.id;
             const MB: u64 = 1 << 20;
+            if let Some(focus) = job.args["near"].as_i64() {
+                if ids.len() != 1 || !lib.room_for_pick(focus, ids[0])? {
+                    return Ok(json!({"moved":0,"done":true}));
+                }
+            }
             let free = job.kind == "free_up_space";
             let report = if free {
-                lib.free_up_space(&ids, Some(BACKUP_SLICE), &|done, total| {
-                    let _ = progress.job_progress(id, done as i64, total as i64);
-                })?
+                lib.free_originals(
+                    &ids,
+                    Some(BACKUP_SLICE),
+                    &|done, total| {
+                        let _ = progress.job_progress(id, done as i64, total as i64);
+                    },
+                    job.args["auto"] == true,
+                )?
             } else {
                 lib.download_originals(&ids, Some(BACKUP_SLICE), &|done, total| {
                     let _ = progress.job_progress(
@@ -616,7 +628,10 @@ pub(super) fn execute(tools: &Tools, job: &Job, compute: Compute) -> Result<Valu
             #[derive(Deserialize)]
             struct A {
                 photo_id: PhotoId,
-                /// The half-size base, with the full one (`denoise_full`) queued behind it.
+                /// Which base a `denoise` job makes ([`Size::name`]); the full one without it.
+                #[serde(default)]
+                size: Option<String>,
+                /// The half-size base: how jobs queued before 2026-12-15 asked for it.
                 #[serde(default)]
                 half: bool,
                 #[serde(default)]
@@ -635,13 +650,19 @@ pub(super) fn execute(tools: &Tools, job: &Job, compute: Compute) -> Result<Valu
                 .map(|v| Recipe::from_value(&v.recipe))
                 .transpose()?
                 .unwrap_or_default();
-            let size = if a.half && job.kind == "denoise" {
-                Size::Half
-            } else {
-                Size::Full
+            let size = match a.size.as_deref() {
+                _ if job.kind != "denoise" => Size::Full,
+                Some(name) => Size::parse(name)
+                    .ok_or_else(|| Error(format!("denoise: unknown size {name:?}")))?,
+                None if a.half => Size::Half,
+                None => Size::Full,
             };
+            // A bigger base serves wherever a smaller one would.
             let made_already = match size {
-                Size::Half => crate::denoise::ready(&photo),
+                Size::View => crate::denoise::ready(&photo),
+                Size::Half => crate::denoise::half_file(&photo)
+                    .filter(|f| f.is_file())
+                    .or_else(|| crate::denoise::full_ready(&photo)),
                 Size::Full => crate::denoise::full_ready(&photo),
             };
             if made_already.is_some() {
@@ -649,31 +670,37 @@ pub(super) fn execute(tools: &Tools, job: &Job, compute: Compute) -> Result<Valu
             }
             // A Pick's precompute: only for a frame noisy enough to want Denoise, still a Pick.
             // Otherwise: undone or turned off since it was queued, nothing to do.
-            if a.precompute && !crate::denoise::wants_precompute(&lib, &photo, &recipe, a.keeper)? {
+            // Prefetch never recalls a RAW. An explicit open can promote a
+            // pending Prepare job even after its Photo stopped being a Pick.
+            let ahead = a.precompute && job.priority < crate::denoise::PRIORITY_FULL_OPEN;
+            let requested = !ahead && crate::denoise::amount(&recipe) > 0.0;
+            if !requested && photo.original() == crate::library::Original::InDrive {
+                return Ok(json!({"photo_id":a.photo_id,"skipped":"original in Drive"}));
+            }
+            if a.precompute
+                && !requested
+                && !crate::denoise::wants_precompute(&lib, &photo, &recipe, a.keeper)?
+            {
                 return Ok(
                     json!({ "photo_id": a.photo_id, "skipped": "clean frame or no longer a Pick" }),
                 );
             }
-            // A likely keeper that isn't a Pick gets only its half-size base made ahead: that
-            // covers every view up to half size, and the full one (~78 s, ~300 MB) is made when
+            // A likely keeper that isn't a Pick gets only its view-size base made ahead: that
+            // covers the Edit view at Fit, and the full one (~78 s, ~300 MB) is made when
             // the person opens it at 1:1 or exports it (2026-11-29). Picks keep both.
-            if a.precompute
+            if ahead
                 && a.keeper
                 && size == Size::Full
-                && job.priority < crate::denoise::PRIORITY_FULL_OPEN
                 && photo.verdict != crate::library::Verdict::Pick
             {
                 return Ok(
                     json!({ "photo_id": a.photo_id, "skipped": "full size waits for 1:1 or export" }),
                 );
             }
-            if a.precompute
-                && job.priority < crate::denoise::PRIORITY_FULL_OPEN
-                && !crate::denoise::make_room_to_precompute(tools.library(), size)?
-            {
+            if ahead && !crate::denoise::make_room(tools.library(), size, job.priority)? {
                 return Ok(json!({ "photo_id": a.photo_id, "skipped": "denoise cache full" }));
             }
-            if !a.precompute && crate::denoise::amount(&recipe) == 0.0 {
+            if !a.precompute && !requested {
                 return Ok(json!({ "photo_id": a.photo_id, "skipped": "Denoise is off" }));
             }
             let focused = crate::denoise::focused(&lib)?
@@ -685,7 +712,7 @@ pub(super) fn execute(tools: &Tools, job: &Job, compute: Compute) -> Result<Valu
             let task = crate::progress::here();
             // Made ahead with nobody waiting: on Core ML or not at all. Minutes of every core
             // on the CPU are for a base someone asked for.
-            let or = if a.precompute && job.priority < crate::denoise::PRIORITY_FULL_OPEN {
+            let or = if ahead {
                 crate::denoise::IfCoreMlFails::GiveUp
             } else {
                 crate::denoise::IfCoreMlFails::UseCpu
@@ -720,12 +747,12 @@ pub(super) fn execute(tools: &Tools, job: &Job, compute: Compute) -> Result<Valu
                 .chain(focused)
                 .collect();
             let dropped = crate::denoise::evict(tools.library(), crate::denoise::CACHE_CAP, &keep)?;
-            if size == Size::Half {
+            if size != Size::Full {
                 // Made ahead, the full-size base follows as the last thing an idle Mac does
-                // (only a Pick's is made). Asked for by the person, the half-size base covers
-                // the Edit view; the full one waits for a zoom past half size or an export
+                // (only a Pick's is made). Asked for by the person, the view-size base covers
+                // the Edit view; bigger ones wait for a zoom or an export
                 // (crate::denoise::queue_full_for_view).
-                if a.precompute {
+                if ahead && photo.verdict == crate::library::Verdict::Pick {
                     let mut lib = Library::open(tools.library())?;
                     crate::denoise::queue_full(
                         &mut lib,
@@ -736,7 +763,8 @@ pub(super) fn execute(tools: &Tools, job: &Job, compute: Compute) -> Result<Valu
                     )?;
                 }
             } else if let Some(half) = crate::denoise::half_file(&photo) {
-                // The full base covers every size: the half one has done its job. (An export
+                // The full base covers every zoom: the half one has done its job. The view
+                // one stays, 9 MB that the Edit view at Fit keeps rendering from. (An export
                 // that makes a full base for itself drops it after, so it leaves the half.)
                 let _ = std::fs::remove_file(half);
             }
@@ -771,75 +799,157 @@ pub(super) fn args<T: serde::de::DeserializeOwned>(job: &Job) -> Result<T> {
 
 /// Send exported files to Apple Photos or Google Photos, [`SEND_SLICE`] at a time.
 fn send_photos(tools: &Tools, job: &Job) -> Result<Value> {
-    #[derive(Deserialize)]
-    struct A {
-        to: String,
-        paths: Vec<PathBuf>,
-        album: Option<String>,
-    }
-    let a: A = args(job)?;
-    let lib = Library::open(tools.library())?;
-    let progress = Library::open(tools.library())?;
-    let id = job.id;
-    let until = std::time::Instant::now() + SEND_SLICE;
-    let total = a.paths.len();
-    let _ = progress.job_progress(id, 0, total as i64);
-    let (report, left) = match a.to.as_str() {
-        "google_photos" => {
-            let c = crate::google_photos::Config::from_env();
-            let (sent, left) = crate::google_photos::send(
-                &c,
-                &lib,
-                &a.paths,
-                a.album.as_deref(),
-                Some(until),
-                &|done, total| {
-                    let _ = progress.job_progress(id, done as i64, total as i64);
-                },
-            )?;
-            if sent.sent == 0 && !sent.failed.is_empty() {
-                return Err(Error(format!(
-                    "Google Photos took none of the files: {}",
-                    sent.failed[0].1
-                )));
-            }
-            (serde_json::to_value(&sent).unwrap_or_default(), left)
+    let mut lib = Library::open(tools.library())?;
+    let send_lib = Library::open(tools.library())?;
+    let album = job.args["album"].as_str();
+    deliver(&mut lib, job, |paths| match job.args["to"].as_str() {
+        Some("apple_photos") => {
+            crate::export::add_to_apple_photos(paths, album)?;
+            Ok(Default::default())
         }
-        "apple_photos" => {
-            // Photos imports a few files per AppleScript call, so the bar moves.
-            const CHUNK: usize = 20;
-            let mut done = 0;
-            let mut left = Vec::new();
-            for chunk in a.paths.chunks(CHUNK) {
-                if done > 0 && std::time::Instant::now() > until {
-                    left = a.paths[done..].to_vec();
-                    break;
-                }
-                crate::export::add_to_apple_photos(chunk, a.album.as_deref())?;
-                done += chunk.len();
-                let _ = progress.job_progress(id, done as i64, total as i64);
-            }
-            (json!({ "sent": done, "album": a.album }), left)
+        Some("google_photos") => {
+            let config = crate::google_photos::Config::from_env();
+            let (result, _) =
+                crate::google_photos::send(&config, &send_lib, paths, album, None, &|_, _| {})?;
+            Ok(result)
         }
-        other => return Err(Error(format!("send_photos: unknown app {other:?}"))),
+        _ => Err(Error("Unknown Photos destination".into())),
+    })
+}
+
+/// An interrupted external call is ambiguous. A confirmed chunk is never
+/// repeated, even if the process dies just before the job is marked done.
+fn deliver(
+    lib: &mut Library,
+    job: &Job,
+    mut send: impl FnMut(&[PathBuf]) -> Result<crate::google_photos::Sent>,
+) -> Result<Value> {
+    let mut args = job.args.clone();
+    let mut paths: Vec<PathBuf> =
+        serde_json::from_value(args.get("remaining").unwrap_or(&args["paths"]).clone())
+            .map_err(|e| Error(e.to_string()))?;
+    let total = args["paths"].as_array().map_or(0, Vec::len);
+    let uncertain = || {
+        Error(format!("Check the destination before retrying. In Work, mark the files that arrived for delivery {}.", job.id))
     };
-    if !left.is_empty() {
-        let mut lib = lib;
-        let mut next = job.args.clone();
-        next["paths"] = json!(left);
-        enqueue(
-            &mut lib,
-            "send_photos",
-            &next,
-            Some(job.priority),
-            Some(&format!("send-rest:{}", job.id)),
-        )?;
+    if args["uncertain"].is_array() {
+        return Err(uncertain());
     }
-    Ok(report)
+    let until = std::time::Instant::now() + SEND_SLICE;
+    while !paths.is_empty() {
+        let n = paths.len().min(20);
+        let chunk = &paths[..n];
+        args["remaining"] = json!(paths);
+        args["uncertain"] = json!(chunk);
+        lib.delivery_checkpoint(job.id, &args)?;
+        let receipt = send(chunk).map_err(|e| Error(format!("{e}. {}", uncertain())))?;
+        args["album_id"] = json!(receipt.album_id);
+        let errors = receipt.failed;
+        // Google explicitly names rejected files. Duplicate names make a partial
+        // receipt ambiguous, so ask before offering an automatic retry.
+        let refused = |p: &PathBuf| {
+            errors.iter().any(|(name, _)| {
+                p == std::path::Path::new(name) || p.file_name() == Some(std::ffi::OsStr::new(name))
+            })
+        };
+        if chunk.iter().filter(|p| refused(p)).count() != errors.len() {
+            return Err(uncertain());
+        }
+        let mut remaining = chunk
+            .iter()
+            .filter(|p| refused(p))
+            .cloned()
+            .collect::<Vec<_>>();
+        remaining.extend_from_slice(&paths[n..]);
+        paths = remaining;
+        args["remaining"] = json!(paths);
+        args["uncertain"] = Value::Null;
+        lib.delivery_checkpoint(job.id, &args)?;
+        lib.job_progress(job.id, (total - paths.len()) as i64, total as i64)?;
+        if let Some((name, why)) = errors.first() {
+            return Err(Error(format!(
+                "{name}: {why}. Retry to send the remaining files."
+            )));
+        }
+        if !paths.is_empty() && std::time::Instant::now() >= until {
+            let mut next = args.clone();
+            next["paths"] = json!(paths);
+            args["remaining"] = json!([]);
+            args["continued"] = json!(paths.len());
+            lib.atomic(|lib| {
+                enqueue(
+                    lib,
+                    "send_photos",
+                    &next,
+                    Some(job.priority),
+                    Some(&format!("send-rest:{}", job.id)),
+                )?;
+                lib.delivery_checkpoint(job.id, &args)
+            })?;
+            break;
+        }
+    }
+    Ok(
+        json!({"sent":total.saturating_sub(args["continued"].as_u64().unwrap_or(0) as usize),"album":args["album"],"album_id":args["album_id"],"failed":[]}),
+    )
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn delivery_recovers_after_the_destination_accepted_part_of_a_chunk() {
+        use super::*;
+        let tmp = tempfile::tempdir().unwrap();
+        let mut lib = Library::open(tmp.path()).unwrap();
+        let paths = (0..23).map(|i| format!("{i}.jpg")).collect::<Vec<_>>();
+        let (id, _) = enqueue(
+            &mut lib,
+            "send_photos",
+            &json!({"to":"apple_photos","paths":paths}),
+            None,
+            None,
+        )
+        .unwrap();
+        let job = lib.claim_job().unwrap().unwrap();
+        let mut delivered = Vec::new();
+        let result = deliver(&mut lib, &job, |files| {
+            if files.len() == 20 {
+                delivered.extend_from_slice(files);
+                Ok(Default::default())
+            } else {
+                delivered.push(files[0].clone());
+                Err(Error("Lost response".into()))
+            }
+        });
+        assert!(result.is_err());
+        lib.finish_job(id, Err("quit")).unwrap();
+        lib.retry_failed_jobs().unwrap();
+        let retry = lib.claim_job().unwrap().unwrap();
+        assert!(deliver(&mut lib, &retry, |_| panic!("ambiguous chunk sent twice")).is_err());
+        lib.finish_job(id, Err("uncertain")).unwrap();
+        // An old client must not reconfirm a different chunk, even when
+        // reporting that none of its files arrived.
+        assert!(lib.reconcile_delivery(id, &["19.jpg".into()], &[]).is_err());
+        lib.reconcile_delivery(id, &paths[20..], &["20.jpg".into()])
+            .unwrap();
+        let retry = lib.claim_job().unwrap().unwrap();
+        let report = deliver(&mut lib, &retry, |files| {
+            delivered.extend_from_slice(files);
+            Ok(Default::default())
+        })
+        .unwrap();
+        assert_eq!(report["sent"], 23);
+        assert_eq!(
+            delivered,
+            paths.iter().map(PathBuf::from).collect::<Vec<_>>()
+        );
+        let final_job = lib.job(id).unwrap();
+        assert!(deliver(&mut lib, &final_job, |_| panic!(
+            "confirmed files sent twice"
+        ))
+        .is_ok());
+    }
+
     /// Denoise steps aside while the language model is asked for something, says so on its
     /// task, and goes on when the model is free.
     #[test]

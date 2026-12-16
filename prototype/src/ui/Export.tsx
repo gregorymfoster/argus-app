@@ -2,16 +2,14 @@
 // presets down the left (built in, plus your own), then Location, File naming, Image and
 // Metadata, and a footer saying how much, how long and how much room is left. Export then
 // runs in the background with a progress toast and an ETA, so the dialog never blocks.
-// Live, it calls the engine's `export_photos` one Photo at a time, so progress, the ETA
-// and Stop are exact. With dummy data it pretends.
-
+import { useExportPlan, useExportReview, writeExport, type ExportReview, type ExportScope } from '../data/exportRun';
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { toast } from 'sonner';
 import { useHotkeys } from '@/ui/hotkeys';
 import { FolderOpen, Layers, Plus, X } from 'lucide-react';
 import { LIVE } from '../data/live';
 import { call, pickFolder } from '../data/backend';
-import { BUILT_IN, ColorSpace, Corner, estimate, example, exportArgs, isCustom, KEY, learn, load, matches, pixelsOf, Preset, PRESET_KEYS, PRESETS_KEY, read, Settings, shootFolder, Size, write } from '../data/export';
+import { BUILT_IN, ColorSpace, Corner, summary, estimate, example, isCustom, KEY, load, matches, pixelsOf, Preset, PRESET_KEYS, PRESETS_KEY, read, Settings, shootFolder, Size, write } from '../data/export';
 
 import type { Photo } from '../domain/types';
 import { EMPTY_ART } from './emptyArt';
@@ -86,7 +84,7 @@ function ExportDone() {
 /** The result, once it ends. While it runs it shows with the rest of the background work. */
 function showDone() {
   const r = run!;
-  const title = r.full ? 'Export stopped: the disk is full' : r.cancelled ? 'Export stopped' : r.failed.length ? `Exported with ${r.failed.length} failed` : `Exported ${r.done - r.failed.length}`;
+  const title = r.full ? 'Export stopped: the disk is full' : r.cancelled ? 'Export stopped' : r.failed.length ? `Exported with ${r.failed.length} failed` : `${r.done - r.failed.length} files written`;
   const folder = r.folder;
   toast(title, {
     id: 'export',
@@ -106,7 +104,7 @@ async function reveal(folder: string) {
   }
 }
 
-async function startExport(photos: Photo[], s: Settings) {
+async function startExport(photos: Photo[], s: Settings, expected?: ExportReview, sequenceIds?: number[]) {
   if (run && !run.finished) return;
   stop = false;
   const total = photos.length;
@@ -118,91 +116,32 @@ async function startExport(photos: Photo[], s: Settings) {
   const work = startWork({ id: 'export', kind: 'export', label: `Exporting ${total}`, total, stop: () => (stop = true) });
   update();
   toast.dismiss('export');
-  const paths: string[] = [];
-  // Recorded as it goes, so a quit or crash part way finishes on the next start, from the
-  // Photo it reached and each file written once (Greg, 2026-11-02). A closed lid just
-  // pauses this loop; it carries on at wake.
-  let runId: number | undefined;
-  if (LIVE) {
-    try {
-      const { photo_ids: _, sequence_start: __, ...settings } = exportArgs(s, 0, 1, total);
-      const send = s.format === 'original' ? [] : [...(s.addToPhotos ? ['apple_photos'] : []), ...(s.toGoogle ? ['google_photos'] : [])];
-      runId = (await call<{ run_id: number }>('start_run', { kind: 'export', label: `Exporting ${total}`, args: { photo_ids: photos.map((p) => Number(p.id)), export: settings, ...(send.length ? { send, album: shootFolder() } : {}) } })).run_id;
-    } catch {
-      // An older engine: the Export still runs, just not resumably.
-    }
-  }
-  // Two Photos at a time: one renders while the other encodes and writes (a render uses
-  // every core, the JPEG encoder and the disk only one), and the Queue waits meanwhile.
-  let next = 0;
-  const one = async (i: number) => {
-    const p = photos[i];
-    let full = false;
-    r.current = p.file;
-    update();
-    work.update({ detail: p.file });
-    if (LIVE) {
-      try {
-        const out = await call<{ exported: { path: string; bytes?: number; width?: number; height?: number }[]; failed: { error: string; disk_full?: boolean }[] }>('export_photos', { ...exportArgs(s, Number(p.id), i + 1, total), ...(runId ? { run_id: runId } : {}) });
-        // A full disk would fail every Photo left the same way: stop, and say it once.
-        if (out.failed[0]?.disk_full) {
-          r.full ??= out.failed[0].error;
-          full = true;
-        }
-        else if (out.failed.length) r.failed.push({ file: p.file, error: out.failed[0].error });
-        const x = out.exported[0];
-        if (x?.bytes && x.width && x.height) learn(s, x.bytes, x.width * x.height);
-        const path = x?.path;
-        if (path) paths.push(path);
-        if (path) r.folder = path.slice(0, path.lastIndexOf('/'));
-      } catch (e) {
-        r.failed.push({ file: p.file, error: String((e as Error).message ?? e) });
-      }
-    } else {
-      // Dummy data: a pretend export; checks slow it down to watch it run.
-      await new Promise((res) => setTimeout(res, (window as { __argusExportDelay?: number }).__argusExportDelay ?? 90));
-    }
-    if (!full) r.done += 1;
-    update();
-    work.update({ done: r.done });
-  };
-  const lane = async () => {
-    while (next < total) {
-      if (r.full) return;
-      if (stop) {
-        r.cancelled = true;
-        return;
-      }
-      await one(next++);
-    }
-  };
-  await Promise.all([lane(), lane()]);
-  if (LIVE && paths.length) void call('enqueue_job', { kind: 'learn_edits', args: {}, dedupe_key: 'learn_edits' }).catch(() => {});
-  r.finished = true;
-  r.current = undefined;
-  if (runId) await call('finish_run', { run_id: runId, stopped: r.cancelled || !!r.full }).catch(() => {});
-  update();
-  work.end();
-  showDone();
-  if (LIVE && s.reveal && r.folder && r.done > r.failed.length) void reveal(r.folder);
-  if (s.format === 'original' || r.cancelled) return;
-  const sent = LIVE ? paths : photos.map((p) => p.file);
-  if (s.addToPhotos && sent.length) void sendTo('apple_photos', sent, shootFolder());
-  if (s.toGoogle && sent.length) void sendTo('google_photos', sent, shootFolder());
-}
-
-const APP = { apple_photos: 'Apple Photos', google_photos: 'Google Photos' } as const;
-
-/** Queue the exported files for Apple Photos or Google Photos: the upload runs as a
- *  background job, with its bar in the Status bar and Work mode. */
-async function sendTo(to: keyof typeof APP, paths: string[], album: string) {
-  const id = `export-${to}`;
   try {
-    if (LIVE) await call('send_to_photos', { to, paths, album });
-    toast(`Sending ${paths.length} to ${APP[to]}, album ${album}`, { id, description: 'Runs in the background, see Work (⌘5)', duration: 6000 });
+    const result = await writeExport(photos, s, expected, (done) => {
+      r.done = done;
+      r.current = photos[done]?.file;
+      update();
+      work.update({ done, detail: r.current });
+    }, () => stop, sequenceIds);
+    r.done = result.files.length + result.failed.filter((f) => !f.disk_full).length;
+    r.cancelled = result.stopped;
+    for (const f of result.failed) {
+      if (f.disk_full) r.full = f.error;
+      else r.failed.push({ file: photos.find((p) => Number(p.id) === f.photo_id)?.file ?? String(f.photo_id), error: f.error });
+    }
+    const path = result.files[0]?.path;
+    if (path?.includes('/')) r.folder = path.slice(0, path.lastIndexOf('/'));
+    if (LIVE && s.reveal && path) void reveal(r.folder!);
   } catch (e) {
-    toast(`Couldn't send to ${APP[to]}: ${errorText(e)}`, { id, duration: 10000 });
+    toast.error('Export could not finish', { id: 'export', description: errorText(e), duration: Infinity, closeButton: true });
+    return;
+  } finally {
+    r.finished = true;
+    r.current = undefined;
+    update();
+    work.end();
   }
+  showDone();
 }
 
 /** Lightroom's Export with Previous: the last settings, straight to the background run. */
@@ -214,30 +153,38 @@ export function exportWithPrevious(photos: Photo[]) {
 /** What Export mode (⌘4) puts around the same presets and settings. */
 export interface ExportMode {
   /** Between the presets and the settings: the Photos that will go out. */
-  middle: ReactNode;
+  middle: (changes?: Set<string>) => ReactNode;
   /** The screen's header, given the count, a one-line estimate and the export action. */
   head: (a: { n: number; facts: string; start: () => void; running: boolean }) => ReactNode;
   /** The Photos to export (the mode's Picks, less any left out). */
   photos: Photo[];
+  scope: ExportScope;
 }
 
 /** Export mode's body: presets, the Photos, and settings laid out on a screen. */
 export function ExportModeBody({ mode }: { mode: ExportMode }) {
   const photos = mode.photos;
+  const expected = useExportReview(photos, mode.scope);
   const [s, setS] = useState<Settings>(load);
   const [mine, setMine] = useState<Preset[]>(() => read<Preset[]>(PRESETS_KEY, []));
   const [naming, setNaming] = useState<string | null>(null);
-  const [free, setFree] = useState<number | null>(null);
   const running = !!useRun() && !run?.finished;
+  const plan = useExportPlan(photos, s, expected, running);
+  const free = plan.free;
+  const changes = plan.changes && new Set(plan.changes.map(String));
+  const verifyOrExport = async () => {
+    const checked = await plan.verify();
+    if (!checked || !changes || !changes.size || !expected) return;
+    if (checked.length !== changes.size || checked.some(id => !changes.has(String(id)))) {
+      toast('The files changed. Review the updated selection.');
+      return;
+    }
+    void startExport(photos.filter(p => changes.has(p.id)), s, expected, photos.map(p => Number(p.id)));
+  };
   const google = useGooglePhotos();
   useEffect(() => {
     setS(load());
     setNaming(null);
-    if (!LIVE) return setFree(106.7e9);
-    // The Library's disk: shown only when the export goes to the same internal disk.
-    call<{ free_bytes?: number | null; library?: string }>('library_storage')
-      .then((d) => setFree(d.free_bytes != null && !String(d.library ?? '').startsWith('/Volumes/') ? d.free_bytes : null))
-      .catch(() => setFree(null));
   }, []);
 
   const set = (patch: Partial<Settings>) =>
@@ -272,11 +219,14 @@ export function ExportModeBody({ mode }: { mode: ExportMode }) {
   // Cloud originals (ADR 0022) download from Google Drive before they export.
   const inDrive = useInDrive();
   const fromDrive = photos.filter((p) => inDrive(p.id)).length;
+  const timing = plan.denoise ? `${plan.denoise} need${plan.denoise === 1 ? 's' : ''} full Denoise`
+    : fromDrive ? `${fromDrive} from Drive` : `about ${duration(est.secs)}`;
   const tight = total != null && free != null && total > free * 0.9;
   const where = `${s.folder}${s.shootFolder ? `/${shootFolder()}` : ''}`;
   const go = () => {
     if (!n || running) return;
-    void startExport(photos, s);
+    if (!expected) return void toast.error('Check the saved selection before exporting.');
+    void startExport(photos, s, expected);
   };
 
   const presetsNav = (
@@ -351,6 +301,14 @@ export function ExportModeBody({ mode }: { mode: ExportMode }) {
                   Open in Finder when done
                 </label>
               )}
+              {plan.available && (
+                <div className="ex-row" aria-live="polite">
+                  <Button size="sm" variant="outline" onClick={() => void verifyOrExport()} disabled={plan.checking} data-testid="export-changes">
+                    {plan.checking ? 'Checking files…' : changes?.size ? `Export ${changes.size} ${changes.size === 1 ? 'change' : 'changes'}` : 'Check for changes'}
+                  </Button>
+                  {changes && <span className="ex-note">{changes.size ? 'Writes new copies' : 'All files match'}</span>}
+                </div>
+              )}
             </section>
 
             {s.format !== 'original' && (
@@ -394,6 +352,8 @@ export function ExportModeBody({ mode }: { mode: ExportMode }) {
               </section>
             )}
 
+            <details className="ex-details">
+              <summary data-testid="export-details">File settings · {summary(s)}</summary>
             <section className="ex-sec">
               <h3>File naming</h3>
               <div className="ex-row">
@@ -595,6 +555,12 @@ export function ExportModeBody({ mode }: { mode: ExportMode }) {
               )}
             </section>
 
+            </details>
+            {s.format !== 'original' && (s.watermark.on || !s.removeLocation) && (
+              <div className="ex-sec ex-note">
+                {[s.watermark.on && s.watermark.text.trim() ? 'Watermark on' : '', !s.removeLocation ? 'Includes location' : ''].filter(Boolean).join(' · ')}
+              </div>
+            )}
             {mode && (
             <section className="ex-sec" data-testid="export-estimate">
               <h3>Estimate</h3>
@@ -610,7 +576,7 @@ export function ExportModeBody({ mode }: { mode: ExportMode }) {
               <div className="ex-row">
                 <span className="k">All {n}</span>
                 <span className="mono">
-                  {total != null ? `about ${bytes(total)} · ` : ''}about {duration(est.secs)}
+                  {total != null ? `about ${bytes(total)} · ` : ''}{timing}
                 </span>
               </div>
               {fromDrive > 0 && (
@@ -621,7 +587,7 @@ export function ExportModeBody({ mode }: { mode: ExportMode }) {
               )}
               {free != null && (
                 <div className="ex-row">
-                  <span className="k">Free</span>
+                  <span className="k">Free at destination</span>
                   <span className="mono" style={tight ? { color: 'var(--reject)' } : undefined}>
                     {bytes(free)}
                     {tight ? ' · not enough room' : ''}
@@ -633,13 +599,13 @@ export function ExportModeBody({ mode }: { mode: ExportMode }) {
           </fieldset>
   );
   useHotkeys('mod+enter', () => go(), { preventDefault: true, enableOnFormTags: true }, [n, running, s, photos]);
-  const facts = `${n} ${n === 1 ? 'photo' : 'photos'}${total != null ? ` · about ${bytes(total)}` : ''} · about ${duration(est.secs)}${free != null ? ` · ${bytes(free)} free` : ''}`;
+  const facts = `${n} ${n === 1 ? 'photo' : 'photos'}${total != null ? ` · about ${bytes(total)}` : ''} · ${timing}${free != null ? ` · ${bytes(free)} free` : ''}`;
   return (
     <div className="export-v2 export-mode" data-testid="export-mode">
       {mode.head({ n, facts, start: go, running })}
       <div className="ex-body">
         {presetsNav}
-        {mode.middle}
+        {mode.middle(changes)}
         {settingsForm}
       </div>
     </div>

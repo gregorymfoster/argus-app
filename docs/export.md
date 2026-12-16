@@ -2,6 +2,16 @@
 
 How Export works and why its defaults are what they are. Code: `engine/src/export.rs` (the `export_photos` and `add_to_apple_photos` tools), `engine/src/icc.rs`, `engine/src/watermark.rs`, UI in `prototype/src/screens/ExportMode.tsx` over `prototype/src/ui/Export.tsx` (Export mode, ⌘E; the Export dialog was retired 2026-11-29).
 
+## Returning to an Export
+
+In one window, Edit remembers the order, exclusions and place in the Export grid. Return with ⌘4, ⌘E or either Export button. Choose All Picks to start again. Leaving Edit or Export for another mode ends the review.
+
+For a folder Export, **Check for changes** reads the previous outputs and checks their contents against the local usage log. It also compares the source, resolved Recipe, metadata, output settings and sequence position. A missing or altered file goes back on the list. **Export changes** checks again and keeps the original sequence numbers. A name collision still produces a new copy. The regular Export button always writes the full included set.
+
+Argus needs a recorded Export from this version or later to skip a file. Clearing the usage log removes that history. Original plus XMP and deliveries to Apple Photos or Google Photos always use the full included set.
+
+An sRGB Export saves a small JPEG before sharpening and watermarking. The grid and Contact sheet can reuse it after the RAW leaves the Mac or the Denoise cache turns over. It follows the source and resolved Recipe. A new edit invalidates it. Small resized outputs under 800 px and Display P3 exports skip this step. Clear cache removes these previews.
+
 ## Recommended preset (Greg's A7R V, 2026-11-02)
 
 **JPEG, quality 85, full size, sRGB, no output sharpening.** It's the first preset and the default for new Libraries.

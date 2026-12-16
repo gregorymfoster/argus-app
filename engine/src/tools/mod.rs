@@ -10,9 +10,12 @@
 //! and the helpers only they use, so a new tool goes into one area file. `AREAS` lists the
 //! areas in spec order; helpers several areas share stay here.
 
+pub mod agent;
 mod backup;
 mod culling;
 mod edit;
+mod inspection;
+use inspection::{render_parts, RenderPhoto};
 mod exports;
 pub use exports::{run_export, RunOutcome};
 pub mod import;
@@ -23,6 +26,7 @@ mod looks;
 mod masks;
 mod people;
 mod presets;
+mod previews;
 mod queue;
 mod runs;
 mod suggestions;
@@ -51,6 +55,8 @@ use std::path::{Path, PathBuf};
 
 /// Largest preview a caller can ask for. Cloud models never need more (spec, Agent).
 pub const MAX_PREVIEW_EDGE: u32 = 1536;
+// The view-size Denoise base is made at exactly the size the Edit view renders.
+const _: () = assert!(MAX_PREVIEW_EDGE as usize == crate::denoise::VIEW_EDGE);
 /// One cell of a Contact sheet page, in pixels.
 pub const SHEET_CELL: u32 = 256;
 const SHEET_COLUMNS: u32 = 6;
@@ -223,8 +229,9 @@ impl Tools {
     /// meant for the caller (a model), so it can correct itself.
     /// `render_photo` for the app's zoomed Loupe and Edit: the same render, up to the
     /// original's full size (the tool caps it so MCP replies stay small).
-    /// A zoom past half size wants the full-size denoised base: it is queued here, behind
-    /// the open Photo's work, and this render shows the half-size one scaled up meanwhile.
+    /// A zoom past the view size wants a bigger denoised base: the half-size and then the
+    /// full-size one are queued here, behind the open Photo's work, and this render shows
+    /// the best one made so far scaled up meanwhile.
     pub fn render_detail(&self, args: Value) -> Result<Vec<Part>> {
         let a: RenderPhoto = parse(args)?;
         let mut lib = Library::open(&self.library)?;
@@ -262,11 +269,13 @@ type Call = fn(&Tools, &str, Value, Library, Option<BatchId>) -> Result<Vec<Part
 /// The tools by area, one file each. specs() lists them in this order, which is the order
 /// MCP clients and the Agent see.
 const AREAS: &[(Specs, Call)] = &[
+    (agent::status_spec, Tools::agent_status),
     (library::specs, Tools::call_library),
     (keywords::specs, Tools::call_keywords),
     (people::specs, Tools::call_people),
     (culling::specs, Tools::call_culling),
     (edit::specs, Tools::call_edit),
+    (previews::specs, Tools::call_preview),
     (presets::specs, Tools::call_presets),
     (looks::specs, Tools::call_looks),
     (suggestions::specs, Tools::call_suggestions),
@@ -312,6 +321,7 @@ fn specs() -> Vec<ToolSpec> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AutoEdit {
+    expected: agent::Expected,
     photo_ids: Option<Vec<PhotoId>>,
     shoot_id: Option<ShootId>,
     compute: Option<Compute>,
@@ -351,7 +361,7 @@ fn auto_edit(lib: &mut Library, a: AutoEdit, batch: Option<BatchId>) -> Result<V
     let pool = a.compute.unwrap_or_else(Compute::from_env).cpu_pool()?;
     // Cancel (`cancel_task`) stops between Photos; the ones done are saved as usual.
     let stop = task.stop_flag();
-    let results: Vec<(PhotoId, Result<Recipe>)> = pool.install(|| {
+    let mut results: Vec<(PhotoId, Result<Recipe>)> = pool.install(|| {
         jobs.par_iter()
             .map(|(p, _, input)| {
                 if stop.load(std::sync::atomic::Ordering::Relaxed) {
@@ -363,37 +373,44 @@ fn auto_edit(lib: &mut Library, a: AutoEdit, batch: Option<BatchId>) -> Result<V
             })
             .collect()
     });
-    let batch = batch_or(lib, batch, "Auto")?;
-    let mut out = BTreeMap::new();
-    let mut failed = BTreeMap::new();
-    let mut stopped = Vec::new();
-    for (id, r) in results {
-        match r {
-            Ok(mut r) => {
-                let mut added = Vec::new();
-                if let Some((p, own, _)) = jobs.iter().find(|j| j.0.id == id) {
-                    crate::denoise::auto_fill(lib, p, &mut r)?;
-                    // The Quick fixes Auto added (not ones already on), for the UI to say so.
-                    let before = crate::quick_fixes::on(own);
-                    added = crate::quick_fixes::on(&r)
-                        .into_iter()
-                        .filter(|(f, _)| !before.iter().any(|(b, _)| b == f))
-                        .map(|(id, amount)| json!({ "id": id, "amount": amount }))
-                        .collect();
-                }
-                let version = lib.write_recipe(id, &r.to_value(), Author::Ai, Some(batch))?;
-                out.insert(
-                    id,
-                    json!({ "version": version, "global": r.global, "fixes": added }),
-                );
-            }
-            Err(e) if e.kind() == crate::ErrorKind::Stopped => stopped.push(id),
-            Err(e) => {
-                failed.insert(id, e.to_string());
-            }
+    for ((_, result), (photo, _, _)) in results.iter_mut().zip(&jobs) {
+        if let Ok(recipe) = result {
+            crate::denoise::auto_fill(lib, photo, recipe)?;
         }
     }
-    one(json!({ "batch_id": batch, "photos": out, "failed": failed, "stopped": stopped }))
+    let ids = results.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+    agent::reviewed(lib, &a.expected, &ids, |lib| {
+        let batch = batch_or(lib, batch, "Auto")?;
+        let mut out = BTreeMap::new();
+        let mut failed = BTreeMap::new();
+        let mut stopped = Vec::new();
+        for (id, r) in results {
+            match r {
+                Ok(r) => {
+                    let mut added = Vec::new();
+                    if let Some((_, own, _)) = jobs.iter().find(|j| j.0.id == id) {
+                        // The Quick fixes Auto added (not ones already on), for the UI to say so.
+                        let before = crate::quick_fixes::on(own);
+                        added = crate::quick_fixes::on(&r)
+                            .into_iter()
+                            .filter(|(f, _)| !before.iter().any(|(b, _)| b == f))
+                            .map(|(id, amount)| json!({ "id": id, "amount": amount }))
+                            .collect();
+                    }
+                    let version = lib.write_recipe(id, &r.to_value(), Author::Ai, Some(batch))?;
+                    out.insert(
+                        id,
+                        json!({ "version": version, "global": r.global, "fixes": added }),
+                    );
+                }
+                Err(e) if e.kind() == crate::ErrorKind::Stopped => stopped.push(id),
+                Err(e) => {
+                    failed.insert(id, e.to_string());
+                }
+            }
+        }
+        one(json!({ "batch_id": batch, "photos": out, "failed": failed, "stopped": stopped }))
+    })
 }
 
 fn batch_or(lib: &mut Library, batch: Option<BatchId>, label: &str) -> Result<BatchId> {
@@ -415,6 +432,9 @@ pub(crate) fn album_photos(lib: &Library, query: &Value) -> Result<Vec<PhotoId>>
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SuggestHeroes {
+    #[serde(default)]
+    preview_only: bool,
+    photo_ids: Option<Vec<PhotoId>>,
     shoot_id: Option<ShootId>,
     count: Option<usize>,
 }
@@ -429,17 +449,6 @@ struct ShootArg {
 #[serde(deny_unknown_fields)]
 struct PhotoArg {
     photo_id: PhotoId,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RenderPhoto {
-    photo_id: PhotoId,
-    long_edge: Option<u32>,
-    recipe: Option<Value>,
-    /// Try a Preset on top (not saved), at `amount` percent (default 100).
-    preset: Option<String>,
-    amount: Option<f64>,
 }
 
 /// A Photo as tools show it: no Library-internal preview path.
@@ -498,38 +507,28 @@ fn one(v: impl Serialize) -> Result<Vec<Part>> {
     Ok(vec![Part::Json(to_json(v)?)])
 }
 
-/// `render_photo` at most `max_edge` on the long edge.
-fn render_parts(lib: &Library, a: RenderPhoto, max_edge: u32) -> Result<Vec<Part>> {
-    let photo = lib.find_photo(a.photo_id)?;
-    let mut recipe = match &a.recipe {
-        Some(v) => Recipe::from_value(v)?,
-        None => lib.current_recipe(a.photo_id)?,
-    };
-    if let Some(id) = &a.preset {
-        let amount = a.amount.unwrap_or(100.0) / 100.0;
-        let yours = crate::presets::yours(lib)?;
-        let p = crate::presets::find_in(lib, id)?;
-        recipe = crate::presets::apply_among(&recipe, &p, amount, &yours)?;
-    }
-    let edge = a.long_edge.unwrap_or(1024).clamp(64, max_edge);
-    let img = render::render_in(
-        lib,
-        &photo,
-        &lib.with_look(&photo, &recipe)?,
-        Some(edge as usize),
-    )?;
-    let light = crate::signals::light(&img);
-    Ok(vec![
-        Part::Json(json!({ "photo_id": photo.id, "width": img.width,
-            "height": img.height, "recipe": recipe.to_value(),
-            "light": light.line(), "light_stats": light })),
-        Part::Jpeg(render::encode_jpeg(&img, 85)?),
-    ])
-}
-
 /// Where edited previews live, under the previews folder so the app can serve them. They
 /// are a cache: no Photo row points at them, so `clear_cache` removes them as orphans.
 const EDITED_DIR: &str = "previews/edited";
+
+// A finished preview survives the Denoise cache and the original going to
+// Drive. It is still a rebuildable file, never a source for another Export.
+fn proof_path(photo: &Photo, recipe: &Recipe) -> String {
+    let key = json!([
+        photo.preview.file_name().and_then(|n| n.to_str()),
+        recipe.to_value(),
+        env!("CARGO_PKG_VERSION"),
+        export::RENDER_VERSION,
+        crate::denoise::VERSION
+    ]);
+    let hash = blake3::hash(key.to_string().as_bytes()).to_hex();
+    format!(
+        "{EDITED_DIR}/{:02x}/{}-proof-{}.jpg",
+        photo.id % 256,
+        photo.id,
+        &hash[..24]
+    )
+}
 
 /// Each Photo rendered with its current Recipe (and Look) at `edge` px, as a JPEG path
 /// relative to the Library, or None for a Photo that couldn't render (original offline).
@@ -554,6 +553,16 @@ pub fn edited_previews(
             .get(id)
             .ok_or_else(|| Error(format!("no Photo with id {id}")))?;
         let recipe = lib.with_look(photo, &lib.current_recipe(*id)?)?;
+        if edge as usize <= export::PROOF_EDGE
+            || photo.in_drive
+            || !Path::new(&photo.path).is_file()
+        {
+            let proof = proof_path(photo, &recipe);
+            if lib.root().join(&proof).is_file() {
+                out.insert(*id, Some(proof));
+                continue;
+            }
+        }
         let mut h = blake3::Hasher::new();
         h.update(recipe.to_value().to_string().as_bytes());
         h.update(env!("CARGO_PKG_VERSION").as_bytes());
@@ -610,9 +619,12 @@ pub fn edited_previews(
 fn write_edited(path: &Path, jpeg: &[u8]) -> Result<()> {
     let dir = path.parent().expect("edited preview has a folder");
     std::fs::create_dir_all(dir).map_err(|e| Error(format!("{}: {e}", dir.display())))?;
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, jpeg)
-        .and_then(|_| std::fs::rename(&tmp, path))
+    // The grid and Contact sheet can ask for the same thumbnail concurrently.
+    // Never share a temporary name across threads or processes.
+    use std::io::Write;
+    let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|e| Error(e.to_string()))?;
+    tmp.write_all(jpeg).map_err(|e| Error(e.to_string()))?;
+    tmp.persist(path)
         .map_err(|e| Error(format!("{}: {e}", path.display())))?;
     let name = path.file_name().unwrap().to_string_lossy();
     let prefix = &name[..name.rfind('-').expect("id-edge-key.jpg") + 1];

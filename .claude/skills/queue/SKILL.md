@@ -1,6 +1,6 @@
 ---
 name: queue
-description: TLA+ model of the background Queue shared by every Argus process on a Library (app Worker, argus work/serve/mcp): enqueue with dedupe, claim, settle, cancel, retry, requeue after a quit or crash. Use before and after changing library/jobs.rs, jobs/run.rs settle, or jobs/worker.rs, and to read a broken rule from `scripts/formal`.
+description: TLA+ model of the background Queue shared by every Argus process on a Library (app Worker, argus work/serve/mcp): enqueue with dedupe, claim, settle, cancel, retry, requeue after a quit or crash. Use before and after changing library/jobs.rs, jobs/run.rs settle, jobs/scoped.rs, or jobs/worker.rs, and to read a broken rule from `scripts/formal`.
 ---
 
 # Queue, model-checked
@@ -18,13 +18,14 @@ scripts/formal --stale                       # covered code changed since the sy
 
 ## The rules
 
-Configs: `Queue-p1` (the app alone: 3 jobs, jobs 1 and 2 share a dedupe key, 2 starts and 1 crash) and `Queue-p2` (the app and a second process: 2 jobs sharing a key, 1 start and 1 crash each).
+Configs: `Queue-p1` (the app alone: 3 jobs, jobs 1 and 2 share a dedupe key, 2 starts and 1 crash) and `Queue-p2` (the app and a second process: 2 jobs sharing a key, 1 start and 1 crash each). In `Queue-scoped`, the app works alongside a `work_shoot` caller that can claim or recover only job 1. Job 2 represents work outside the selected local jobs. The worker presence signal is advisory. Only the Queue transaction grants a claim.
 
 | Rule | In words | Harm if broken |
 | --- | --- | --- |
 | `NoDoubleRun` | No job runs in two processes at once | Two culls of one Shoot, two exports, two backups racing |
 | `RunnerSeesRunning` | While a process runs a job, the Queue shows it running (or cancelled) | Work mode lies; a second process takes it |
 | `OneActivePerKey` | At most one queued or running job per dedupe key | The same work queued and run twice |
+| `ScopedClaimsStayLocal` | A scoped caller runs only a reviewed local job | A request for one Shoot could start work on another or trigger a delivery |
 | `CancelSticks` | A job the person cancelled stays cancelled | A cancel that doesn't stick |
 
 ## Findings, fixed 2026-11-06
@@ -43,15 +44,18 @@ Both reproduced by tests in `engine/tests/resume.rs` and kept as mutations in `f
 
 ## What it does not cover
 
-Priorities, holds and which queued job is picked (the model lets a lane claim any job of its kinds; the app's two lanes and their kind filter are modelled, `LaneKeepsItsKinds`); Denoise stepping aside for the language model (no Queue state changes: the job stays running); progress and `interrupted` labels; reorder; pid reuse after a reboot (a dead job's pid taken by an unrelated process keeps it running until that process ends); liveness (that every queued job eventually runs). Bounds: 2 processes, 3 jobs, 2 starts, 1 crash.
+Priorities, holds and which queued job is picked (the model lets a lane claim any job of its kinds; the app's three lanes and their kind filter are modelled, `LaneKeepsItsKinds`); Denoise stepping aside for the language model (no Queue state changes: the job stays running); progress and `interrupted` labels; reorder; pid reuse after a reboot (a dead job's pid taken by an unrelated process keeps it running until that process ends); liveness (that every queued job eventually runs). Bounds: 2 processes, 3 jobs, 2 starts, 1 crash.
 
 ## Coverage record
 
+2026-12-14. Scoped claims check local targets and the current hold inside the same transaction. Queue-scoped.cfg allows process 2 to claim only job 1 while the general worker can claim either job. Integration tests check actual Shoot IDs and exclude deliveries.
+
 model: Queue
-sync: e812312192a6474fcc750f970c8374b6dfd2da35
+sync: 23201ec2581c27c0389d7892d98d70bcde10e4bc
 
 - covers: engine/src/library/jobs.rs
 - covers: engine/src/jobs/run.rs
 - covers: engine/src/jobs/worker.rs
+- covers: engine/src/jobs/scoped.rs
 
-Functions: `Library::{enqueue_job, claim_with, finish_job, cancel_job, retry_failed_jobs, requeue_stale_jobs, interrupt_job}`, `jobs::settle`, `Rounds::tick`, `Worker::start`.
+Functions: `Library::{enqueue_job, claim_with, next_matching, start_job, finish_job, cancel_job, reconcile_delivery, retry_failed_jobs, requeue_stale_jobs, requeue_stale_in, interrupt_job}`, `jobs::settle`, `jobs::scoped::Request::claim`, `Rounds::tick`, `Worker::start`.

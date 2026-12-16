@@ -36,11 +36,15 @@ pub struct Frame {
     pub reach: f64,
     /// Its scene is unlike every hand-edited frame: worth a look before accepting.
     pub check: bool,
+    pub review: Option<&'static str>,
+    pub reference: Option<PhotoId>,
+    pub revision: Option<String>,
+    pub matched: bool,
     /// The render at `long_edge`, as JPEG; skipped in JSON (the HTTP command sends it as a
     /// data URL).
     #[serde(skip)]
     pub jpeg: Option<Vec<u8>>,
-    /// The Recipe the match would write (before the frame's own crop and spots go back on);
+    /// The exact Recipe the match would write, including the recipient's adjustments;
     /// None for a hand-edited frame or one that couldn't be matched.
     #[serde(skip)]
     pub recipe: Option<Recipe>,
@@ -120,7 +124,14 @@ pub fn preview_within(
         todo.push((p, own));
     }
 
-    let frames = frames_within(lib.root(), todo, base, samples, smart, long_edge, stall);
+    let revisions = lib.revisions(ids)?;
+    let mut frames = frames_within(lib.root(), todo, base, samples, smart, long_edge, stall);
+    for f in &mut frames {
+        f.revision = revisions.get(&f.photo_id).cloned();
+        f.reference = f
+            .reference
+            .and_then(|idx| anchors.get(idx as usize).copied());
+    }
     Ok(Preview {
         hero_id: hero.id,
         anchors,
@@ -176,13 +187,27 @@ fn frame(
     long_edge: Option<usize>,
 ) -> Result<Frame> {
     let anchor = own.is_some();
+    let mut review = None;
+    let mut reference = None;
     let (recipe, reach, matched) = match own {
         Some(r) => (r, 1.0, false),
         None if p.kind == "raw" && !samples.is_empty() => {
             let (facts, auto) = shoot_match::measure(lib, p)?;
             let want = shoot_match::matched(&facts, &auto, samples, smart);
             let reach = Model::shipped().reach(&facts, samples);
-            (shoot_match_recipe(lib, p, base, &want)?, reach, true)
+            let recipe = shoot_match_recipe(lib, p, base, &want)?;
+            review = shoot_match::review_light(&facts)
+                .or_else(|| (recipe.crop.w * recipe.crop.h < 0.5).then_some("tight crop"))
+                .or_else(|| (reach < CHECK_BELOW).then_some("check light"));
+            if review.is_some() {
+                reference = samples
+                    .iter()
+                    .enumerate()
+                    .map(|(i, s)| (i, Model::shipped().reach(&facts, std::slice::from_ref(s))))
+                    .max_by(|a, b| a.1.total_cmp(&b.1))
+                    .map(|(i, _)| i as PhotoId);
+            }
+            (recipe, reach, true)
         }
         // A JPEG, or nothing edited yet: it shows as it is.
         None => (lib.current_recipe(p.id)?, 0.0, false),
@@ -212,7 +237,11 @@ fn frame(
         anchor,
         sliders,
         reach,
-        check: !anchor && p.kind == "raw" && !samples.is_empty() && reach < CHECK_BELOW,
+        check: review.is_some(),
+        review,
+        reference,
+        revision: None,
+        matched,
         jpeg,
         recipe: matched.then_some(recipe),
         error: None,
@@ -226,6 +255,10 @@ fn failed(photo_id: PhotoId, anchor: bool, error: String) -> Frame {
         sliders: BTreeMap::new(),
         reach: 0.0,
         check: false,
+        review: None,
+        reference: None,
+        revision: None,
+        matched: false,
         jpeg: None,
         recipe: None,
         error: Some(error),
@@ -235,6 +268,7 @@ fn failed(photo_id: PhotoId, anchor: bool, error: String) -> Frame {
 /// What [`apply`] did.
 #[derive(Debug, Clone, Serialize)]
 pub struct Applied {
+    pub revisions: std::collections::BTreeMap<PhotoId, String>,
     pub batch_id: BatchId,
     /// The frames that got the look.
     pub applied: Vec<PhotoId>,
@@ -252,45 +286,62 @@ pub struct Skipped {
 /// it shows in the preview, keeping its own crop and spots, all in `batch` (one Undo). Frames
 /// edited by hand, and the hero, are skipped. Any Shoot match still waiting on an applied frame
 /// is closed, since the look it offered is now on the frame.
-pub fn apply(lib: &mut Library, hero: &Photo, ids: &[PhotoId], batch: BatchId) -> Result<Applied> {
-    let recipe = lib.current_recipe(hero.id)?;
+pub fn apply(
+    lib: &mut Library,
+    hero: &Photo,
+    ids: &[PhotoId],
+    batch: BatchId,
+    expected: Option<&BTreeMap<PhotoId, String>>,
+) -> Result<Applied> {
+    let (revisions, hero_revision, recipe) = lib.snapshot(|lib| {
+        lib.check_revisions(ids, expected)?;
+        Ok((
+            lib.revisions(ids)?,
+            lib.revision(hero.id)?,
+            lib.current_recipe(hero.id)?,
+        ))
+    })?;
     let ids: Vec<PhotoId> = ids.iter().copied().filter(|&id| id != hero.id).collect();
     let pv = preview(lib, hero, &recipe, &ids, None)?;
-    let mut applied = Vec::new();
-    let mut skipped = Vec::new();
-    for f in pv.frames {
-        let why = if f.anchor {
-            Some("edited by hand".to_string())
-        } else if let Some(e) = &f.error {
-            Some(e.clone())
-        } else if f.recipe.is_none() {
-            Some("not a RAW, or no hand-edited RAW to match".to_string())
-        } else {
-            None
-        };
-        if let Some(why) = why {
-            skipped.push(Skipped {
-                photo_id: f.photo_id,
-                why,
-            });
-            continue;
+    lib.atomic(|lib| {
+        if !ids.is_empty() {lib.check_revisions(&ids, Some(&revisions))?;}
+        if lib.revision(hero.id)? != hero_revision {
+            return Err(Error("A Photo changed while matching. Review the Shoot again.".into()));
         }
-        let mut r = f.recipe.expect("checked above");
-        let own = lib.current_recipe(f.photo_id)?;
-        r.crop = own.crop;
-        r.spots = own.spots;
-        lib.write_recipe(f.photo_id, &r.to_value(), Author::Ai, Some(batch))?;
-        lib.close_shoot_match(f.photo_id)?;
-        lib.log_usage(
-            f.photo_id,
-            "look_applied",
-            serde_json::json!({ "hero_id": hero.id, "batch_id": batch, "reach": f.reach, "check": f.check }),
-        );
-        applied.push(f.photo_id);
-    }
-    Ok(Applied {
-        batch_id: batch,
-        applied,
-        skipped,
+        let mut applied = Vec::new();
+        let mut skipped = Vec::new();
+        for f in pv.frames {
+            let why = if f.anchor {
+                Some("edited by hand".to_string())
+            } else if let Some(e) = &f.error {
+                Some(e.clone())
+            } else if f.recipe.is_none() {
+                Some("not a RAW, or no hand-edited RAW to match".to_string())
+            } else {
+                None
+            };
+            if let Some(why) = why {
+                skipped.push(Skipped {
+                    photo_id: f.photo_id,
+                    why,
+                });
+                continue;
+            }
+            let r = f.recipe.expect("checked above");
+            lib.write_recipe(f.photo_id, &r.to_value(), Author::Ai, Some(batch))?;
+            lib.close_shoot_match(f.photo_id)?;
+            lib.log_usage(
+                f.photo_id,
+                "look_applied",
+                serde_json::json!({ "hero_id": hero.id, "batch_id": batch, "reach": f.reach, "check": f.check }),
+            );
+            applied.push(f.photo_id);
+        }
+        Ok(Applied {
+            revisions: lib.revisions(&applied)?,
+            batch_id: batch,
+            applied,
+            skipped,
+        })
     })
 }

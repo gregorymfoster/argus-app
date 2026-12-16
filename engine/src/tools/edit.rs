@@ -16,25 +16,43 @@ pub(super) fn specs() -> Vec<ToolSpec> {
             name: "write_recipe",
             description: "Save a whole Recipe as a new Version on one or many Photos, as one undoable batch: {\"schema\":1, \"global\":{sliders}, \"look\":null, \"correction\":{...}, \"local\":[]}, sliders as in edit_recipe. Prefer edit_recipe to change a few settings. Originals are never touched.",
             input_schema: json!({ "type": "object", "required": ["photo_ids", "recipe"], "properties": {
-                "photo_ids": ids, "recipe": { "type": "object" } } }),
+                "photo_ids": ids, "expected":{"type":"object","description":"Pass revisions from review_selection to reject intervening changes, including retries."}, "recipe": { "type": "object" } } }),
             read_only: false,
         },
         ToolSpec {
             name: "edit_recipe",
             description: EDIT_RECIPE_DOC,
             input_schema: json!({ "type": "object", "required": ["photo_ids", "set"], "properties": {
-                "photo_ids": ids,
+                "photo_ids": ids, "expected":{"type":"object","description":"Pass revisions from review_selection to reject intervening changes, including retries."},
                 "set": { "type": "object", "additionalProperties": { "type": ["number", "array"] },
                     "description": "Setting path -> value, e.g. {\"exposure\": 0.3, \"temp\": -10, \"hsl.blue.sat\": -20, \"clarity\": 15}; a list only for curve.<rgb|red|green|blue> and pointColor" },
                 "relative": { "type": "boolean", "description": "Add to the current values instead of replacing them (default false)" } } }),
             read_only: false,
         },
         ToolSpec {
+            name:"propose_edits",
+            description:"Give each reviewed Photo its own edit_recipe settings. By default stages Suggestions for review in Argus. Only with an explicit request to apply now, set apply to true for a single undoable batch. Omit excluded Photos. Any stale revision cancels the entire call.",
+            input_schema:json!({"type":"object","required":["expected","edits"],"properties":{
+                "expected":{"type":"object","description":"revisions from review_selection"},
+                "apply":{"type":"boolean","default":false},
+                "edits":{"type":"array","minItems":1,"items":{"type":"object","required":["photo_id","set"],"properties":{
+                    "photo_id":id,"set":{"type":"object"},"relative":{"type":"boolean"},"note":{"type":"string"}}}}
+            }}),
+            read_only:false,
+        },
+        ToolSpec {
             name: "render_photo",
             description: "See a Photo with its edits: renders it from the original with its current Recipe (or the `recipe` you pass, without saving it) and returns a JPEG (long edge 1024 by default, at most 1536) and `light`, the render measured (luma percentiles, clipped and crushed percent, zones, mid-tone colour cast): trust those numbers over your eye for brightness and clipping. About a second for a RAW.",
             input_schema: json!({ "type": "object", "required": ["photo_id"], "properties": {
                 "photo_id": id,
-                "long_edge": { "type": "integer", "minimum": 64, "maximum": MAX_PREVIEW_EDGE },
+                "set":{"type":"object","description":"Try edit_recipe slider paths on the selected Recipe without saving."},
+                "relative":{"type":"boolean"}, "compact":{"type":"boolean","description":"Omit the full Recipe and numeric light_stats."},
+                "compare":{"type":"boolean","description":"Place the saved edit beside the requested edit. All panels use the requested framing."},
+                "original":{"type":"boolean","description":"Prepend the original. With compare, shows original, saved, draft from left to right."},
+                "before_version":{"type":"integer","description":"Show this Version instead of the saved edit. Use 0 for original."},
+                "region": inspection::region_schema(),
+                "face":{"type":"integer","minimum":0,"description":"1:1 crop around an analyze_photo face instead of region. long_edge sets crop size (default 512)."},
+                "version":id, "framing_version":id, "long_edge": { "type": "integer", "minimum": 64, "maximum": MAX_PREVIEW_EDGE },
                 "recipe": { "type": "object", "description": "Try a Recipe without saving it" },
                 "preset": { "type": "string", "description": "Try a Preset (list_presets) on top, without saving it" },
                 "amount": { "type": "number", "minimum": 0, "maximum": 200, "description": "The Preset's Amount, percent (default 100)" } } }),
@@ -55,10 +73,17 @@ impl Tools {
             "read_recipe" => {
                 let a: PhotoArg = parse(args)?;
                 lib.find_photo(a.photo_id)?;
-                one(lib.read_recipe(a.photo_id)?)
+                lib.snapshot(|lib| {
+                    let mut saved = to_json(lib.read_recipe(a.photo_id)?)?;
+                    if !saved.is_null() {
+                        saved["revision"] = json!(lib.revision(a.photo_id)?);
+                    }
+                    one(saved)
+                })
             }
-            "write_recipe" => {
+            "write_recipe" => lib.atomic(|lib| {
                 let a: WriteRecipe = parse(args)?;
+                lib.check_revisions(&a.photo_ids, a.expected.as_ref())?;
                 if !a.recipe.is_object() {
                     return Err(Error("recipe must be a JSON object".into()));
                 }
@@ -72,7 +97,7 @@ impl Tools {
                 for &id in &a.photo_ids {
                     lib.find_photo(id)?;
                 }
-                let batch = batch_or(&mut lib, batch, "write_recipe")?;
+                let batch = batch_or(lib, batch, "write_recipe")?;
                 let mut versions = BTreeMap::new();
                 for &id in &a.photo_ids {
                     versions.insert(
@@ -80,10 +105,34 @@ impl Tools {
                         lib.write_recipe(id, &recipe.to_value(), Author::Ai, Some(batch))?,
                     );
                 }
-                one(json!({ "batch_id": batch, "versions": versions }))
-            }
-            "edit_recipe" => {
+                let revisions = lib.revisions(&a.photo_ids)?;
+                one(json!({ "batch_id": batch, "revisions": revisions, "versions": versions }))
+            }),
+            "propose_edits"=>lib.atomic(|lib|{
+                let a:ProposeEdits=parse(args)?;
+                let ids:Vec<_>=a.edits.iter().map(|e|e.photo_id).collect();
+                lib.check_revisions(&ids,Some(&a.expected))?;
+                let mut edits=Vec::new();
+                for edit in a.edits {
+                    if edit.set.is_empty(){return Err(Error("set at least one setting per Photo".into()));}
+                    let mut recipe=lib.current_recipe(edit.photo_id)?;
+                    for (path,value) in edit.set {
+                        recipe.set_value(&path,&value,edit.relative)?;
+                    }
+                    edits.push((edit.photo_id,recipe.to_value(),edit.note));
+                }
+                if !a.apply {
+                    return one(json!({"applied":false,"suggestion_ids":lib.stage_edits(&edits)?,"photo_ids":ids}));
+                }
+                let batch=batch_or(lib,batch,"Assistant edits")?;
+                for (id,recipe,_) in edits {
+                    lib.write_recipe(id,&recipe,Author::Ai,Some(batch))?;
+                }
+                one(json!({"applied":true,"batch_id":batch,"photo_ids":ids,"revisions":lib.revisions(&ids)?}))
+            }),
+            "edit_recipe" => lib.atomic(|lib| {
                 let a: EditRecipe = parse(args)?;
+                lib.check_revisions(&a.photo_ids, a.expected.as_ref())?;
                 if a.set.is_empty() {
                     return Err(Error("set at least one setting".into()));
                 }
@@ -96,7 +145,7 @@ impl Tools {
                     }
                     next.push((id, r));
                 }
-                let batch = batch_or(&mut lib, batch, "edit_recipe")?;
+                let batch = batch_or(lib, batch, "edit_recipe")?;
                 let mut out = BTreeMap::new();
                 for (id, r) in next {
                     let version = lib.write_recipe(id, &r.to_value(), Author::Ai, Some(batch))?;
@@ -114,8 +163,9 @@ impl Tools {
                     }
                     out.insert(id, reply);
                 }
-                one(json!({ "batch_id": batch, "photos": out }))
-            }
+                let revisions = lib.revisions(&a.photo_ids)?;
+                one(json!({ "batch_id": batch, "revisions": revisions, "photos": out }))
+            }),
             "render_photo" => render_parts(&lib, parse(args)?, MAX_PREVIEW_EDGE),
             other => Err(unknown_tool(other)),
         }
@@ -155,6 +205,7 @@ For changes to one region (the sky, a face, a drawn area) use add_mask. Check th
 #[serde(deny_unknown_fields)]
 struct EditRecipe {
     photo_ids: Vec<PhotoId>,
+    expected: Option<BTreeMap<PhotoId, String>>,
     set: BTreeMap<String, Value>,
     #[serde(default)]
     relative: bool,
@@ -164,5 +215,26 @@ struct EditRecipe {
 #[serde(deny_unknown_fields)]
 struct WriteRecipe {
     photo_ids: Vec<PhotoId>,
+    expected: Option<BTreeMap<PhotoId, String>>,
     recipe: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProposeEdits {
+    expected: BTreeMap<PhotoId, String>,
+    #[serde(default)]
+    apply: bool,
+    edits: Vec<ProposedEdit>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProposedEdit {
+    photo_id: PhotoId,
+    set: BTreeMap<String, Value>,
+    #[serde(default)]
+    relative: bool,
+    #[serde(default)]
+    note: String,
 }

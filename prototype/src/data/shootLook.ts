@@ -6,7 +6,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { call } from './backend';
-import { LIVE } from './live';
+import { LIVE, liveShootId } from './live';
 import type { Recipe } from '../domain/types';
 import { errorText } from './errors';
 
@@ -20,6 +20,10 @@ interface LookFrame {
   reach: number;
   /** Its scene is unlike every hand-edited frame: worth a look before accepting. */
   check: boolean;
+  review?: string;
+  matched: boolean;
+  revision: string;
+  reference?: number;
   image?: string;
   error: string | null;
 }
@@ -31,7 +35,16 @@ interface Preview {
 }
 
 /** Tiles are drawn this big (twice the strip's tile, for Retina). */
-const EDGE = 224;
+const EDGE = 336;
+
+/** Rank from local previews so asking where to start never fetches the Shoot. */
+export async function representativePicks(ids: string[]): Promise<string[]> {
+  if (!LIVE) return [ids[0], ids[Math.floor(ids.length / 2)], ids.at(-1)!];
+  const result = await call<{ heroes: { photo_id: number }[] }>('suggest_heroes', {
+    shoot_id: liveShootId() || undefined, photo_ids: ids.map(Number), count: 3, preview_only: true,
+  });
+  return result.heroes.map((p) => String(p.photo_id));
+}
 /** Frames read per call on the first pass, so the bar moves. */
 const CHUNK = 6;
 /** A call slower than this shows which frames it is on; one slower than GIVE_UP is left behind
@@ -57,7 +70,7 @@ export interface ShootLook {
 }
 
 /** The Shoot `ids` as it will look with hero `heroId` edited as `recipe`. */
-export function useShootLook(heroId: string, recipe: Recipe, ids: string[], on: boolean): ShootLook {
+export function useShootLook(heroId: string, recipe: Recipe, ids: string[], on: boolean): ShootLook & { waiting: boolean } {
   const [out, setOut] = useState<ShootLook>({
     frames: {},
     reading: null,
@@ -145,7 +158,7 @@ export function useShootLook(heroId: string, recipe: Recipe, ids: string[], on: 
         ]);
         if (!st.mounted || st.hero !== hero) return;
         if (got === 'late') {
-          // Leave these frames behind and go on; Apply still works on them.
+          // Leave these frames out and continue matching the rest.
           for (const id of batch) st.drawn.set(id, want);
           if (unread.length) st.read += batch.length;
           const left = st.ids.filter((id) => !st.drawn.has(id)).length;
@@ -201,5 +214,8 @@ export function useShootLook(heroId: string, recipe: Recipe, ids: string[], on: 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [heroId, json, key, on]);
 
-  return out;
+  // A drag can leave every tile populated with the previous Recipe. Wait
+  // for the redraw before enabling Apply, including after a scope change.
+  const waiting = LIVE && on && (!!out.reading || !!out.error || ids.some((id) => s.current.drawn.get(id) !== json));
+  return { ...out, waiting };
 }

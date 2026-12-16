@@ -1,12 +1,37 @@
 # Argus over MCP
 
-`argus mcp --library <dir>` serves a Library's tools to any MCP client over stdio. Claude Desktop and Claude Code use it to cull and edit from a conversation, on your own subscription, because the chat app does the thinking (ADR 0003). The app's UI calls the very same tools through `engine/src/commands.rs`, so nothing is MCP-only or app-only.
+The Mac app, CLI and MCP server share one Library and one editing engine. The helper speaks stdio to the client that started it. It opens no network port. The client can send tool results, including previews, to its model provider. Choose a client you trust with the Photos and the Library.
 
-Everything stays on the Mac. The server talks only to the client that launched it, and nothing listens on the network.
+## Connect a local agent
+
+Open the Library once in Argus. Substitute its actual folder below. A release includes the matching helper inside the app.
+
+```sh
+helper=/Applications/Argus.app/Contents/Resources/bin/argus
+library="$HOME/Pictures/Argus/library"
+"$helper" doctor --library "$library"
+codex mcp add argus -- "$helper" mcp --compact --library "$library"
+```
+
+Start a new session and ask for `agent_status`. Check the path and version before writing anything. If you switch Libraries, update the client’s path too. The helper refuses to open a missing Library.
+
+In compact mode the client sees the tools for a typical Shoot and three ways to reach the rest. Ask `find_tools` for a `query` such as `mask` or the exact `name` of a tool such as `import_folder`. Read its schema. Pass `{name, arguments}` to `read_tool` for a read or `run_tool` for a write. Omit `--compact` to list every tool up front. From the shell, use `argus tools --query mask`, `argus describe add_mask` and `argus tool NAME JSON --library "$library" --out preview.jpg`. JPEGs go to files or MCP image parts.
+
+## Finish a Shoot
+
+1. Import the folder or choose a Shoot from `list_shoots`. Page through `get_contact_sheet`. Compact legends give the column names once in `fields` and common values in `shared`. Keep Photo IDs separate from tile numbers.
+2. Call `cull_batch` with one decision per Photo. Save its batch ID and revision map for Undo. A person’s flags and stars take precedence. Check which decisions Argus skipped.
+3. Call `review_selection` with `picks_of` set to the Shoot ID. Keep the returned selection and revisions. Try `render_photo` with `set`, for example `{"photo_id":7,"set":{"exposure":0.3},"compare":true,"original":true}`. This puts the original, saved edit and draft side by side with matching framing. Add a zero-based `face` or a `region` for a native detail crop. Check `denoise.state` before judging noise. Pending means the requested base was unavailable when Argus rendered the preview. See `denoise_status` for the actual job.
+4. Pass revisions as `expected` to `propose_edits`. Stage a review or apply the batch within the scope the person approved. On a conflict, render the proposed Recipe beside the latest edit before deciding what to keep. Review again after a change. A short selection is a snapshot, so its ID will go stale.
+5. With Argus closed, use `work_shoot` to check the Queue. Use `action: "wait"` to watch a worker or `"next"` for local work on this Shoot. Check `ran`, holds and failures. Repeat while ready or recoverable. Use `job_ids` for a subset. Setting `now: true` skips the idle delay. Delivery stays separate.
+6. Review the final Picks. Pass `photo_ids`, `picks_of`, `selection`, `expected` and `export` to `export_plan` and then inside `start_run.args` with `kind: "export"`. A new or missing Pick stops the Run before it freezes. To deliberately include a person’s Reject, review explicit IDs and set `allow_rejected: true`. After approval the Run keeps its files and edits even if someone changes the Picks.
+7. Call `run_export`, then `export_plan` with `verify: true`. Check for missing or changed files. Use `inspect_export` with the receipt digest and the same Export settings to see the actual output. Receipts require Usage recording. Use `save_handoff` with the current selection, Shoot ID and optional skipped IDs and Export settings. A new session can read the checkpoint in `agent_status` with `shoot_id`. Recheck files before relying on a previous verification.
+
+To pick up the work yourself, open the Shoot, press ⌘K and choose **Take over remaining Picks**. That opens Picks with a pending assistant draft or no saved edit. Use **Review assistant edits** in the grid to apply just the changes you want.
 
 ## Add Argus to Claude Desktop
 
-Build the CLI once, from the repo:
+Local release builds include a matching helper at `/Applications/Argus.app/Contents/Resources/bin/argus`. If you use an older build or run from the repo, build the helper from the same checkout and use its absolute path instead.
 
 ```sh
 cargo build --release -p argus-cli
@@ -18,14 +43,14 @@ Then open Claude Desktop's Settings, go to Developer, and press Edit Config. Tha
 {
   "mcpServers": {
     "argus": {
-      "command": "/path/to/argus/target/release/argus",
+      "command": "/Applications/Argus.app/Contents/Resources/bin/argus",
       "args": ["mcp", "--library", "/Users/you/Pictures/Argus/Argus.library"]
     }
   }
 }
 ```
 
-The Library folder is created on first use if it doesn't exist. Point it at the same Library the app or `argus serve` uses and changes show up there too, since they share one `library.db`.
+Open the Library in Argus first. The server checks for an existing `library.db` and exits on a missing path. Use the same folder in both clients. The Mac app normally runs the Queue. To run queued work with the app closed, set `ARGUS_QUEUE=on` for the helper. This can also start pending deliveries.
 
 Quit Claude Desktop completely (Cmd-Q) and reopen it. Argus then appears in the tools menu under the chat box. Try "Import ~/Pictures/2026-10-12_tahoe into Argus and show me the contact sheet", then "reject the blurry ones".
 
@@ -34,13 +59,33 @@ If it doesn't show up, look at `~/Library/Logs/Claude/mcp-server-argus.log`. The
 ## Add Argus to Claude Code
 
 ```sh
-claude mcp add argus -- /path/to/argus/target/release/argus mcp --library /Users/you/Pictures/Argus/Argus.library
+claude mcp add argus -- /Applications/Argus.app/Contents/Resources/bin/argus mcp --library /Users/you/Pictures/Argus/Argus.library
 ```
+
+## Review a selection together
+
+1. In the grid, select the frames in view or open Picks. Press ⌘K and choose **Copy selection for assistant** or **Copy Picks for assistant**. The first command uses the selected frames in grid order. In Edit it copies the open Photo. An unsaved conflict blocks copying.
+2. Pass the copied text as `selection` to `get_contact_sheet`. Use `edited: true` and pages 1 through 4 for 95 Picks. The legend marks unavailable edits. Compare similar Picks within each Stack and leave the flags alone until the person decides.
+3. To send back frames 21 and 22, call `review_selection` with the original selection and `numbers: [21, 22]`. Copy the returned selection and choose **Open selection from clipboard** in ⌘K. A pair opens in Survey. A single Photo opens in Edit.
+4. For a tone comparison, call `render_photo` once with `version: 3` and once with `version: 53`, both with `framing_version: 53`. Omit the framing override to compare compositions. A linked Look uses today's settings.
+
+For different adjustments on each Photo, use `propose_edits` after reviewing the selection. Omit the Photos you want to leave alone. By default, the person can check the draft in the Library grid, untick individual Photos and apply the rest together. If the person asks you to apply the edits now, pass `apply: true`. Save the returned `batch_id` and `revisions` for `undo_batch`.
+
+Pass the `revisions` object from `review_selection` as `expected` on Recipe and Mask changes. Use the new revisions returned with the batch ID for Undo. If another client changes the Photo, show the proposed Recipe with `render_photo` and compare the latest saved version before applying a change. Repeating a relative edit with a fresh revision can apply it twice.
+
+For Export, include `expected` alongside `photo_ids` and `export` in `start_run.args`. Call `run_export` with that Run ID. File completion and delivery are separate. If the destination stops responding, compare the files in `list_jobs` under `args.uncertain` with the destination before using `reconcile_delivery`. Pass that entire list as `uncertain` and the paths that arrived as `accepted`. In the app, open Work (⌘5) and mark the files that arrived. An empty accepted list sends the whole uncertain chunk again.
 
 ## The tools
 
 | Tool | What it does |
 | --- | --- |
+| `agent_status` / `save_handoff` | Check the connected Library, build, worker, unfinished Runs and remaining Picks. Save the most recent review and optional file verification for this Shoot. |
+| `cull_batch` | Apply per-Photo Verdicts, reasons and stars as one undoable batch. |
+| `denoise_status` | Check the available base and any Denoise job for this Photo. |
+| `face_crops` | Compare detected faces from the original previews. |
+| `apply_preview` / `shoot_look_preview` / `framing_preview` | Try batch settings, a hero match or Crop and straighten without saving. |
+| `inspect_export` | Read and verify the exported JPEG, HEIC or TIFF and inspect the file or a native crop. |
+| `work_shoot` | Check, wait for or run local jobs scoped to one Shoot. |
 | `list_shoots` | Shoots in the Library, with Photo counts |
 | `rename_shoot` | Rename a Shoot by the naming rules; its originals folder follows |
 | `move_photos` | Move Photos to another Shoot or a new one (also how a Shoot is split); copied originals follow, an emptied Shoot is removed |
@@ -67,7 +112,8 @@ claude mcp add argus -- /path/to/argus/target/release/argus mcp --library /Users
 | `check_raw` | Decode a RAW (on a Card, in a folder, or a Photo) and check its sensor data is one photo all the way down; `damage` says where a failing card's corruption starts |
 | `damaged_photos` | Photos whose RAW data turns to noise or another photo partway down (found while rendering previews, or by `check_raw`), usually a sign of a failing Card |
 | `get_preview` | One Photo's details plus a JPEG (1024 px by default, 1536 at most) |
-| `get_contact_sheet` | A numbered grid of up to 30 thumbnails per page plus a legend from number to Photo id |
+| `review_selection` | Copy or reopen ordered Photos in this Library. Use `numbers` to return a smaller selection for Survey. |
+| `get_contact_sheet` | Up to 30 Photos per page. Use one Shoot, an ordered list of Photo IDs or a selection. Each legend entry gives the selection number, filename, Shoot, Photo ID, Version and preview source. |
 | `set_verdict` | One Verdict on many Photos. Recorded as the AI's by default, and the person's own flags are kept |
 | `set_rating` | One star Rating (0-5) on many Photos. Recorded as the AI's by default, and the person's own stars are kept |
 | `read_tags` | Each Photo's caption and Keywords (hierarchical, under a Facet), each marked as the person's or an AI suggestion not yet kept |
@@ -87,6 +133,7 @@ claude mcp add argus -- /path/to/argus/target/release/argus mcp --library /Users
 | `cull_shoot` | Run Argus's own Provider over a Shoot (Ollama by default, Gentle compute): Verdicts, stars, Stacks and Best Photos in one pass |
 | `rerate_shoot` | Learn as you cull: refresh a culled Shoot's AI stars from the person's Picks and Rejects so far (not an undo step), and return the Keepers first `order` (every Photo but the Rejects, likeliest keeper first) |
 | `read_recipe` / `write_recipe` | Read a Photo's Recipe, or save one as a new Version on many Photos in one batch |
+| `propose_edits` | Send the revisions from `review_selection` as `expected` and one entry per Photo in `edits`. Each entry needs `photo_id` and `set`. You can add `note` and `relative`. Argus stages Suggestions unless you pass `apply: true` at the person’s request. One stale revision stops the whole batch. |
 | `edit_recipe` | Change a few settings (exposure, temp, tint, contrast, highlights, shadows, whites, blacks, vibrance, saturation, `hsl.<colour>.<hue\|sat\|lum>`, and the retouch amounts `skin`, `eyes`, `teeth` and `correction.face`) on many Photos as one batch, absolute or relative |
 | `auto_edit` | Lightroom's Auto on `photo_ids` or every Photo of `shoot_id`, as one batch: exposure, tone, white balance and vibrance measured from small renders of each Photo (well under a second each, no model); the rest of the Recipe is kept |
 | `learn_edit_head` | Learn this Library's own Edit head from every RAW the person has exported, on top of the one Argus ships; Auto uses it when the Edit head is on |
@@ -103,7 +150,7 @@ claude mcp add argus -- /path/to/argus/target/release/argus mcp --library /Users
 | `view_depth` | Lens Blur's depth map, the focal range in use, a depth histogram, and the range around a point |
 | `render_photo` | See a Photo with its edits, rendered from the original (or try a draft Recipe without saving it) |
 | `list_versions` | A Photo's Recipe history: every Version with who made it and its batch label |
-| `undo_batch` | Undo one batch (a cull, a Look change, applied Suggestions): Recipes, Verdicts and Looks go back as they were. Defaults to the newest AI batch |
+| `undo_batch` | MCP requires the explicit batch ID and expected revisions. A later Recipe, Verdict or Rating on a target can block Undo. |
 | `list_looks` / `set_look` | Read a Shoot's Looks, or create or tune one (sliders as in `edit_recipe`) and put Photos under it; a new Look goes on the Picks |
 | `sync_to_look` | Lightroom's Sync: fold one Photo's own sliders into its Shoot's Look |
 | `paste_settings` | Lightroom's Copy/Paste and Sync settings: groups of one Photo's settings onto others, one batch |
@@ -112,16 +159,19 @@ claude mcp add argus -- /path/to/argus/target/release/argus mcp --library /Users
 | `rotate_photos` | Lightroom's Rotate Left / Right (⌘[ ⌘]): quarter turns (`by`, + clockwise) on many Photos, one batch; the crop turns with the picture and export follows |
 | `apply_shoot_look` | Edit's Apply look to Shoot: the hero's saved edit onto the ticked Photos of its Shoot, each a Shoot match to its own light (no model call), one batch; hand edits skipped, crops and spots kept |
 | `remove_look` | Take a Look off every Photo under it (the Look is kept, so undo puts it back) |
+| `export_plan` | Pass `photo_ids`, `expected` and `export` from a proposed Run. Add `verify: true` to compare prior files and get the ordered `changes`. Each entry in `receipts` lists a verified file, its Photo, recorded revision, current revision, size and BLAKE3 digest. Older records may lack the original revision. For a partial Export, put those IDs in `start_run.args.photo_ids` and the full reviewed order in `args.sequence_ids`. |
 | `export_photos` | Write edited JPEGs to a folder, never overwriting |
 | `send_to_photos` | Send exported files to the person's photo app in the background: Apple Photos on this Mac, or Google Photos once connected in Settings › Export, into an album named after the Shoot by default |
 | `add_to_apple_photos` | Import exported files into Apple Photos on this Mac, optionally into an album (macOS asks once to let Argus control Photos) |
-| `start_run` / `finish_run` / `list_runs` | Make an Export resumable: record it before it starts, pass its `run_id` to each `export_photos`, end it; a run left part way by a quit or crash finishes on the next start (`resume_run` job). `list_runs` shows the ones not finished |
+| `reconcile_delivery` | After checking the destination, confirm which files from an interrupted delivery arrived. Only the remainder goes back into the Queue. |
+| `run_export` | Write or resume an approved Export, check its progress or stop it. Delivery jobs are separate. |
+| `start_run` / `finish_run` / `list_runs` | Start an Export with its saved edits and settings. Give the Run ID to `run_export`. Older clients can still finish their own Runs. |
 | `crop.*` settings | `edit_recipe` also straightens (`crop.angle`, degrees) and crops (`crop.x/y/w/h`, fractions of the straightened frame, never empty corners) |
 | `suggest_edits` | Queue Suggestions (2-3 whole edits each) for one Photo, a list, or a Shoot (rejects skipped, Picks first). With no `provider`, or `ollama`, no model is asked: takes start from Auto, the Edit head and each character's look (ADR 0019) |
 | `match_to_photo` | "Apply this look to the rest": the Hero Photo's style becomes a Look, the others get 2 matched Suggestions under it (on a RAW the first is the Shoot match, worked out from the Shoot's hand edits without a model call) |
 | `pre_edit_shoot` | Edit as you cull: a Shoot match Suggestion for each Pick and likely keeper (4★ and up) the person hasn't edited, from the Shoot's hand edits, in the background with no model call. Runs by itself after each hand edit of a RAW and as the stars refresh. `every: true` is Lock look: every frame that is not a Reject, answered Shoot matches worked out again |
 | `offer_crop` | Crop like this: offer a Photo's crop as a Suggestion to the frames of its Shoot with the same shape shot within 2 minutes (inside their Shoot match when one is waiting). Runs by itself after each hand crop; a Photo without a crop takes its open offers back. Accepting one changes only the crop |
-| `suggest_heroes` | Which Photos of a Shoot to edit by hand first so the Shoot match learns the most: the most typical frame for one, the least-uncertainty set for more, counting the ones already edited (research lab E6/E11) |
+| `suggest_heroes` | Which Photos of a Shoot to edit by hand first so the Shoot match learns the most: the most typical frame for one, the least-uncertainty set for more, counting the ones already edited (research lab E6/E11). Restrict the search with `photo_ids` and use `preview_only: true` to rank from previews on this Mac. |
 | `list_suggestions` / `get_suggestion` | Open Suggestions for a Photo or Shoot (title, why, whole Recipe), or one with its preview JPEG |
 | `accept_suggestion` / `dismiss_suggestion` | The person's call: accepting saves a new Version; `suggestion_ids` accepts one take on each of several Photos in one batch |
 | `enqueue_job` / `list_jobs` / `cancel_job` / `reorder_jobs` | The Queue directly: kinds `suggest`, `suggest_shoot`, `match_hero`, `cull_shoot` (alias `rate_shoot`), `check_shoot`, `tag_photos`, `analyze`, `rank_presets`, `learn_edits`, `denoise`, `render_previews` (`jobs::KINDS`); asking twice returns the queued job; `reorder_jobs` sets the waiting order (the open Photo's work stays first) |
@@ -140,7 +190,7 @@ Tool failures (an unknown Photo, a bad argument) come back as tool errors with a
 
 ## The Queue
 
-Background AI work (`engine/src/jobs.rs`, ADR 0016) lives in the Library's `jobs` table, so a quit loses nothing: the next start puts a job left running back in the queue. The app and `argus serve` each run one worker (`ARGUS_QUEUE=off` turns it off); `argus work --library <dir> [--once] [--compute C]` runs one from the shell with the same holds as the app (battery, heat, idle and overnight waits, pause); `--drain` runs every queued job now, for benches and scripts. Highest priority first: the Photo open in Loupe or Edit 100 (run at Full), the next few in its filmstrip 70, previews after an Import 60, whole-Shoot fan-outs and culls 50, "apply to the rest" 40, Picks 20, others 10. The UI's `focus_photo` command {photo_id, next_ids} moves those up. `argus mcp` runs a worker too. A Library move waits until no job is running. The worker rests between jobs by Compute level (Gentle 5 s, Balanced 2 s) and goes to Full by itself after the Mac has been idle `idle_boost_min` minutes (3 by default). On battery only the open Photo's jobs run, and no boost to Full, unless `run_on_battery` or `run_anyway` (until next plugged in) is set; `ARGUS_POWER=battery|ac` fakes the power source. `retry_failed` re-queues failed jobs. Suggestions are one model request per Photo (`engine/src/suggest.rs`), sent to Ollama with `think: false` (`ARGUS_OLLAMA_THINK=1` lets Qwen think first; every request logs its prompt and output tokens and times to stderr as `argus ollama: ...`), with previews saved under `cache/suggestions/`; other threads enqueue with `enqueue_job` (`import_folder` with `cull` on queues `check_shoot` (the rules cull; `cull_shoot` when the model checks), then `suggest_shoot` and `tag_photos`, and the Analyzers queue `analyze`).
+The Mac app runs queued work. The MCP helper only runs work you request through `work_shoot` unless you enable the general worker with `ARGUS_QUEUE=on`. Background AI work (`engine/src/jobs.rs`, ADR 0016) lives in the Library's `jobs` table, so a quit loses nothing: the next start puts a job left running back in the queue. The app and `argus serve` each run one worker (`ARGUS_QUEUE=off` turns it off); `argus work --library <dir> [--once] [--compute C]` runs one from the shell with the same holds as the app (battery, heat, idle and overnight waits, pause); `--drain` runs every queued job now, for benches and scripts. Highest priority first: the Photo open in Loupe or Edit 100 (run at Full), the next few in its filmstrip 70, previews after an Import 60, whole-Shoot fan-outs and culls 50, "apply to the rest" 40, Picks 20, others 10. The UI's `focus_photo` command {photo_id, next_ids} moves those up. A Library move waits until no job is running. The worker rests between jobs by Compute level (Gentle 5 s, Balanced 2 s) and goes to Full by itself after the Mac has been idle `idle_boost_min` minutes (3 by default). On battery only the open Photo's jobs run, and no boost to Full, unless `run_on_battery` or `run_anyway` (until next plugged in) is set; `ARGUS_POWER=battery|ac` fakes the power source. `retry_failed` re-queues failed jobs. Suggestions are one model request per Photo (`engine/src/suggest.rs`), sent to Ollama with `think: false` (`ARGUS_OLLAMA_THINK=1` lets Qwen think first; every request logs its prompt and output tokens and times to stderr as `argus ollama: ...`), with previews saved under `cache/suggestions/`; other threads enqueue with `enqueue_job` (`import_folder` with `cull` on queues `check_shoot` (the rules cull; `cull_shoot` when the model checks), then `suggest_shoot` and `tag_photos`, and the Analyzers queue `analyze`).
 
 ## Adding a tool
 

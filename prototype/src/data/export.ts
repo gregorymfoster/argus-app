@@ -99,7 +99,7 @@ export const savedExportPresets = (): { id: string; label: string; summary: stri
   read<Preset[]>(PRESETS_KEY, []).map((p) => ({ id: p.id, label: p.label, summary: summary(p.set) }));
 export const deleteExportPreset = (id: string) => write(PRESETS_KEY, read<Preset[]>(PRESETS_KEY, []).filter((p) => p.id !== id));
 
-function summary(s: Partial<Settings>): string {
+export function summary(s: Partial<Settings>): string {
   const format = s.format === 'tiff' ? 'TIFF' : s.format === 'original' ? 'Original' : `${s.format === 'heic' ? 'HEIC' : 'JPEG'}${s.quality ? ` ${s.quality}` : ''}`;
   const size = !s.size || s.size === 'full' ? 'full size' : sizeLabel(s.size);
   const sharp = s.sharpen && s.sharpen !== 'off' ? ` · sharpen ${s.sharpen}` : '';

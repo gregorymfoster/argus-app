@@ -17,9 +17,9 @@
 //   ARGUS_BIN=../target/fast/argus    the bridge binary (default shown)
 
 import { createServer } from 'vite';
-import { chromium } from 'playwright';
+import { chromium, webkit } from 'playwright';
 import { spawn, execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { scratchDir } from './scratch.mjs';
 import { join } from 'node:path';
 
@@ -28,6 +28,12 @@ const opt = (name, d) => {
   const i = argv.indexOf(`--${name}`);
   return i >= 0 ? argv.splice(i, 2)[1] : d;
 };
+const engine = opt('browser', 'chromium');
+const rawFolder = opt('raws');
+const card = opt('card');
+const bases = opt('bases');
+const custom = opt('recipe');
+const sample = custom && JSON.parse(readFileSync(custom, 'utf8'));
 const nPhotos = Number(opt('photos', '2'));
 const nDrags = Number(opt('drags', '5'));
 const label = opt('label', new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-'));
@@ -38,7 +44,7 @@ const log = (s) => console.log(`[${stamp()}] ${s}`);
 
 // A Library of the first sample RAWs (A7R V first: Greg's camera).
 const library = join(scratchDir('drag'), 'lib');
-const raws = ['raw-a7rv', 'raw'].map((d) => new URL(`../../fixtures/${d}`, import.meta.url).pathname).filter((d) => existsSync(d));
+const raws = rawFolder ? [rawFolder] : ['raw-a7rv', 'raw'].map((d) => new URL(`../../fixtures/${d}`, import.meta.url).pathname).filter((d) => existsSync(d));
 const src = join(scratchDir('drag-src'), 'in');
 mkdirSync(src);
 for (const f of raws.flatMap((d) => readdirSync(d).filter((f) => /\.arw$/i.test(f)).map((f) => join(d, f))).slice(0, nPhotos)) {
@@ -47,6 +53,11 @@ for (const f of raws.flatMap((d) => readdirSync(d).filter((f) => /\.arw$/i.test(
 log(`importing ${nPhotos} sample RAWs`);
 execFileSync(bin, ['import', src, '--library', library, '--camera-previews'], { stdio: 'ignore' });
 
+if (bases) {
+  const dest = join(library, 'cache', 'denoise');
+  mkdirSync(dest, { recursive: true });
+  for (const file of readdirSync(bases).filter((f) => f.endsWith('.bin'))) copyFileSync(join(bases, file), join(dest, file));
+}
 const bridge = spawn(bin, ['serve', '--library', library, '--port', String(port)], { stdio: ['ignore', 'ignore', 'inherit'], env: { ...process.env, ARGUS_QUEUE: 'off' } });
 const api = (cmd, args = {}) => fetch(`http://127.0.0.1:${port}/api/${cmd}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(args) }).then((r) => r.json());
 for (let i = 0; ; i++) {
@@ -58,9 +69,11 @@ for (let i = 0; ; i++) {
     await new Promise((r) => setTimeout(r, 200));
   }
 }
-const photos = (await api('photos')).map((p) => p.id);
+const ordered = (await api('photos')).sort((a, b) => a.file_name.localeCompare(b.file_name));
+if (bases && !readdirSync(bases).some((name) => name.startsWith(ordered[0].preview.split('/').pop().split('.')[0] + '.'))) throw new Error('No matching Denoise base for the first Photo');
+const photos = ordered.map((p) => p.id);
 
-const RECIPES = {
+const RECIPES = sample ? { saved: sample.global } : {
   plain: {},
   // Greg's usual look (project memory) plus the neighbourhood effects that cost the most.
   look: { highlights: -63, shadows: 47, vibrance: 14, tint: 6, clarity: 20, texture: 15, sharpen: 40 },
@@ -79,7 +92,7 @@ function instrument() {
   const w = window;
   w.__drag = { values: [], moves: [], renders: new Map(), shown: [] };
   // The pointer moves that drive the slider: a frame's age counts from the move that made its value.
-  w.addEventListener('pointermove', (e) => w.__drag.moves.push(e.timeStamp), { capture: true });
+  w.addEventListener('pointermove', () => w.__drag.moves.push(performance.now()), { capture: true });
   const hueOf = (recipe) => recipe?.global?.hsl?.orange?.hue ?? 0;
   const orig = w.fetch.bind(w);
   w.fetch = async (input, init) => {
@@ -91,7 +104,7 @@ function instrument() {
     const res = await orig(input, init);
     const body = await res.clone().json();
     const img = body?.images?.[0];
-    if (img) w.__drag.renders.set(img, { hue: hueOf(args.recipe), edge: args.long_edge ?? 0, sent, back: performance.now(), cmd: m[1] });
+    if (img) w.__drag.renders.set(img, { id: args.photo_id, hue: hueOf(args.recipe), edge: args.long_edge ?? 0, sent, back: performance.now(), cmd: m[1] });
     return res;
   };
   // A photo <img> whose src became a render: time it once decoded and painted.
@@ -109,14 +122,29 @@ function instrument() {
 }
 
 const results = [];
+const agesAll = [];
+const opens = [];
+let peak = 0;
+let zoomPeak = 0;
+let zoom = false;
+const sampler = setInterval(() => {
+  try {
+    const rss = Number(execFileSync('ps', ['-o', 'rss=', '-p', String(bridge.pid)], { encoding: 'utf8' }).trim());
+    peak = Math.max(peak, rss);
+    if (zoom) zoomPeak = Math.max(zoomPeak, rss);
+  } catch {}
+}, 250);
+let nextMs;
+let background;
+
 try {
-  browser = await chromium.launch(process.env.PW_CHROMIUM ? { executablePath: process.env.PW_CHROMIUM } : {});
+  browser = engine === 'webkit' ? await webkit.launch() : await chromium.launch(process.env.PW_CHROMIUM ? { executablePath: process.env.PW_CHROMIUM } : {});
   const ctx = await browser.newContext({ viewport: { width: 1500, height: 1000 }, deviceScaleFactor: 1 });
   const page = await ctx.newPage();
   await page.addInitScript(instrument);
   for (const [name, global] of Object.entries(RECIPES)) {
     for (const id of photos) {
-      await api('edit', { photo_id: id, recipe: { global }, label: 'drag-latency setup' });
+      await api('edit', { photo_id: id, recipe: sample || { global }, label: 'drag-latency setup' });
       await page.goto(`http://localhost:5199/?library=live#/edit/${id}`);
       await page.getByTestId('edit-panel').waitFor();
       // Sections remember being open across reloads.
@@ -126,10 +154,19 @@ try {
       await thumb.scrollIntoViewIfNeeded();
       // Wait for the first full render, so the RAW is decoded and cached as it is when Greg drags.
       await page.waitForFunction(() => window.__drag.shown.length > 0, null, { timeout: 60000 });
+      opens.push(await page.evaluate(() => window.__drag.shown[0].at));
       await page.waitForTimeout(800);
+      if (card && !background) {
+        background = api('import_folder', { folder: card }).then((r) => {
+          if (!r.imported) throw new Error(JSON.stringify(r));
+          log('background import: ' + r.imported);
+          return r.imported;
+        });
+      }
       for (let d = 0; d < nDrags; d++) {
         await page.evaluate(() => {
           window.__drag.values.length = 0;
+          window.__drag.renders.clear();
           window.__drag.moves.length = 0;
           window.__drag.shown.length = 0;
         });
@@ -197,6 +234,7 @@ try {
           if (move == null) continue;
           if (s.at <= lastInput) {
             ages.push(s.at - move);
+            agesAll.push(s.at - move);
             dragFrames++;
           }
         }
@@ -213,15 +251,31 @@ try {
           fps: dragMs ? (dragFrames / dragMs) * 1000 : 0,
           age_median: median(ages),
           age_p90: pct(ages, 0.9),
-          settle: settled && sharp ? sharp.at - D.moves[D.moves.length - 1] : null,
+          settle: settled && sharp ? sharp.at - lastInput : null,
           edges: [...new Set(D.shown.map((s) => s.edge))],
         });
         const r = results[results.length - 1];
         log(`${name} photo ${id} drag ${d + 1}: ${r.inputs} values (${r.inputs_per_s.toFixed(0)}/s), ${r.frames} frames (${r.fps.toFixed(1)}/s), age median ${fmt(r.age_median)} p90 ${fmt(r.age_p90)} ms, settle ${fmt(r.settle)} ms, edges ${r.edges.join('/')}`);
       }
+      if (sample) {
+        zoom = true;
+        await page.getByTestId('edit-stage').click();
+        await page.waitForFunction(() => window.__drag.shown.some((s) => s.cmd === 'render_detail'), null, { timeout: 60000 });
+        await page.waitForTimeout(500);
+        zoom = false;
+        if (photos.length > 1) {
+          const begin = Date.now();
+          await page.evaluate((id) => { window.__drag.shown.length = 0; location.hash = '#/edit/' + id; }, photos[1]);
+          await page.waitForFunction((id) => window.__drag.shown.some((s) => s.id === id && s.edge >= 1536), photos[1], { timeout: 60000 });
+          nextMs = Date.now() - begin;
+        }
+        break;
+      }
     }
   }
+  await background;
 } finally {
+  clearInterval(sampler);
   await browser?.close();
   await server.close();
   bridge.kill();
@@ -246,6 +300,7 @@ for (const name of Object.keys(RECIPES)) {
   const stat = (k) => ({ median: Math.round(median(col(k))), min: Math.round(Math.min(...col(k))), max: Math.round(Math.max(...col(k))) });
   summary[name] = { runs: rs.length, age_median_ms: stat('age_median'), age_p90_ms: stat('age_p90'), fps: stat('fps'), settle_ms: stat('settle'), settle_missed: rs.filter((r) => r.settle == null).length };
 }
+summary.display = { engine, opens, nextMs, peakEngineKiB: peak, zoomEngineKiB: zoomPeak, frames: agesAll.length, median: median(agesAll), p95: pct(agesAll, 0.95), sharpP95: pct(results.map((r) => r.settle).filter((v) => v != null), 0.95) };
 const report = { label, at: new Date().toISOString(), cpus: (await import('node:os')).cpus().length, summary, runs: results };
 const dir = new URL('../out/perf/', import.meta.url).pathname;
 mkdirSync(dir, { recursive: true });

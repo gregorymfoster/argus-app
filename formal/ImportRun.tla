@@ -18,7 +18,7 @@
 (*            copy is removed (remove_file), its own syscall step          *)
 (*   Insert   the main loop: INSERT the Photo row into the open            *)
 (*            transaction (not on disk until the next Commit)              *)
-(*   Commit   the main loop: commit every FLUSH_EVERY (500 ms), and at end *)
+(*   Commit   the main loop: commit a ready batch before waiting again    *)
 (*   Crash    the process dies: the open transaction is lost              *)
 (*   Resume   the next start: clear_tmp(copy folder), seen = committed     *)
 (*            hashes, every file of the card walked again                  *)

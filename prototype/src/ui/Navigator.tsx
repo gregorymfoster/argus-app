@@ -121,7 +121,7 @@ export function Navigator({
 }
 
 /** The zoom level on the stage, with the presets a click away. */
-export function ZoomReadout({ z, loading }: { z: ZoomPan; loading?: boolean }) {
+export function ZoomReadout({ z, loading, faces = [], draft }: { z: ZoomPan; loading?: boolean; faces?: { x: number; y: number }[]; draft?: boolean }) {
   const v = useZoomView(z);
   const at = current(z, v.s);
   const text =
@@ -134,7 +134,7 @@ export function ZoomReadout({ z, loading }: { z: ZoomPan; loading?: boolean }) {
           data-testid="zoom-readout"
           title="Zoom (Space, click, ⌘+ / ⌘−, pinch)"
         >
-          <span className="mono">{text}</span>
+          <span className="mono">{text}{draft && v.s > 1.001 ? " · Preview" : ""}</span>
           {loading && (
             <span
               className="zoom-sharpening"
@@ -146,6 +146,14 @@ export function ZoomReadout({ z, loading }: { z: ZoomPan; loading?: boolean }) {
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" side="top" className="min-w-[160px]">
+        {faces.map(({ x, y }, i) => (
+          <DropdownMenuItem key={i} onSelect={() => {
+            const s = z.scaleFor(100);
+            const { fw, fh } = z.fit();
+            const { W, H } = z.size();
+            z.set({ s, x: W / 2 - x * fw * s, y: H / 2 - y * fh * s }, true);
+          }}>Face {faces.length > 1 ? i + 1 : ''} · 100%</DropdownMenuItem>
+        ))}
         {PRESETS.map((p) => (
           <DropdownMenuItem key={String(p)} onSelect={() => z.preset(p)}>
             <span className="grow">{label(p)}</span>

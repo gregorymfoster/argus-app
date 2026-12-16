@@ -167,10 +167,12 @@ function TakesBody({ ask, onClose }: { ask: Extract<ApplyAsk, { kind: 'takes' }>
   const byId = useMemo(() => Object.fromEntries(ask.takes.map((t) => [t.photoId, t])), [ask]);
   const change = useMemo<Change>(() => ({ kind: 'recipes', recipes: Object.fromEntries(ask.takes.map((t) => [t.photoId, t.recipe])) }), [ask]);
   const pv = useApplyPreview(change, ids, true);
-  const tiles = tilesFor(ids, pv, (id) => byId[id].recipe, state.versions).map((t) => ({ ...t, startOff: ask.onHand && t.startOff !== undefined ? false : t.startOff, badge: t.badge ?? byId[t.id].title, says: t.says ?? byId[t.id].title }));
+  const proposal = ask.takes.some((t) => t.proposal);
+  const tiles = tilesFor(ids, pv, (id) => byId[id].recipe, state.versions).map((t) => ({ ...t, lock: proposal && t.warn ? 'kept' as const : t.lock, startOff: ask.onHand && t.startOff !== undefined ? false : t.startOff, badge: t.badge ?? byId[t.id].title, says: t.says ?? byId[t.id].title }));
   return (
     <ApplyBody
       testId="apply-edit"
+      wait={proposal && (!!pv.reading || !!pv.error)}
       title={ask.words?.title ?? "Accept the first Suggestion"}
       context={plural(ids.length)}
       note={<>{ask.words?.note ?? "Each photo with the AI's first suggestion for it."}{ask.onHand ? '' : ' Photos you edited by hand start left out.'} Click a photo to leave it out or put it in.</>}

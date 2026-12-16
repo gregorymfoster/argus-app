@@ -143,7 +143,12 @@ await check('smoke-modes', async () => {
   await settled(p, 150, async () => {
     if (!(await p.getByTestId('export-start').textContent())?.includes(`Export ${tiles - 1}`)) throw new Error('⌫ did not leave a Photo out');
   });
+  await p.keyboard.press('ControlOrMeta+Shift+e');
+  await settled(p, 150, async () => {
+    if (await p.locator('.export-tile.left-out').count()) throw new Error('⇧⌘E did not restore all Picks');
+  });
   // Remove location really toggles, and the Estimate follows the Size (Greg 2026-11-02).
+  await p.getByTestId('export-details').click();
   const loc = p.getByTestId('export-remove-location');
   const was = await loc.getAttribute('data-state');
   await loc.click();
@@ -260,8 +265,8 @@ await check('smoke-queue-drag-reorders', async () => {
 await check('smoke-meter-shows-ai-usage', async () => {
   const { p, ctx } = await page('#/cull');
   const line = p.locator('[data-testid="status-bar"] [data-testid="meter"]');
-  const text = await line.innerText();
-  if (!/^AI is using \d+% of the Mac$/.test(text.trim())) throw new Error(`meter line reads "${text}"`);
+  const text = await line.getAttribute('title');
+  if (!/^AI is using \d+% of the Mac/.test(text) || (await line.innerText()).trim()) throw new Error(`meter hint reads "${text}"`);
   await p.screenshot({ path: `${out}16-meter-line.png`, clip: { x: 0, y: 900 - 60, width: 720, height: 60 } });
   await line.click();
   await p.getByTestId('meter-panel').waitFor();

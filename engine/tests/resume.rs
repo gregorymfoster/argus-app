@@ -710,3 +710,119 @@ fn argus_import_is_a_run_and_queues_what_follows_like_the_apps() {
     assert_eq!(analyze[0].args["shoot_id"], json!(report.shoot_id));
     assert!(!argus_engine::power::awake_holds().contains(&awake_name(lib.root(), 1)));
 }
+
+#[test]
+fn importing_a_card_leaves_room_for_foreground_writes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let card = tmp.path().join("card");
+    for n in 0..110 {
+        write_jpeg(&card.join(format!("frame-{n:03}.jpg")), n * 2 + 1);
+    }
+    let root = tmp.path().join("lib");
+    let mut reader = Library::open(&root).unwrap();
+    let started = std::time::Instant::now();
+    let worker = std::thread::spawn(move || {
+        let mut writer = Library::open(&root).unwrap();
+        writer
+            .import(
+                &card,
+                &ImportOptions {
+                    max_in_flight: 1,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .imported
+    });
+    let mut edits = 0;
+    let mut latency = Vec::new();
+    let mut first = None;
+    let mut seen = 0;
+    while !worker.is_finished() {
+        // Sample each newly visible batch once. The Card drives the writes,
+        // so the test cannot manufacture contention by flagging in a loop.
+        let count = reader.shoots().unwrap().first().map_or(0, |s| s.photos);
+        if count <= seen {
+            std::thread::yield_now();
+            continue;
+        }
+        seen = count;
+        first.get_or_insert_with(|| started.elapsed());
+        let t = std::time::Instant::now();
+        let mut config = jobs::config(&reader).unwrap();
+        config.paused = !config.paused;
+        jobs::set_config(&reader, &config).unwrap();
+        reader
+            .set_verdict(
+                &[1],
+                argus_engine::library::Verdict::Pick,
+                argus_engine::library::Author::Person,
+                None,
+                None,
+            )
+            .unwrap();
+        latency.push(t.elapsed());
+        if !worker.is_finished() {
+            edits += 1;
+        }
+    }
+    assert_eq!(worker.join().unwrap(), 110);
+    assert!(!latency.is_empty(), "no batch appeared during Import");
+    latency.sort();
+    let p95 = latency[latency.len() * 95 / 100];
+    eprintln!(
+        "110 Photos, first {:?}, total {:?}, {} foreground pairs, p95 {:?}",
+        first,
+        started.elapsed(),
+        latency.len(),
+        p95
+    );
+    assert!(p95 < Duration::from_millis(250));
+    assert!(
+        edits > 0,
+        "no foreground write until the whole Card finished"
+    );
+}
+
+#[test]
+fn reviewed_export_freezes_edits_and_commits_delivery_once() {
+    let l = library(3);
+    let t = &l.tools;
+    let target = l.ids[2];
+    let folder = l.tmp.path().join("approved");
+    let review = json1(t, "review_selection", json!({"photo_ids":l.ids}));
+    let start = json!({"kind":"export","args":{"photo_ids":l.ids,"expected":review["revisions"],"export":{"folder":folder,"long_edge":128,"shoot_folder":false},"send":["apple_photos"]}});
+    let run = json1(t, "start_run", start.clone());
+    json1(
+        t,
+        "edit_recipe",
+        json!({"photo_ids":[target],"set":{"exposure":2}}),
+    );
+    assert!(t.call("start_run", start).is_err());
+    let reply = json1(t, "run_export", run.clone());
+    assert_eq!(reply["files"].as_array().unwrap().len(), 3);
+    let lib = Library::open(&l.root).unwrap();
+    let id = run["run_id"].as_i64().unwrap();
+    assert_eq!(
+        lib.run(id).unwrap().args["frozen"][target.to_string()]["revision"],
+        "0"
+    );
+    let files = names(&folder);
+    assert_eq!(files.len(), 3);
+    assert!(json1(t, "run_export", run)["skipped"].is_string());
+    assert_eq!(files, names(&folder));
+    let jobs = lib.jobs(None, Some("send_photos"), 50).unwrap();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].args["paths"].as_array().unwrap().len(), 3);
+    let revised = l.tmp.path().join("changed");
+    let now = json1(
+        t,
+        "export_photos",
+        json!({"photo_ids":[target],"folder":revised,"long_edge":128,"shoot_folder":false}),
+    );
+    let file = Path::new(now["exported"][0]["path"].as_str().unwrap());
+    assert_ne!(
+        std::fs::read(file).unwrap(),
+        std::fs::read(folder.join(file.file_name().unwrap())).unwrap()
+    );
+}

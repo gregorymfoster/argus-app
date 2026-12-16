@@ -36,7 +36,7 @@ pub(super) fn resume_run(tools: &Tools, job: &Job) -> Result<Value> {
         return Ok(json!({ "run_id": run.id, "skipped": run.status }));
     }
     match run.kind.as_str() {
-        "export" => resume_export(tools, job, &lib, &run),
+        "export" => drive_export(tools, Some(job), &lib, &run),
         "import" => {
             let args = run.args.get("tool").cloned().unwrap_or_else(|| json!({}));
             let mut req: crate::tools::ImportRequest = serde_json::from_value(args)
@@ -50,54 +50,85 @@ pub(super) fn resume_run(tools: &Tools, job: &Job) -> Result<Value> {
     }
 }
 
-fn resume_export(
+pub(crate) fn drive_export(
     tools: &Tools,
-    job: &Job,
+    job: Option<&Job>,
     lib: &Library,
     run: &crate::library::Run,
 ) -> Result<Value> {
+    // The OS releases ownership on crash, even when multiple clients share a Library.
+    let lock_path = std::env::temp_dir().join(format!(
+        "argus-export-{}-{}.lock",
+        lib.library_id()?,
+        run.id
+    ));
+    let lock = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_path)
+        .map_err(|e| Error(e.to_string()))?;
+    lock.try_lock()
+        .map_err(|_| Error("Export already running".into()))?;
+    let status = lib.run(run.id)?.status;
+    if !matches!(status, RunStatus::Running | RunStatus::Paused) {
+        return Ok(json!({"skipped":status}));
+    }
     // Ends the run and lets the Mac sleep on every exit, an error part way included.
     let live = lib.drive_run(run.id)?;
     let out = crate::tools::run_export(
         tools,
         run,
         &|done, total| {
-            let _ = lib.job_progress(job.id, done as i64, total as i64);
+            if let Some(job) = job {
+                let _ = lib.job_progress(job.id, done as i64, total as i64);
+            }
         },
         // Stopped from the Background work panel: what's whole stays, the rest is cleared.
-        &|| Ok(lib.job(job.id)?.status == JobStatus::Cancelled),
+        &|| {
+            Ok(match job {
+                Some(job) => lib.job(job.id)?.status == JobStatus::Cancelled,
+                None => lib.setting(&format!("export-stop-{}", run.id))? == Some(json!(true)),
+            })
+        },
     )?;
-    if out.stopped {
-        live.end(lib, RunEnd::Stopped)?;
-        return Ok(json!({ "run_id": run.id, "stopped": true, "exported": out.exported }));
-    }
-    // The window sends the files to Apple Photos or Google Photos once the whole Export is
-    // out; a quit before then leaves that to the resumed run.
-    let paths: Vec<PathBuf> = lib
-        .run_items(run.id)?
-        .into_iter()
-        .filter_map(|(_, p, done)| p.filter(|_| done))
-        .collect();
+    let stopped = out.stopped || out.failed.iter().any(|f| f["disk_full"] == true);
+    let mut writer = Library::open(tools.library())?;
     let mut sent = Vec::new();
-    for to in run.args["send"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-    {
-        if paths.is_empty() {
-            break;
+    let paths: Vec<_> = out
+        .files
+        .iter()
+        .filter_map(|x| x["path"].as_str())
+        .collect();
+    // The receipt and the Run ending commit together. Keep LiveRun outside
+    // the transaction so its drop handler never competes with our own writer.
+    writer.atomic(|lib| {
+        if !stopped && !paths.is_empty() {
+            for to in run.args["send"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                let args = json!({
+                    "to": to, "paths": paths, "album": run.args["album"], "export_run": run.id
+                });
+                let key = format!("export:{}:{to}", run.id);
+                let (id, _) = enqueue(lib, "send_photos", &args, None, Some(&key))?;
+                sent.push(json!({ "to": to, "job_id": id }));
+            }
         }
-        let mut args = json!({ "to": to, "paths": paths });
-        if let Some(a) = run.args.get("album").and_then(Value::as_str) {
-            args["album"] = json!(a);
-        }
-        let mut lib = Library::open(tools.library())?;
-        enqueue(&mut lib, "send_photos", &args, None, None)?;
-        sent.push(to.to_string());
-    }
-    live.end(lib, RunEnd::Done)?;
+        let end = if stopped {
+            RunEnd::Stopped
+        } else {
+            RunEnd::Done
+        };
+        lib.finish_run(run.id, end)?;
+        Ok(())
+    })?;
+    live.committed();
+    let _ = std::fs::remove_file(lock_path);
     Ok(
-        json!({ "run_id": run.id, "exported": out.exported, "already": out.already, "failed": out.failed, "sending": sent }),
+        json!({"run_id":run.id,"stopped":stopped,"files":out.files,"exported":out.exported,"already":out.already,"failed":out.failed,"sending":sent}),
     )
 }

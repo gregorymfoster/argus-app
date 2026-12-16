@@ -46,3 +46,13 @@ mutation claim records nothing before create_new
 detects KeepsItsName on jpeg NoEmptyNameWhenStopped on jpeg NoEmptyNameWhenDone on jpeg
 -     /\ item' = [item EXCEPT ![i] = [slot |-> slot, st |-> "intent"]]
 +     /\ UNCHANGED item
+
+mutation finish without recording the delivery
+detects DeliveryRecorded on jpeg
+-     /\ delivery' = "queued" /\ UNCHANGED accepted
++     /\ delivery' = "none" /\ UNCHANGED accepted
+
+mutation automatically retry a delivery with an unknown receipt
+detects NoResend on jpeg
+-           /\ delivery' = IF accepted = 1 THEN "confirmed" ELSE "queued"
++           /\ delivery' = "queued"

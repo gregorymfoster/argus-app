@@ -42,7 +42,7 @@ const FOLDER_MIME: &str = "application/vnd.google-apps.folder";
 const KEYCHAIN_SERVICE: &str = "Argus Google Drive";
 
 /// Where Argus talks to Google, with which client, and where tokens are kept.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     pub auth_url: String,
     pub token_url: String,
@@ -54,7 +54,7 @@ pub struct Config {
 }
 
 /// Where refresh tokens live.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Tokens {
     /// The macOS Keychain; `index` lists the signed-in accounts (emails, no secrets).
     Keychain { index: PathBuf },
@@ -164,9 +164,9 @@ impl Tokens {
         }
     }
 
-    fn get(&self, account: &str) -> Option<String> {
+    fn get(&self, account: &str) -> Result<Option<String>> {
         match self {
-            Tokens::File(f) => read_json::<TokenFile>(f).accounts.remove(account),
+            Tokens::File(f) => Ok(read_json::<TokenFile>(f).accounts.remove(account)),
             Tokens::Keychain { .. } => keychain::get(KEYCHAIN_SERVICE, account),
         }
     }
@@ -180,6 +180,7 @@ impl Tokens {
             }
             Tokens::Keychain { index } => {
                 keychain::set(KEYCHAIN_SERVICE, account, refresh)?;
+                clear_session(account);
                 let mut list: Vec<String> = read_json(index);
                 if !list.iter().any(|a| a == account) {
                     list.push(account.to_string());
@@ -197,6 +198,7 @@ impl Tokens {
                 write_private(f, &t)
             }
             Tokens::Keychain { index } => {
+                clear_session(account);
                 keychain::delete(KEYCHAIN_SERVICE, account);
                 let mut list: Vec<String> = read_json(index);
                 list.retain(|a| a != account);
@@ -211,11 +213,42 @@ mod keychain {
     use crate::{Error, Result};
     use security_framework::passwords;
 
-    pub fn get(service: &str, account: &str) -> Option<String> {
-        passwords::get_generic_password(service, account)
-            .ok()
-            .and_then(|b| String::from_utf8(b).ok())
+    pub fn get(service: &str, account: &str) -> Result<Option<String>> {
+        read_sign_in(passwords::get_generic_password(service, account))
     }
+
+    // After an app update macOS may ask again for access to the existing item.
+    // A declined or unavailable prompt says nothing about the Google sign-in.
+    fn read_sign_in(item: security_framework::base::Result<Vec<u8>>) -> Result<Option<String>> {
+        const ITEM_NOT_FOUND: i32 = -25300; // errSecItemNotFound
+        match item {
+            Ok(bytes) => String::from_utf8(bytes).map(Some).map_err(|_| {
+                Error("Google Drive: unreadable Keychain entry. Sign in again in Settings › Storage and backup.".into())
+            }),
+            Err(e) if e.code() == ITEM_NOT_FOUND => Ok(None),
+            Err(e) => Err(Error(format!(
+                "Google Drive: Argus couldn't read your saved sign-in from Keychain ({}). Unlock your Mac and retry. If macOS asks, allow Argus to access “Argus Google Drive”.",
+                e.code()
+            ))),
+        }
+    }
+    #[test]
+    fn only_a_missing_keychain_item_calls_for_another_sign_in() {
+        use security_framework::base::Error as MacError;
+        assert_eq!(
+            read_sign_in(Err(MacError::from_code(-25300))).unwrap(),
+            None
+        );
+        for code in [-128, -25293, -25308] {
+            let err = read_sign_in(Err(MacError::from_code(code))).unwrap_err();
+            assert!(err.0.contains("Keychain") && !err.0.contains("sign in again"));
+        }
+        assert_eq!(
+            read_sign_in(Ok(b"example".to_vec())).unwrap().as_deref(),
+            Some("example")
+        );
+    }
+
     pub fn set(service: &str, account: &str, secret: &str) -> Result<()> {
         passwords::set_generic_password(service, account, secret.as_bytes()).map_err(|e| {
             Error(format!(
@@ -231,8 +264,8 @@ mod keychain {
 #[cfg(not(target_os = "macos"))]
 mod keychain {
     use crate::{Error, Result};
-    pub fn get(_: &str, _: &str) -> Option<String> {
-        None
+    pub fn get(_: &str, _: &str) -> Result<Option<String>> {
+        Ok(None)
     }
     pub fn set(_: &str, _: &str, _: &str) -> Result<()> {
         Err(Error("Google Drive: no Keychain on this system".into()))
@@ -435,10 +468,31 @@ impl Quota {
 
 /// One signed-in account's Drive.
 pub struct Drive {
+    session: std::sync::Arc<Session>,
     c: Config,
     account: String,
+}
+
+struct Session {
     refresh: String,
     access: Mutex<Option<(String, Instant)>>,
+}
+
+struct Connection {
+    config: Config,
+    account: String,
+    at: Instant,
+    index_modified: Option<std::time::SystemTime>,
+    session: std::sync::Arc<Session>,
+}
+
+// Only the Mac's in-memory session is shared. The file-based test store stays isolated.
+static CONNECTIONS: Mutex<Vec<Connection>> = Mutex::new(Vec::new());
+fn clear_session(account: &str) {
+    CONNECTIONS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|s| s.account != account);
 }
 
 /// A Drive query string literal.
@@ -449,16 +503,43 @@ fn q_lit(s: &str) -> String {
 impl Drive {
     /// `account`'s Drive, if it is signed in.
     pub fn open(c: &Config, account: &str) -> Result<Drive> {
-        let refresh = c.tokens.get(account).ok_or_else(|| {
-            Error(format!(
-                "{PRODUCT} needs you to sign in again as {account} (Settings › Storage and backup)"
-            ))
-        })?;
+        let read = || -> Result<_> {
+            let refresh = c.tokens.get(account)?.ok_or_else(|| {
+                Error(format!("{PRODUCT} needs you to sign in again as {account} (Settings › Storage and backup)"))
+            })?;
+            Ok(std::sync::Arc::new(Session {
+                refresh,
+                access: Mutex::new(None),
+            }))
+        };
+        let session = if let Tokens::Keychain { index } = &c.tokens {
+            let index_modified = std::fs::metadata(index).and_then(|m| m.modified()).ok();
+            let mut cached = CONNECTIONS.lock().unwrap_or_else(|e| e.into_inner());
+            cached.retain(|s| {
+                s.at.elapsed() < Duration::from_secs(45 * 60)
+                    && (s.account != account
+                        || (s.config == *c && s.index_modified == index_modified))
+            });
+            if let Some(s) = cached.iter().find(|s| s.account == account) {
+                s.session.clone()
+            } else {
+                let session = read()?;
+                cached.push(Connection {
+                    config: c.clone(),
+                    account: account.into(),
+                    at: Instant::now(),
+                    index_modified,
+                    session: session.clone(),
+                });
+                session
+            }
+        } else {
+            read()?
+        };
         Ok(Drive {
             c: c.clone(),
             account: account.to_string(),
-            refresh,
-            access: Mutex::new(None),
+            session,
         })
     }
 
@@ -468,7 +549,11 @@ impl Drive {
 
     /// A fresh access token, reused for 45 minutes (Google's last an hour).
     fn token(&self) -> Result<String> {
-        let mut a = self.access.lock().unwrap_or_else(|e| e.into_inner());
+        let mut a = self
+            .session
+            .access
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if let Some((t, at)) = a.as_ref() {
             if at.elapsed() < Duration::from_secs(45 * 60) {
                 return Ok(t.clone());
@@ -479,13 +564,14 @@ impl Drive {
             .send_form([
                 ("client_id", self.c.client_id.as_str()),
                 ("client_secret", self.c.client_secret.as_str()),
-                ("refresh_token", self.refresh.as_str()),
+                ("refresh_token", self.session.refresh.as_str()),
                 ("grant_type", "refresh_token"),
             ])
             .answer()
             .map_err(|e| {
                 let e = http_err("sign-in", e);
                 if e.0.contains("invalid_grant") || e.0.contains("revoked") {
+                    clear_session(&self.account);
                     Error(format!(
                         "{PRODUCT} sign-in for {} expired: sign in again in Settings › Storage and backup",
                         self.account
@@ -619,12 +705,12 @@ impl Drive {
         Ok(out)
     }
 
-    /// Stream a file's content into `to` (created or truncated), with its MD5, blake3 and
+    /// Stream a file's content into an exclusive temporary file, with its MD5, blake3 and
     /// size from the same read. `progress(bytes)` follows the download about every 4 MB.
     pub fn download_to(
         &self,
         id: &str,
-        to: &Path,
+        to: &mut tempfile::NamedTempFile,
         progress: &dyn Fn(u64),
     ) -> Result<(String, String, u64)> {
         use md5::Digest;
@@ -635,8 +721,9 @@ impl Drive {
             .call()
             .answer()
             .map_err(|e| http_err("download", e))?;
-        let io = |e: std::io::Error| Error(format!("{}: {e}", to.display()));
-        let mut out = std::fs::File::create(to).map_err(io)?;
+        let path = to.path().to_owned();
+        let io = |e: std::io::Error| Error(format!("{}: {e}", path.display()));
+        let out = to.as_file_mut();
         let mut body = resp.into_body();
         let mut r = body.as_reader();
         let (mut md, mut b3) = (md5::Md5::new(), blake3::Hasher::new());

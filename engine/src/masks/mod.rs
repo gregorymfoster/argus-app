@@ -179,6 +179,65 @@ pub struct Mask {
     pub components: Vec<Component>,
 }
 
+/// A simple radial can blend straight into the output. Clip conservatively:
+/// the soft edge reaches 1.0001 radii and pixel centres are at x + 0.5.
+pub(crate) struct Radial {
+    x: f32,
+    y: f32,
+    rx: f32,
+    ry: f32,
+    feather: f32,
+}
+
+impl Radial {
+    pub(crate) fn simple(mask: &Mask) -> Option<Self> {
+        if mask.invert || !mask.components.is_empty() {
+            return None;
+        }
+        let Shape::Radial {
+            x,
+            y,
+            rx,
+            ry,
+            feather,
+        } = mask.shape
+        else {
+            return None;
+        };
+        Some(Self {
+            x: x as f32,
+            y: y as f32,
+            rx: rx.abs().max(1e-4) as f32,
+            ry: ry.abs().max(1e-4) as f32,
+            feather: feather.clamp(0.0, 1.0) as f32,
+        })
+    }
+
+    pub(crate) fn bounds(
+        &self,
+        w: usize,
+        h: usize,
+    ) -> (std::ops::Range<usize>, std::ops::Range<usize>) {
+        fn span(c: f32, r: f32, n: usize) -> std::ops::Range<usize> {
+            let r = r * 1.0001;
+            let start = (((c - r) * n as f32).floor() as usize)
+                .saturating_sub(1)
+                .min(n);
+            let end = (((c + r) * n as f32).ceil() as usize)
+                .saturating_add(1)
+                .min(n);
+            start..end.max(start)
+        }
+        (span(self.x, self.rx, w), span(self.y, self.ry, h))
+    }
+
+    pub(crate) fn weight(&self, x: usize, y: usize, w: usize, h: usize) -> f32 {
+        let u = ((x as f32 + 0.5) / w as f32 - self.x) / self.rx;
+        let v = ((y as f32 + 0.5) / h as f32 - self.y) / self.ry;
+        1.0 - smoothstep(1.0 - self.feather, 1.0 + 1e-4, u.hypot(v))
+    }
+}
+
 impl Mask {
     pub fn new(shape: Shape) -> Self {
         Mask {

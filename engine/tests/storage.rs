@@ -403,3 +403,32 @@ fn a_second_import_copies_into_the_folder_named_like_its_own_shoot() {
     );
     assert!(Path::new(&new.path).is_file());
 }
+
+#[test]
+fn clearing_cache_preserves_drive_state_and_uncataloged_raws() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let lib = Library::open(root).unwrap();
+    for path in [
+        "originals/shoot/unknown.ARW",
+        "originals/shoot/pair.JPG",
+        "cache/backup-drive/place/manifest.json",
+        "cache/cloud-originals.lock",
+        "cache/denoise/old.bin",
+    ] {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"123").unwrap();
+    }
+    let before = lib.storage().unwrap();
+    assert_eq!(before.untracked_raws.files, 1);
+    assert_eq!(before.untracked_raws.bytes, 3);
+    assert_eq!(before.cache.bytes, 3);
+    assert_eq!(lib.clear_cache().unwrap().bytes, 3);
+    assert_eq!(lib.storage().unwrap().cache.bytes, 0);
+    assert!(root.join("originals/shoot/unknown.ARW").is_file());
+    assert!(root
+        .join("cache/backup-drive/place/manifest.json")
+        .is_file());
+    assert!(root.join("cache/cloud-originals.lock").is_file());
+}

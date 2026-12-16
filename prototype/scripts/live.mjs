@@ -155,10 +155,18 @@ try {
   // start. It writes Verdicts and stars, so it must land before the steps read what "before"
   // was: under ui-gate's load it landed inside the flags step (Undo then put back the cull's
   // stars, not the ones read earlier) and beside the cancel step's own cull (2026-11-30).
-  for (const t0 = Date.now(); Date.now() - t0 < 120_000; await new Promise((r) => setTimeout(r, 250))) {
-    const jobs = (await api('/api/list_jobs', { method: 'POST', body: JSON.stringify({ limit: 200 }) })) ?? [];
-    if (!jobs.some((j) => (j.kind === 'cull_shoot' || j.kind === 'check_shoot') && (j.status === 'queued' || j.status === 'running'))) break;
-  }
+  const waitForCull = async () => {
+    // Tagging can stay queued until the Mac is idle. Only a cull or check
+    // can change the Verdicts and stars these assertions read.
+    for (const t0 = Date.now(); Date.now() - t0 < 120_000; ) {
+      const active = await Promise.all(['queued', 'running'].map((status) =>
+        api('/api/list_jobs', { method: 'POST', body: JSON.stringify({ status, limit: 200 }) })));
+      if (!active.flat().some((j) => ['cull_shoot', 'check_shoot', 'rate_shoot'].includes(j.kind))) return;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    throw new Error('Background cull still pending after two minutes. Verdicts may change during Undo.');
+  };
+  await waitForCull();
   const photos = await api(`/api/photos?shoot_id=${shoot.id}`);
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const p = await ctx.newPage();
@@ -199,11 +207,6 @@ try {
     for (const t0 = Date.now(); !(v = await f().catch(() => false)) && Date.now() - t0 < ms; ) await p.waitForTimeout(100);
     return v;
   };
-  // No Queue job queued or running, for up to 2 minutes (a starved box drains slowly).
-  const queueIdle = async () => {
-    const busy = async () => (await api('/api/progress', { method: 'POST', body: '{}' }))?.running || (await api('/api/list_jobs', { method: 'POST', body: JSON.stringify({ status: 'queued', limit: 1 }) })).length;
-    for (const t0 = Date.now(); (await busy().catch(() => true)) && Date.now() - t0 < 120000; ) await p.waitForTimeout(500);
-  };
   const recipeOf = async (id) => (await api('/api/read_recipe', { method: 'POST', body: JSON.stringify({ photo_id: id }) }))?.recipe?.global ?? {};
   const target = photos[photos.length - 1].id;
   const gotoGrid = async () => {
@@ -237,10 +240,7 @@ try {
 
   if (run('flags')) {
     await gotoGrid();
-    // Wait for the Queue to go idle first: a cull it finished between the read below and the
-    // key changed the Photo under the check, so ⌘Z put back a Verdict the check never saw
-    // (ui-gate under load, 2026-11-28: "⌘Z undid the flag in the Library (got unflagged by ai)").
-    await queueIdle();
+    await waitForCull();
     // Re-read: the Queue worker may have culled since `photos` was read (an app-imported
     // Library has a cull queued), and ⌘Z must put back what was there just before the key.
     const first = (await api(`/api/photos?shoot_id=${shoot.id}`)).find((x) => x.id === photos[0].id);
@@ -597,8 +597,8 @@ try {
     await p.getByTestId('previewing').getByText(/Punchy/).waitFor({ timeout: 5000 });
     await p.waitForTimeout(800); // the take's render
     await p.screenshot({ path: `${out}live-suggestions.png` });
-    await p.keyboard.press('Enter');
     const history0 = (await api('/api/list_versions', { method: 'POST', body: JSON.stringify({ photo_id: target }) })).length;
+    await p.keyboard.press('Enter');
     await settle(1200, async () => (await api('/api/list_versions', { method: 'POST', body: JSON.stringify({ photo_id: target }) })).length > history0);
     const accepted = await api('/api/read_recipe', { method: 'POST', body: JSON.stringify({ photo_id: target }) });
     check(JSON.stringify(accepted?.recipe) !== recipeBefore, `accepting a take saved its edit (${JSON.stringify(accepted?.recipe?.global)})`);
@@ -611,6 +611,10 @@ try {
     await p.keyboard.press('ControlOrMeta+z');
     await settle(1200, async () => (await sliders()) === slidersBefore);
     const undone = await sliders();
+    if (undone !== slidersBefore) {
+      const historyNow = await post('/api/list_versions', { photo_id: target });
+      console.error('Suggestion Undo', historyNow.slice(-4).map((v) => [v.version, v.batch_id, v.label]), await p.evaluate(() => ({ focus: document.activeElement?.tagName, writes: window.__argusWrites?.(), hash: location.hash })));
+    }
     check(undone === slidersBefore, `⌘Z undid the accepted take (${undone} vs ${slidersBefore})`);
   }
 
@@ -696,6 +700,7 @@ try {
     // Lift shadows goes right after, with no wait for the Recipe: fast back-to-back clicks stay covered.
     await p.getByRole('tab', { name: 'Edit', exact: true }).click();
     // Auto may already have added Lift shadows (it adds the Quick fixes a Photo needs): the click toggles it.
+    if (await p.getByTestId('edit-helpers').getAttribute('aria-expanded') === 'false') await p.getByTestId('edit-helpers').click();
     const shadowsWas = (await p.getByTestId('fix-shadows').getAttribute('aria-pressed')) === 'true';
     await p.getByTestId('fix-shadows').click();
     const fixed = (on) => on.includes('fix-shadows') !== shadowsWas;
@@ -928,8 +933,20 @@ try {
     // Something to keep: an edit and a Pick on a Photo that moves.
     await post('/api/edit_recipe', { photo_ids: [tail[0]], set: { exposure: 0.4 } });
     await post('/api/set_verdict', { photo_ids: [tail[0]], verdict: 'pick', as: 'person' });
+    // Opening either half refreshes the AI's stars on non-Rejects. Give
+    // those Photos distinct personal ratings before taking the snapshot.
+    // Leave the AI's ratings on Rejects in place and verify both authors.
+    const rated = all.filter((x) => x.verdict !== 'reject' || x.id === tail[0]);
+    for (const stars of [2, 4]) {
+      const ids = rated.filter((x) => (tail.includes(x.id) ? 4 : 2) === stars).map((x) => x.id);
+      if (ids.length) await post('/api/set_rating', { photo_ids: ids, stars, as: 'person' });
+    }
     const split = await post('/api/move_photos', { photo_ids: tail, new_shoot_name: 'Second half' });
-    const states = Object.fromEntries((await api('/api/photos')).map((x) => [x.id, { verdict: x.verdict, stars: x.stars }]));
+    const mark = (x) => JSON.stringify([x.verdict, x.verdict_by, x.stars, x.stars_by]);
+    const before = await api('/api/photos');
+    const states = new Map(before.map((x) => [x.id, mark(x)]));
+    const personal = new Map(before.filter((x) => x.stars_by === 'person').map((x) => [x.id, x.stars]));
+    check(rated.every((x) => personal.get(x.id) === (tail.includes(x.id) ? 4 : 2)), 'the personal ratings are saved before Combine');
     const recipes = Object.fromEntries(await Promise.all(all.map(async (x) => [x.id, JSON.stringify(await recipeOf(x.id))])));
     check(split.shoot_id > 0, `split the Shoot in two first (${JSON.stringify(split)})`);
     // A fresh load, so the sidebar lists the Shoot the engine just made.
@@ -956,7 +973,8 @@ try {
     const merged = after.find((s) => s.id === shoot.id || s.id === split.shoot_id);
     const inside = merged ? await api(`/api/photos?shoot_id=${merged.id}`) : [];
     check(inside.length === all.length, `the combined Shoot holds all ${all.length} Photos (${inside.length})`);
-    check(inside.every((x) => states[x.id]?.verdict === x.verdict && states[x.id]?.stars === x.stars), 'every Photo kept its flag and stars');
+    const changed = inside.filter((x) => states.get(x.id) !== mark(x)).map((x) => [x.id, states.get(x.id), mark(x)]);
+    check(!changed.length, 'every Photo kept its flag, stars and authors' + (changed.length ? ' ' + JSON.stringify(changed) : ''));
     check(inside.find((x) => x.id === tail[0])?.verdict === 'pick' && JSON.parse(recipes[tail[0]]).exposure === 0.4, 'including the Pick and the +0.4 exposure on a moved Photo');
     const same = await Promise.all(inside.map(async (x) => JSON.stringify(await recipeOf(x.id)) === recipes[x.id]));
     check(same.every(Boolean), 'every Photo kept its edits');

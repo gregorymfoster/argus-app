@@ -20,6 +20,7 @@ export interface Storage {
   library: string;
   photos: number;
   originals_in_library: Usage;
+  untracked_raws?: Usage;
   originals_elsewhere: Usage;
   missing: number;
   /** Cloud originals: only in a Google Drive place, not on this disk (ADR 0022). */

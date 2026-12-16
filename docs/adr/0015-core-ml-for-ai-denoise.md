@@ -30,3 +30,8 @@ The first Denoise after an install or a model change pays a one-time compile of 
 Core ML on the GPU doesn't take the CPU cores the Compute levels guard, so a Denoise job no longer slows Greg's other apps the way the CPU path did. It still waits for idle like other model jobs when it's a batch.
 
 The Core ML path can only be checked on a Mac. The cloud checks the converter (traced network against the ONNX model) and type-checks the Objective-C calls; the Mac thread runs `argus denoise --compare` after each change to the model or `coreml.rs`.
+
+## Addendum, 2026-12-15: bases are made at the size they are looked at
+
+The model itself is the floor: 1,080 tiles at about 22 ms each on a quiet M4 Max is roughly what its GPU gives, so the same network over the same pixels can't get much faster. What can change is the pixels. Greg picked "Both, view-size first" (2026-12-15): Prepare and a first open make a view-size base, the Edit view's own 1536 px image (35 tiles); a zoom past it queues the half-size base and then the full one; exports and idle Picks still make the full one. Renders up to 1536 px keep reading the view-size base after a bigger one lands, so the Edit view doesn't shift and never reads 300 MB to show 1.6 MP. The cost is a softer zoomed view for the seconds until the half base lands, and on mildly noisy, textured frames a view-size result no better than the noisy frame at that scale (`bench/denoise/README.md`). A lighter network for full-size exports is a separate experiment.
+

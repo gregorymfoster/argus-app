@@ -14,8 +14,9 @@ const GB = 1e9;
 type Mode = Keep['keep'];
 const MODES: { value: Mode; label: string; title: string }[] = [
   { value: 'all', label: 'Keep all', title: 'Every original stays on this Mac' },
-  { value: 'limit', label: 'Up to a limit', title: 'The originals you used most recently stay; the rest live only in Drive' },
-  { value: 'previews', label: 'Only previews', title: 'Every original Drive holds leaves this Mac' },
+  { value: 'limit', label: 'Up to a limit', title: 'Keep recent Picks first, then other recent originals' },
+  { value: 'working', label: 'Combined limit', title: 'Count copied originals, previews and caches together. Keep offline previews and active Photos even above the limit.' },
+  { value: 'previews', label: 'Only previews', title: 'Keep previews here after Drive verifies the originals' },
 ];
 const fail = (e: unknown) => toast(errorText(e), { id: 'argus' });
 
@@ -24,7 +25,7 @@ export function SpaceOnMac({ hasDrive, onChange }: { hasDrive: boolean; onChange
   const { cloud: c, changed } = useCloudSummary();
   if (!c) return null;
   const mode = c.keep.keep;
-  const limitGb = c.keep.keep === 'limit' ? Math.round(c.keep.limit_bytes / GB) : 20;
+  const limitGb = 'limit_bytes' in c.keep ? Math.round(c.keep.limit_bytes / GB) : 20;
   const stop = Math.max(0, LIMITS.findIndex((g) => g >= limitGb));
   const set = (k: Keep) =>
     void setKeepOriginals(k).then((r) => {
@@ -37,16 +38,16 @@ export function SpaceOnMac({ hasDrive, onChange }: { hasDrive: boolean; onChange
     <div className="store-space" data-testid="space-on-mac">
       <h3 className="store-h">
         Space on this Mac
-        <span className="faint">{hasDrive ? 'originals Google Drive holds can live only there' : 'add a Google Drive backup to keep originals only in Drive'}</span>
+        <span className="faint">{mode === 'working' ? 'Includes previews and caches. Active Photos and offline previews can exceed the limit.' : hasDrive ? 'the limit covers originals only' : 'add a Google Drive backup to keep originals only in Drive'}</span>
       </h3>
       <div className="lib-row">
         <span>Originals on this Mac</span>
         <span className="grow" />
-        <Seg label="Which originals stay on this Mac" value={mode} onChange={(v: Mode) => set(v === 'limit' ? { keep: 'limit', limit_bytes: limitGb * GB } : { keep: v } as Keep)} items={MODES} />
+        <Seg label="Which originals stay on this Mac" value={mode} onChange={(v: Mode) => set(v === 'limit' || v === 'working' ? { keep: v, limit_bytes: limitGb * GB } : { keep: v } as Keep)} items={MODES} />
       </div>
-      {mode === 'limit' && (
+      {(mode === 'limit' || mode === 'working') && (
         <div className="lib-row">
-          <span className="muted nowrap">Keep up to</span>
+          <span className="muted nowrap">{mode === 'working' ? 'Combined limit' : 'Local originals limit'}</span>
           <Slider
             className="store-limit"
             aria-label="Space for originals on this Mac"
@@ -54,10 +55,10 @@ export function SpaceOnMac({ hasDrive, onChange }: { hasDrive: boolean; onChange
             max={LIMITS.length - 1}
             step={1}
             value={[stop]}
-            onValueCommit={([i]) => set({ keep: 'limit', limit_bytes: LIMITS[i] * GB })}
+            onValueCommit={([i]) => set({ keep: mode, limit_bytes: LIMITS[i] * GB })}
           />
           <span className="mono nowrap" data-testid="keep-limit">{LIMITS[stop]} GB</span>
-          <span className="faint">of recently used originals</span>
+          <span className="faint">Recent Picks stay first</span>
         </div>
       )}
       <div className="store-stats">
@@ -72,8 +73,8 @@ export function SpaceOnMac({ hasDrive, onChange }: { hasDrive: boolean; onChange
           <span className="faint">{c.can_free.toLocaleString()} on this Mac and checked in Drive</span>
         </div>
         <div className="store-stat grow">
-          <span className="faint">Safe by design</span>
-          <span className="faint">An original leaves only after Drive confirms its copy, and comes back checked. Files Argus reads from your own disks are never removed. Nothing in Drive changes.</span>
+          <span className="faint">After offloading</span>
+          <span className="faint">Drive may hold the only copy. Argus checks each file before freeing space and again when it downloads. Referenced files stay put.</span>
         </div>
       </div>
       <div className="lib-row">

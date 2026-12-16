@@ -65,7 +65,13 @@ impl Copy<'_> {
     }
 
     /// Put `src` at `rel`: adopt an equal file already there, else upload and check it.
-    fn put(&mut self, src: &Path, rel: &str, progress: &dyn Fn(u64)) -> Result<Entry> {
+    fn put(
+        &mut self,
+        src: &Path,
+        rel: &str,
+        expected: Option<&str>,
+        progress: &dyn Fn(u64),
+    ) -> Result<Entry> {
         if rel.split('/').any(|s| s == ".." || s.is_empty()) {
             return Err(Error(format!("bad path in the Library: {rel}")));
         }
@@ -74,6 +80,11 @@ impl Copy<'_> {
             None => (self.dir.clone(), rel),
         };
         let (md5, hash, bytes) = hashes(src).map_err(|e| io(src, e))?;
+        if expected.is_some_and(|want| want != hash) {
+            return Err(Error(
+                "Local original differs from the imported file. Check it before backing up.".into(),
+            ));
+        }
         let same = |f: &RemoteFile| f.size == bytes && f.md5.as_deref() == Some(md5.as_str());
         if let Some(there) = self.drive.child(&dir, name)? {
             // An earlier run's upload whose manifest was lost: adopt it only if equal.
@@ -210,24 +221,15 @@ impl Library {
         manifest.library = self.root.display().to_string();
 
         let all = self.backup_items(place, shoot)?;
-        let skipped = all
-            .iter()
-            .filter(|i| {
-                manifest
-                    .files
-                    .get(&i.rel)
-                    .is_some_and(|e| e.bytes == i.bytes)
-            })
-            .count() as u64;
-        let items: Vec<Item> = all
-            .into_iter()
-            .filter(|i| {
-                manifest
-                    .files
-                    .get(&i.rel)
-                    .is_none_or(|e| e.bytes != i.bytes)
-            })
-            .collect();
+        // Even a same-size manifest entry cannot vouch for a file that failed verification.
+        let valid = |i: &Item| {
+            !state.repair.contains(&i.rel)
+                && manifest.files.get(&i.rel).is_some_and(|e| {
+                    e.bytes == i.bytes && i.hash.as_ref().is_none_or(|h| *h == e.hash)
+                })
+        };
+        let (present, items): (Vec<_>, Vec<_>) = all.into_iter().partition(valid);
+        let skipped = present.len() as u64;
         let db_bytes = std::fs::metadata(self.root.join(super::super::DB_FILE))
             .map(|m| m.len())
             .unwrap_or(0);
@@ -245,7 +247,9 @@ impl Library {
             }
         }
         progress(0, total);
+        let stamp = self.catalog_stamp()?;
         self.drive_database(place, &mut copy, &mut manifest)?;
+        state.catalog_stamp = Some(stamp);
         let mut done_bytes = db_bytes;
         progress(done_bytes, total);
 
@@ -260,6 +264,7 @@ impl Library {
             differ: Vec::new(),
             verified_files: 0,
         };
+        let mut repaired = Vec::new();
         let mut last_save = Instant::now();
         for item in items {
             if budget.is_some_and(|b| started.elapsed() >= b) {
@@ -267,12 +272,13 @@ impl Library {
                 break;
             }
             let base = done_bytes;
-            match copy.put(&item.src, &item.rel, &|n| {
+            match copy.put(&item.src, &item.rel, item.hash.as_deref(), &|n| {
                 progress((base + n).min(total), total)
             }) {
                 Ok(entry) => {
                     report.copied_files += 1;
                     report.copied_bytes += entry.bytes;
+                    repaired.push(item.rel.clone());
                     manifest.files.insert(item.rel.clone(), entry);
                 }
                 Err(e) => report.failed.push(format!("{}: {}", item.rel, e.0)),
@@ -285,6 +291,15 @@ impl Library {
             }
         }
         copy.save(&mut manifest)?;
+        for rel in repaired {
+            state.repair.remove(&rel);
+        }
+        if report.done && !state.repair.is_empty() && report.failed.is_empty() {
+            report.failed.push(format!(
+                "{} originals still need repair. Check this backup before freeing space.",
+                state.repair.len()
+            ));
+        }
         Ok(report)
     }
 
@@ -388,6 +403,15 @@ impl Library {
             report.verified_files += 1;
             done += e.bytes;
             progress(done, total);
+        }
+        state
+            .repair
+            .retain(|path| !manifest.files.contains_key(path));
+        state.repair.extend(report.differ.iter().cloned());
+        for path in &state.repair {
+            if !manifest.files.contains_key(path) {
+                report.differ.push(path.clone());
+            }
         }
         // Keep the local copy of the manifest in step for Settings.
         let cache = cache_dir(&self.root, &place.id);

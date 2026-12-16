@@ -66,6 +66,61 @@ impl Library {
         ))
     }
 
+    /// A Look can change with no new Recipe version on any linked Photo.
+    /// Check the Look history as well as every current follower before Undo.
+    pub(crate) fn check_batch_looks(
+        &self,
+        batch: BatchId,
+        expected: &std::collections::BTreeMap<PhotoId, String>,
+    ) -> Result<()> {
+        let mut q = self
+            .db
+            .prepare(
+                "SELECT DISTINCT a.shoot_id, json_extract(a.look,'$.id'),
+             EXISTS(SELECT 1 FROM looks b WHERE b.shoot_id=a.shoot_id
+                AND json_extract(b.look,'$.id')=json_extract(a.look,'$.id')
+                AND b.id>a.id AND b.batch_id IS NOT ?1)
+             FROM looks a WHERE a.batch_id=?1",
+            )
+            .map_err(db_err)?;
+        let looks = q
+            .query_map([batch], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, bool>(2)?,
+                ))
+            })
+            .map_err(db_err)?;
+        for row in looks {
+            let (shoot, look, later) = row.map_err(db_err)?;
+            if later {
+                return Err(Error(format!("Look {look} changed after this batch")));
+            }
+            let ids = self.photos_under_look(shoot, &look)?;
+            if !ids.is_empty() {
+                self.check_revisions(&ids, Some(expected))?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_batch_flags(&self, batch: BatchId, only: Option<&[PhotoId]>) -> Result<()> {
+        for table in ["verdict_log", "rating_log"] {
+            let mut q=self.db.prepare(&format!("SELECT DISTINCT a.photo_id FROM {table} a JOIN {table} b ON b.photo_id=a.photo_id AND b.id>a.id WHERE a.batch_id=?1 AND b.batch_id IS NOT ?1")).map_err(db_err)?;
+            let changed = q
+                .query_map([batch], |row| row.get::<_, PhotoId>(0))
+                .map_err(db_err)?;
+            for row in changed {
+                let id = row.map_err(db_err)?;
+                if only.is_none_or(|ids| ids.contains(&id)) {
+                    return Err(Error(format!("Photo {id} changed after this batch")));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The newest batch, optionally only one made by `author`.
     pub fn last_batch(&self, author: Option<Author>) -> Result<Option<(BatchId, String)>> {
         self.db

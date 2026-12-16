@@ -210,7 +210,7 @@ pub fn sidecar_file_name(original_file_name: &str) -> String {
 
 /// The top level of every Keyword: who, where, what happened, what they were doing, and
 /// what's in the frame.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub enum Facet {
     People,
     Places,
@@ -255,7 +255,7 @@ pub const MAX_KEYWORD: usize = 64;
 
 /// A hierarchical Keyword, Lightroom style: a Facet, then levels from broad to narrow.
 /// `Places|Portugal|Lisbon`, `Subjects|Animals|dog`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct Keyword {
     pub facet: Facet,
     /// Below the Facet, broad to narrow. Never empty.

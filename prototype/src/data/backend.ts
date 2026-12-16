@@ -17,7 +17,7 @@ export const IN_APP = isTauri();
 // it also logs a console error, which fails every scripted check (shots, live, explore,
 // mac-e2e), so a hang shows up in a test before it reaches Greg. Commands that legitimately
 // run long get a bigger budget here; anything longer still belongs in the Queue.
-const LONG = new Set(['cull_shoot', 'export_photos', 'analyze_photo', 'scan_folder', 'rebuild_previews', 'move_library', 'suggest_edits', 'rank_presets', 'framing_preview', 'shoot_look_preview', 'export_usage_bench', 'relink_originals', 'set_model', 'models', 'view_depth', 'meaning_model', 'estimate_import', 'find_cards']);
+const LONG = new Set(['cull_shoot', 'run_export', 'export_photos', 'export_plan', 'analyze_photo', 'scan_folder', 'rebuild_previews', 'move_library', 'suggest_edits', 'rank_presets', 'framing_preview', 'suggest_heroes', 'shoot_look_preview', 'export_usage_bench', 'relink_originals', 'set_model', 'models', 'view_depth', 'meaning_model', 'estimate_import', 'find_cards']);
 export function budget(command: string): { slow: number; stall: number } {
   return LONG.has(command) ? { slow: 30_000, stall: 600_000 } : { slow: 10_000, stall: 90_000 };
 }

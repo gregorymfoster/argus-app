@@ -126,6 +126,11 @@ pub struct Exported {
     pub width: u32,
     pub height: u32,
     pub bytes: u64,
+    /// Digest of the exact encoded output, before any other app can change it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub digest: Option<String>,
+    #[serde(skip)]
+    pub(crate) proof: Option<Vec<u8>>,
     /// Written before, by the run this export resumes.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub resumed: bool,
@@ -393,6 +398,8 @@ pub fn export_to(
                 photo_id: item.photo.id,
                 path: copy.clone(),
                 sidecar: Some(xmp.clone()),
+                digest: None,
+                proof: None,
                 width: item.photo.width,
                 height: item.photo.height,
                 bytes,
@@ -427,6 +434,12 @@ pub fn export_to(
                 held,
             );
             let mut img = rendered?;
+            // Keep a small sRGB copy before delivery-only effects. A Display P3
+            // render must never be shown as though it had sRGB primaries.
+            let proof = match primaries {
+                crate::pipeline::Primaries::Srgb => preview(&img, long_edge(item, opts).is_none()),
+                crate::pipeline::Primaries::DisplayP3 => None,
+            };
             if let Some(s) = opts.sharpen {
                 sharpen(&mut img, s.amount());
             }
@@ -466,6 +479,8 @@ pub fn export_to(
                 photo_id: item.photo.id,
                 path,
                 sidecar: None,
+                proof,
+                digest: Some(blake3::hash(&data).to_hex().to_string()),
                 width: img.width as u32,
                 height: img.height as u32,
                 bytes,
@@ -473,6 +488,38 @@ pub fn export_to(
             })
         }
     }
+}
+
+pub(crate) const PROOF_EDGE: usize = 800;
+// Bump when the same Recipe and source can render differently.
+pub(crate) const RENDER_VERSION: u32 = 1;
+
+fn preview(img: &crate::RgbImage, full: bool) -> Option<Vec<u8>> {
+    let edge = img.width.max(img.height);
+    if edge <= PROOF_EDGE {
+        return (full || edge == PROOF_EDGE)
+            .then(|| render::encode_jpeg(img, 85).ok())
+            .flatten();
+    }
+    // Borrow the delivered pixels. Cloning a 61 MP frame just to resize it
+    // would cost about 180 MB.
+    let src = image::ImageBuffer::<image::Rgb<u8>, _>::from_raw(
+        img.width as u32,
+        img.height as u32,
+        img.data.as_slice(),
+    )?;
+    let fit = |n: usize| ((n * PROOF_EDGE + edge / 2) / edge).max(1) as u32;
+    let (w, h) = (fit(img.width), fit(img.height));
+    let thumb = image::imageops::thumbnail(&src, w, h);
+    render::encode_jpeg(
+        &crate::RgbImage {
+            width: w as usize,
+            height: h as usize,
+            data: thumb.into_raw(),
+        },
+        85,
+    )
+    .ok()
 }
 
 /// The long edge to render at for the chosen size, from the cropped Photo's shape.

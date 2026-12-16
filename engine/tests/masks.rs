@@ -395,3 +395,25 @@ fn a_person_mask_selects_parts_of_one_person() {
     let cheek = [f0.x + f0.w * 0.5, f0.y + f0.h * 0.75];
     assert!((at(&eyes, cheek) - at(&base, cheek)).abs() < 2.0);
 }
+
+#[test]
+fn simple_radials_match_full_plane_for_overlaps_and_edges() {
+    let img = ramp();
+    // Adding the same Mask is max(w, w). It forces evaluation on the full
+    // Canvas, so it is an independent reference for the bounded blend.
+    let mut layers = Vec::new();
+    for i in 0..26 {
+        let mask = json!({"kind":"radial","x":(i%5) as f64/4.0,"y":(i%3) as f64/2.0,
+            "rx": if i==5 {0.00001} else {0.24}, "ry":0.37, "feather": (i%5) as f64/4.0});
+        layers.push(json!({"id":format!("r{i}"),"mask":mask,"amount":(i*17)%201,
+            "adjust":{"exposure":if i%2==0 { 0.6 } else { -0.45 }}}));
+    }
+    let render = |v: &Vec<Value>| develop_rgb8_with(&img, &recipe(json!({"local":v})), None).data;
+    let fast = render(&layers);
+    for l in &mut layers {
+        let mut copy = l["mask"].clone();
+        copy["op"] = json!("add");
+        l["mask"]["components"] = json!([copy]);
+    }
+    assert_eq!(fast, render(&layers));
+}

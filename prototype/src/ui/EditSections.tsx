@@ -3,12 +3,11 @@
 // Each is a thin view over the Recipe's `global` (engine/src/recipe.rs), so the Agent and
 // the person change the same settings.
 
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { Slider as SliderPrimitive } from 'radix-ui';
 import { Pipette, Plus, X } from 'lucide-react';
 import type { Adjust, Calibration, CurveChannel, GradeRange, Grading, NumKey, Photo, PointColor, Points, Wheel } from '../domain/types';
 import { LIVE } from '../data/live';
-import { baseChanged } from '../data/liveEdit';
 import { usePoll } from '../data/poll';
 import { ProgressBar } from './Progress';
 import { fmt } from '../store/library';
@@ -496,24 +495,23 @@ export function Effects({ g, set }: { g: Adjust; set: SetGlobal }) {
 interface DenoiseStatus {
   raw: boolean;
   ready: boolean;
-  job: { status: 'queued' | 'running'; done: number; total: number; eta_s: number | null } | null;
+  full: boolean;
+  job: { full: boolean; status: 'queued' | 'running'; done: number; total: number; eta_s: number | null } | null;
 }
 
 /** AI Denoise's base for the open Photo: a bar with an ETA while the model runs over it. */
+export function useDenoiseStatus(photo: Photo, on: boolean) {
+  return usePoll<DenoiseStatus>(LIVE && on ? 'denoise_status' : null, { photo_id: Number(photo.id) }, 1000);
+}
+
 function DenoiseProgress({ photo, on }: { photo: Photo; on: boolean }) {
-  const s = usePoll<DenoiseStatus>(LIVE && on ? 'denoise_status' : null, { photo_id: Number(photo.id) }, 1000);
-  const ready = Boolean(s?.ready);
-  const was = useRef(ready);
-  useEffect(() => {
-    if (ready && !was.current) baseChanged();
-    was.current = ready;
-  }, [ready]);
+  const s = useDenoiseStatus(photo, on);
   if (!on || !s?.job) return null;
   const j = s.job;
   const pct = j.total ? Math.floor((j.done / j.total) * 100) : 0;
   return (
     <div style={{ margin: '2px 0 10px' }}>
-      <ProgressBar label={j.status === 'running' ? `Denoising ${pct}%` : 'Denoise queued'} done={j.total ? j.done : undefined} total={j.total || undefined} eta={j.eta_s} count={false} testId="denoise-progress" />
+      <ProgressBar label={j.status === 'running' ? `${j.full ? "Full detail" : "Denoising"} ${pct}%` : 'Denoise queued'} done={j.total ? j.done : undefined} total={j.total || undefined} eta={j.eta_s} count={false} testId="denoise-progress" />
     </div>
   );
 }

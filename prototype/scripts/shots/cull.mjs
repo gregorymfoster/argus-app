@@ -369,13 +369,22 @@ await check('smoke-cull-flags-every-photo', async () => {
   await settled(p, 200, async () => {
     if (!/ · 1 of /.test(await p.locator('.view-file').textContent())) throw new Error(`Go to next opened ${await p.locator('.view-file').textContent()}`);
   });
-  // Leaving with Photos unflagged says how many.
+  // Observe before Escape. A busy browser can dismiss a short-lived toast before
+  // Playwright polls the DOM. Also verify we actually left Cull and got the right count.
+  const expected = `${before - n} ${before - n === 1 ? 'Photo is' : 'Photos are'} still unflagged`;
+  await p.evaluate(() => {
+    window.cullWarnings = [];
+    const observer = new MutationObserver(() => {
+      for (const el of document.querySelectorAll('[data-sonner-toast]')) {
+        if (el.textContent.includes('still unflagged')) window.cullWarnings.push(el.textContent);
+      }
+      if (window.cullWarnings.length) observer.disconnect();
+    });
+    observer.observe(document.body, { childList: true, characterData: true, subtree: true });
+  });
   await p.keyboard.press('Escape');
-  // Enter's own "Kept 0, rejected 3" toast may still be up, so look for the warning among them all.
-  // Attached, not visible: under load Sonner can still be stacking it behind that toast (a flake
-  // in the landing gate, 2026-11-02, with the warning already in the DOM).
-  const warned = await p.locator('[data-sonner-toast]', { hasText: 'still unflagged' }).first().waitFor({ state: 'attached', timeout: 5000 }).then(() => true, () => false);
-  if (!warned) throw new Error(`no unflagged warning on leaving: ${await p.locator('[data-sonner-toast]').allTextContents()}`);
+  await p.waitForURL('**/#/cull');
+  await p.waitForFunction((text) => window.cullWarnings.some((warning) => warning.includes(text)), expected, { timeout: 5000 });
   await ctx.close();
 });
 
@@ -673,4 +682,21 @@ await check('smoke-eye-badges-on-tiles-and-loupe', async () => {
   await p.getByTestId('loupe-strip').getByTestId('eyes-closed').waitFor();
   await p.screenshot({ path: `${out}/18-loupe-eye-badge.png` });
   await ctx.close();
+});
+
+await check('smoke-explicit-selection', async () => {
+  const { p, ctx } = await page('#/export/sel/missing');
+  try {
+    for (const hash of ['#/export/sel/missing', '#/export/sel/p1,missing', '#/edit/missing', '#/export/sel/']) {
+      await p.goto(base + hash);
+      await p.getByTestId('missing-selection').waitFor({ timeout: 2500 });
+      if (await p.getByTestId('export-start').count()) throw Error('Missing selection enabled export');
+    }
+    await p.goto(base + '#/export/sel/p3,p1,p3');
+    await p.getByTestId('export-p3').waitFor();
+    const ids = await p.locator('.export-tile').evaluateAll(nodes => nodes.map(n => n.dataset.testid));
+    if (ids.join() !== 'export-p3,export-p1') throw Error('Wrong order: ' + ids);
+    await p.goto(base + '#/export');
+    await p.getByTestId('export-p0').waitFor();
+  } finally { await ctx.close(); }
 });

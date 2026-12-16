@@ -1069,3 +1069,36 @@ fn repeat_cull_passes_give_picks_a_round_that_undoes_with_the_batch() {
     let now = dispatch(&tools, "photo_states", json!({ "ids": [a] })).unwrap();
     assert_eq!(now[0]["round"], 0);
 }
+
+#[test]
+fn mask_coordinates_follow_the_render_and_draft() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("card");
+    write_jpeg(&src.join("a.jpg"), 600, 400, 3);
+    let t = Tools::new(dir.path().join("lib"));
+    dispatch(&t, "import_folder", json!({"folder":src})).unwrap();
+    let crop = json!({"x":0.1754,"w":0.5332,"h":1,"y":0,"angle":0});
+    let view = dispatch(
+        &t,
+        "render_photo",
+        json!({"photo_id":1,"recipe":{"crop":crop}}),
+    )
+    .unwrap();
+    let m = &view["to_original"];
+    assert!((m[0].as_f64().unwrap() * 0.5 + m[4].as_f64().unwrap() - 0.442).abs() < 1e-6);
+    let overlay = dispatch(&t,"view_mask",json!({"photo_id":1,"recipe":{"crop":crop},"mask":{"kind":"radial","x":0.442,"y":0.5,"rx":0.1,"ry":0.2}})).unwrap();
+    assert_eq!(overlay["to_original"], view["to_original"]);
+    let turned = dispatch(
+        &t,
+        "render_photo",
+        json!({"photo_id":1,"recipe":{"crop":{"turns":1}}}),
+    )
+    .unwrap();
+    assert_eq!(
+        turned["to_original"],
+        json!([0.0, -1.0, 1.0, 0.0, 0.0, 1.0])
+    );
+    assert!(dispatch(&t, "read_recipe", json!({"photo_id":1}))
+        .unwrap()
+        .is_null());
+}
