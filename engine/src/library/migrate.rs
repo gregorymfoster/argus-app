@@ -392,7 +392,7 @@ pub fn run(db: &mut Connection, root: &Path) -> Result<()> {
     let found = user_version(db)?;
     if found > LATEST {
         return Err(Error(format!(
-            "this Library was written by a newer Argus (schema v{found}; this one knows v{LATEST}). Update Argus to open it."
+            "this Library was written by a newer Argus (schema v{found}; this one knows v{LATEST}). Update Argus to open it. If Argus is up to date, quit the app that asked and open it again."
         )));
     }
     if found == LATEST {

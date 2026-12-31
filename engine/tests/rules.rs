@@ -150,19 +150,7 @@ fn drafts_are_looked_at_before_they_are_saved() {
     );
 
     // Many in one call: a frame and a close up each.
-    let mut parts = t
-        .call_agent(
-            "inspect_edit",
-            json!({ "photo_ids": ids, "edit": "Natural" }),
-        )
-        .unwrap();
-    let board = parts.pop().unwrap();
-    assert!(matches!(board, Part::Jpeg(b) if b.len() <= argus_engine::board::MAX_BYTES));
-    let Some(Part::Json(seen)) = parts.pop() else {
-        panic!("no findings")
-    };
-    assert_eq!(seen["left"], json!([]), "{seen}");
-    assert_eq!(seen["photos"].as_array().unwrap().len(), 3);
+    assert_eq!(crate::look(&t, &ids, "Natural").len(), 3);
     ai(&t, "commit_drafts", commit);
     assert_eq!(
         progress(&t),
@@ -190,7 +178,11 @@ fn many_at_once_says_what_it_could_not_look_at() {
         seen["failed"][0]["photo_id"], ids[0],
         "no such Draft: {seen}"
     );
-    assert_eq!(seen["left"], json!([ids[8]]), "eight per call");
+    // Eight at most, fewer when time runs out, and every Photo is accounted for.
+    let left = seen["left"].as_array().unwrap().len();
+    assert!((1..9).contains(&left), "{seen}");
+    assert_eq!(seen["left"], json!(ids[9 - left..]));
+    assert_eq!(seen["photos"].as_array().unwrap().len(), 8 - left);
 }
 
 #[test]

@@ -26,10 +26,11 @@ mod table;
 mod tone;
 pub mod white;
 
+use std::sync::Arc;
+
 use crate::color::{calibration_matrix, parametric, smooth, Color};
-use crate::pipeline::{
-    invert33, mul33, srgb_decode, srgb_encode, HslBands, Primaries, SRGB_TO_P3, SRGB_TO_XYZ,
-};
+use crate::pipeline::{invert33, mul33, srgb_decode, srgb_encode, HslBands, Primaries, SRGB_TO_P3};
+use crate::recent::Recent;
 use crate::recipe::Adjust;
 use profile::{Profile, Range, PROPHOTO_LUMA, SRGB_TO_PROPHOTO};
 pub use switch::{Engine, Process};
@@ -41,10 +42,13 @@ use white::White;
 /// The camera behind a linear image: what turns its numbers into colours.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Camera {
-    pub model: String,
     /// As-shot white balance (R, G, B), already applied to the image.
     pub wb: [f32; 3],
     pub xyz_to_cam: [[f32; 3]; 3],
+    /// The same matrix for tungsten light, where the camera's maker or Adobe measured one.
+    pub tungsten: Option<[[f32; 3]; 3]>,
+    /// Stops the file says its camera counts on (a DNG's BaselineExposure).
+    pub exposure: Option<f32>,
 }
 
 impl Camera {
@@ -125,12 +129,12 @@ impl Input {
             Some(c) => {
                 let gains = gains(c.as_shot(), &c.xyz_to_cam);
                 let total = std::array::from_fn(|i| c.wb[i] * gains[i]);
-                let ev = ev + profile.camera_exposure(c);
+                let ev = ev + profile.exposure(c);
                 (profile.camera_matrix(c, total), gains, ev, None)
             }
             None => {
-                let srgb = invert33(&SRGB_TO_XYZ);
-                let g = gains(White::of_gains([1.0; 3], &srgb), &srgb);
+                let (white, screen) = White::of_screen();
+                let g = gains(white, &screen);
                 // Grey keeps its brightness.
                 let y = 0.2126 * g[0] + 0.7152 * g[1] + 0.0722 * g[2];
                 let base = Curve::rising(|s| profile.base(s));
@@ -235,49 +239,108 @@ struct Colors {
     to_screen: lab::Matrix,
     /// The same with the profile's colours and the Recipe's colour panels;
     /// None when they leave every colour alone.
-    table: Option<Table>,
+    table: Option<Arc<Table>>,
 }
+
+/// The settings a [`Table`] is made of: everything else at rest.
+#[derive(PartialEq)]
+struct Made {
+    raw: bool,
+    primaries: Primaries,
+    adjust: Adjust,
+}
+
+impl Made {
+    fn of(raw: bool, primaries: Primaries, a: &Adjust) -> Self {
+        let adjust = Adjust {
+            vibrance: a.vibrance,
+            saturation: a.saturation,
+            hsl: a.hsl,
+            curve: a.curve.clone(),
+            grading: a.grading,
+            calibration: a.calibration,
+            point_color: a.point_color.clone(),
+            ..Adjust::default()
+        };
+        Made {
+            raw,
+            primaries,
+            adjust,
+        }
+    }
+}
+
+/// A table takes most of a Drag preview's time, and light and white balance sliders leave it
+/// as it is. The Photo's own and a few Masks', at 2.4 MB each.
+static TABLES: Recent<Made, Table> = Recent::new(8);
 
 impl Colors {
     fn new(profile: &Profile, raw: bool, adjust: &Adjust, primaries: Primaries) -> Self {
+        let made = Made::of(raw, primaries, adjust);
+        let table = (raw || made.adjust != Adjust::default()).then(|| {
+            // One Profile runs at a time; a test's own is a different place in memory.
+            if std::ptr::eq(profile, Profile::fitted()) {
+                let table = |m: &Made| Ok::<_, std::convert::Infallible>(Self::table(profile, m));
+                match TABLES.get_or(made, table) {
+                    Ok(t) => t,
+                    Err(never) => match never {},
+                }
+            } else {
+                Arc::new(Self::table(profile, &made))
+            }
+        });
+        Colors {
+            to_screen: Self::to_screen(primaries),
+            table,
+        }
+    }
+
+    fn to_screen(primaries: Primaries) -> lab::Matrix {
         let to_srgb = invert33(&SRGB_TO_PROPHOTO);
-        let to_screen = match primaries {
+        match primaries {
             Primaries::DisplayP3 => mul33(&SRGB_TO_P3, &to_srgb),
             _ => to_srgb,
-        };
-        let xyz_to_screen = mul33(&to_screen, &invert33(&lab::PROPHOTO_TO_XYZ));
+        }
+    }
+
+    fn table(profile: &Profile, made: &Made) -> Table {
+        let Made {
+            raw,
+            primaries,
+            adjust,
+        } = made;
+        let xyz_to_screen = mul33(
+            &Self::to_screen(*primaries),
+            &invert33(&lab::PROPHOTO_TO_XYZ),
+        );
         let f = |v: f64| (v / 100.0) as f32;
         let (vibrance, saturation) = (f(adjust.vibrance), f(adjust.saturation));
         let hsl = HslBands::from_recipe(&adjust.hsl);
         let panels = Color::new(adjust);
-        let moves = raw || vibrance != 0.0 || saturation != 0.0;
-        let table = (moves || hsl.is_some() || panels.is_some()).then(|| {
-            Table::build(|tone, rgb| {
-                let y: f32 = (0..3).map(|i| PROPHOTO_LUMA[i] * rgb[i]).sum();
-                let rgb = rgb.map(|v| v * lab::luminance(tone * 100.0) / y);
-                let xyz =
-                    lab::to_xyz(profile.color(lab::from_prophoto(rgb), raw, vibrance, saturation));
-                let mut out = lab::apply(&xyz_to_screen, xyz);
-                if raw {
-                    out = profile.on_screen(out, xyz[1]);
-                }
-                if hsl.is_none() && panels.is_none() {
-                    return out;
-                }
-                let mut out = out.map(srgb_encode);
-                if let Some(p) = &panels {
-                    out = p.curves(out);
-                }
-                if let Some(h) = &hsl {
-                    out = h.apply(out);
-                }
-                if let Some(p) = &panels {
-                    out = p.grade(out);
-                }
-                out.map(srgb_decode)
-            })
-        });
-        Colors { to_screen, table }
+        Table::build(|tone, rgb| {
+            let y: f32 = (0..3).map(|i| PROPHOTO_LUMA[i] * rgb[i]).sum();
+            let rgb = rgb.map(|v| v * lab::luminance(tone * 100.0) / y);
+            let color = profile.color(lab::from_prophoto(rgb), *raw, vibrance, saturation);
+            let xyz = lab::to_xyz(color);
+            let mut out = lab::apply(&xyz_to_screen, xyz);
+            if *raw {
+                out = profile.on_screen(out, xyz[1]);
+            }
+            if hsl.is_none() && panels.is_none() {
+                return out;
+            }
+            let mut out = out.map(srgb_encode);
+            if let Some(p) = &panels {
+                out = p.curves(out);
+            }
+            if let Some(h) = &hsl {
+                out = h.apply(out);
+            }
+            if let Some(p) = &panels {
+                out = p.grade(out);
+            }
+            out.map(srgb_decode)
+        })
     }
 
     /// The display-encoded pixels for lightnesses (0..1 of L*) and linear ProPhoto by channel.

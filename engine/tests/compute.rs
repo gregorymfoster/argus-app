@@ -41,49 +41,53 @@ fn levels_parse_and_default_to_gentle() {
 
 #[test]
 fn gentle_backgrounds_and_duty_cycles_ollama_then_lets_it_go() {
-    let rec = Recorder::default();
-    let t = Throttle::start(Compute::Gentle, rec.clone());
-    std::thread::sleep(Duration::from_millis(4500)); // past one 4 s run phase
-                                                     // Interactive is process-wide: another test's Agent request or preview can hold it and
-                                                     // skip a pause, so wait for one (up to 30 s) rather than trusting the first phase.
-    let t0 = std::time::Instant::now();
-    while !rec.log().contains(&"pause 42".into()) && t0.elapsed() < Duration::from_secs(30) {
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    drop(t);
-    let log = rec.log();
-    assert_eq!(
-        log[..2],
-        ["resume 42", "bg 42 false"],
-        "thaws Ollama left by a crash"
-    );
-    assert!(log.contains(&"bg 42 true".into()));
-    assert!(log.contains(&"pause 42".into()));
-    // Nothing is left paused or in the background once the Throttle is gone.
-    let tail: Vec<_> = log.iter().rev().take(2).cloned().collect();
-    assert_eq!(tail, ["bg 42 false", "resume 42"]);
+    // Interactive holds every Queue in the process, and theirs would hold this.
+    let test = "compute::gentle_backgrounds_and_duty_cycles_ollama_then_lets_it_go";
+    crate::alone(test, || {
+        let rec = Recorder::default();
+        let t = Throttle::start(Compute::Gentle, rec.clone());
+        std::thread::sleep(Duration::from_millis(4500)); // past one 4 s run phase
+                                                         // Interactive is process-wide: another test's Agent request or preview can hold it and
+                                                         // skip a pause, so wait for one (up to 30 s) rather than trusting the first phase.
+        let t0 = std::time::Instant::now();
+        while !rec.log().contains(&"pause 42".into()) && t0.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        drop(t);
+        let log = rec.log();
+        assert_eq!(
+            log[..2],
+            ["resume 42", "bg 42 false"],
+            "thaws Ollama left by a crash"
+        );
+        assert!(log.contains(&"bg 42 true".into()));
+        assert!(log.contains(&"pause 42".into()));
+        // Nothing is left paused or in the background once the Throttle is gone.
+        let tail: Vec<_> = log.iter().rev().take(2).cloned().collect();
+        assert_eq!(tail, ["bg 42 false", "resume 42"]);
 
-    // While the person waits on the model (an Agent request), Gentle stops pausing it and
-    // lifts its background QoS. Same test, as Interactive is process-wide.
-    let rec = Recorder::default();
-    let t = Throttle::start(Compute::Gentle, rec.clone());
-    std::thread::sleep(Duration::from_millis(300));
-    let waiting = Interactive::begin();
-    std::thread::sleep(Duration::from_millis(4500));
-    // The lift lands when the running 4 s phase ends; another test's Interactive at the
-    // start can push that phase later, so give it up to 10 s more.
-    let t0 = std::time::Instant::now();
-    while rec.log().last().map(String::as_str) != Some("bg 42 false")
-        && t0.elapsed() < Duration::from_secs(10)
-    {
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    let during = rec.log().len();
-    assert!(!rec.log().contains(&"pause 42".into()), "{:?}", rec.log());
-    assert_eq!(rec.log().last().unwrap(), "bg 42 false", "lifted");
-    drop(waiting);
-    drop(t);
-    assert!(rec.log()[during..].contains(&"resume 42".into()));
+        // While the person waits on the model (an Agent request), Gentle stops pausing it and
+        // lifts its background QoS. Same test, as Interactive is process-wide.
+        let rec = Recorder::default();
+        let t = Throttle::start(Compute::Gentle, rec.clone());
+        std::thread::sleep(Duration::from_millis(300));
+        let waiting = Interactive::begin();
+        std::thread::sleep(Duration::from_millis(4500));
+        // The lift lands when the running 4 s phase ends; another test's Interactive at the
+        // start can push that phase later, so give it up to 10 s more.
+        let t0 = std::time::Instant::now();
+        while rec.log().last().map(String::as_str) != Some("bg 42 false")
+            && t0.elapsed() < Duration::from_secs(10)
+        {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let during = rec.log().len();
+        assert!(!rec.log().contains(&"pause 42".into()), "{:?}", rec.log());
+        assert_eq!(rec.log().last().unwrap(), "bg 42 false", "lifted");
+        drop(waiting);
+        drop(t);
+        assert!(rec.log()[during..].contains(&"resume 42".into()));
+    });
 }
 
 #[test]
@@ -129,29 +133,32 @@ fn cpu_share_grows_with_the_compute_level() {
 
 #[test]
 fn a_cull_in_another_process_makes_the_queue_wait_until_it_ends() {
-    let dir = tempfile::tempdir().unwrap();
-    std::env::set_var("ARGUS_FOREGROUND_DIR", dir.path());
-    assert!(!foreground());
-    // In this process.
-    let cull = Foreground::begin();
-    assert!(foreground());
-    drop(cull);
-    assert!(!foreground());
-    assert_eq!(
-        std::fs::read_dir(dir.path()).unwrap().count(),
-        0,
-        "marker removed"
-    );
-    // In another live process (here a child standing in for `argus cull`).
-    let mut other = std::process::Command::new("sleep")
-        .arg("30")
-        .spawn()
-        .unwrap();
-    std::fs::write(dir.path().join(format!("{}-0", other.id())), b"").unwrap();
-    assert!(foreground());
-    // Killed without cleaning up: its marker no longer counts and is cleared away.
-    other.kill().unwrap();
-    other.wait().unwrap();
-    assert!(!foreground());
-    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    // A marker here holds every Queue in the process, and any cull there shows up here.
+    let test = "compute::a_cull_in_another_process_makes_the_queue_wait_until_it_ends";
+    crate::alone(test, || {
+        let dir = std::path::PathBuf::from(std::env::var_os("ARGUS_FOREGROUND_DIR").unwrap());
+        assert!(!foreground());
+        // In this process.
+        let cull = Foreground::begin();
+        assert!(foreground());
+        drop(cull);
+        assert!(!foreground());
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            0,
+            "marker removed"
+        );
+        // In another live process (here a child standing in for `argus cull`).
+        let mut other = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        std::fs::write(dir.join(format!("{}-0", other.id())), b"").unwrap();
+        assert!(foreground());
+        // Killed without cleaning up: its marker no longer counts and is cleared away.
+        other.kill().unwrap();
+        other.wait().unwrap();
+        assert!(!foreground());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    });
 }

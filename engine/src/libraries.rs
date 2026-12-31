@@ -153,7 +153,7 @@ impl Libraries {
             args.get(key)
                 .and_then(Value::as_str)
                 .filter(|s| !s.trim().is_empty())
-                .map(expand_home)
+                .map(crate::export::expand_home)
                 .ok_or_else(|| Error(format!("{command}: `{key}` (a folder path) is required")))
         };
         match command {
@@ -246,16 +246,5 @@ fn is_empty_or_missing(dir: &Path) -> bool {
         // macOS drops .DS_Store into folders the person merely opened in Finder.
         Ok(mut d) => d.all(|e| e.is_ok_and(|e| e.file_name() == ".DS_Store")),
         Err(_) => !dir.exists(),
-    }
-}
-
-/// `~/x` as the person typed it, in the home folder.
-fn expand_home(s: &str) -> PathBuf {
-    match s.strip_prefix("~/") {
-        Some(rest) => std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_default()
-            .join(rest),
-        None => PathBuf::from(s),
     }
 }

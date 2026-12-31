@@ -48,8 +48,11 @@ trees() {
 if [ "${1:-}" = "--verify" ]; then
   if [ "${ARGUS_SKIP_UI_GATE:-}" = "1" ]; then echo "ui-gate: SKIPPED by ARGUS_SKIP_UI_GATE=1 (only on Greg's word)" >&2; exit 0; fi
   if [ -n "$(git status --porcelain --untracked-files=no -- prototype engine)" ]; then echo "ui-gate: prototype/ or engine/ has uncommitted changes, so the gate can't vouch for them" >&2; exit 1; fi
-  if [ -f "$STAMP" ] && diff -q <(trees) <(grep -E '^(prototype|engine) ' "$STAMP") >/dev/null; then
-    echo "ui-gate: ok, $(grep '^passed' "$STAMP")"
+  # The release watcher's request commit holds the newest stamp; HEAD may be the older commit that
+  # stamp checked (scripts/release/gated-source), whose own copy of the file is out of date.
+  stamp() { if [ -n "${RELEASE_COMMIT:-}" ] && git cat-file -e "$RELEASE_COMMIT:./$STAMP" 2>/dev/null; then git show "$RELEASE_COMMIT:./$STAMP"; elif [ -f "$STAMP" ]; then cat "$STAMP"; fi; }
+  if [ -n "$(stamp)" ] && diff -q <(trees) <(stamp | grep -E '^(prototype|engine) ') >/dev/null; then
+    echo "ui-gate: ok, $(stamp | grep '^passed')"
     exit 0
   fi
   echo "ui-gate: the UI checks haven't passed on this commit's prototype/ and engine/." >&2
@@ -115,5 +118,5 @@ if [ ${#failed[@]} -gt 0 ]; then
 fi
 if [ -n "$LAND" ]; then echo "ui-gate: layout and shots green"; exit 0; fi
 mkdir -p release
-{ echo "# Written by scripts/ui-gate when the release UI checks passed. Releases check it (scripts/ui-gate --verify)."; trees; echo "passed $(TZ=America/New_York date '+%Y-%m-%d %H:%M ET') at $(git rev-parse --short HEAD)"; } > "$STAMP"
+{ echo "# Written by scripts/ui-gate when the release UI checks passed. Releases check it (scripts/ui-gate --verify)."; trees; echo "passed $(TZ=America/New_York date '+%Y-%m-%d %H:%M ET') at $(git rev-parse HEAD)"; } > "$STAMP"
 echo "ui-gate: all green; commit $STAMP and land it, then the Mac can release"

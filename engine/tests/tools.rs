@@ -258,47 +258,49 @@ fn cull_shoot_checks_with_the_rules_by_default_and_asks_no_model() {
 
 #[test]
 fn cull_shoot_defaults_to_the_newest_shoot_and_passes_provider_choice() {
-    let (_tmp, tools) = library(3);
-    let tools = tools.with_providers(|name, compute| {
-        assert_eq!(name, Some("ollama"));
-        assert_eq!(compute.map(|c| format!("{c:?}")), Some("Gentle".into()));
-        Ok(Box::new(Fake))
+    // ARGUS_CULL_ASK changes what every cull in the process asks.
+    let test = "tools::cull_shoot_defaults_to_the_newest_shoot_and_passes_provider_choice";
+    crate::alone(test, || {
+        let (_tmp, tools) = library(3);
+        let tools = tools.with_providers(|name, compute| {
+            assert_eq!(name, Some("ollama"));
+            assert_eq!(compute.map(|c| format!("{c:?}")), Some("Gentle".into()));
+            Ok(Box::new(Fake))
+        });
+        let r = json1(
+            &tools,
+            "cull_shoot",
+            json!({ "provider": "ollama", "compute": "gentle", "check": "model" }),
+        );
+        // The model only sees doubtful frames, and these three are sound, so it rejects nothing.
+        assert_eq!(
+            (r["picks"].as_u64(), r["rejects"].as_u64()),
+            (Some(0), Some(0))
+        );
+        std::env::set_var("ARGUS_CULL_ASK", "all");
+        let r = json1(
+            &tools,
+            "cull_shoot",
+            json!({ "provider": "ollama", "compute": "gentle", "check": "model" }),
+        );
+        assert_eq!(
+            (
+                r["picks"].as_u64(),
+                r["rejects"].as_u64(),
+                r["stacks"].as_u64()
+            ),
+            (Some(0), Some(2), Some(1))
+        );
+        assert_eq!(
+            json1(&tools, "list_stacks", json!({ "shoot_id": 1 }))
+                .as_array()
+                .unwrap()[0]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
     });
-    let r = json1(
-        &tools,
-        "cull_shoot",
-        json!({ "provider": "ollama", "compute": "gentle", "check": "model" }),
-    );
-    // The model only sees doubtful frames, and these three are sound, so it rejects nothing.
-    assert_eq!(
-        (r["picks"].as_u64(), r["rejects"].as_u64()),
-        (Some(0), Some(0))
-    );
-    let _env = crate::env_lock();
-    std::env::set_var("ARGUS_CULL_ASK", "all");
-    let r = json1(
-        &tools,
-        "cull_shoot",
-        json!({ "provider": "ollama", "compute": "gentle", "check": "model" }),
-    );
-    std::env::remove_var("ARGUS_CULL_ASK");
-    assert_eq!(
-        (
-            r["picks"].as_u64(),
-            r["rejects"].as_u64(),
-            r["stacks"].as_u64()
-        ),
-        (Some(0), Some(2), Some(1))
-    );
-    assert_eq!(
-        json1(&tools, "list_stacks", json!({ "shoot_id": 1 }))
-            .as_array()
-            .unwrap()[0]
-            .as_array()
-            .unwrap()
-            .len(),
-        3
-    );
 }
 
 #[test]
@@ -1240,4 +1242,99 @@ fn agent_undo_checks_the_shared_look_even_without_a_new_recipe_version() {
             json!({"as":"person","photo_ids":photos,"verdict":"pick"})
         )
         .is_err());
+}
+
+#[test]
+fn undo_says_which_photos_it_can_still_take_back() {
+    let (_dir, t) = library(3);
+    // The refusal lists ids in number order. Import gives them out as files finish, so on a busy
+    // machine the list's own order can be 1, 3, 2.
+    let mut photos = ids(&t);
+    photos.sort();
+    let review = json1(&t, "review_selection", json!({"photo_ids":photos}))["revisions"].clone();
+    let edit = json1(
+        &t,
+        "edit_recipe",
+        json!({"photo_ids":photos,"set":{"exposure":0.5},"expected":review}),
+    );
+    // Nobody picked anything, and the edit is still the AI's to find in a new chat.
+    let status = json1(&t, "agent_status", json!({"shoot_id":1}));
+    assert_eq!(
+        status["shoot"]["ai_edit_batches"],
+        json!([edit["batch_id"]])
+    );
+    let undo = |only: Option<&[i64]>| {
+        let mut args = json!({"batch_id":edit["batch_id"],"expected":edit["revisions"]});
+        if let Some(only) = only {
+            args["photo_ids"] = json!(only);
+        }
+        t.call_agent("undo_batch", args)
+    };
+    undo(Some(&photos[..1])).unwrap();
+    let said = undo(None).err().unwrap().0;
+    let others = format!("pass photo_ids [{}, {}]", photos[1], photos[2]);
+    assert!(said.contains(&others), "{said}");
+    undo(Some(&photos[1..])).unwrap();
+}
+
+#[test]
+fn a_wrong_kind_of_argument_is_named() {
+    let (_dir, t) = library(1);
+    for (tool, args, said) in [
+        (
+            "review_selection",
+            json!({"photo_ids":{"1":true}}),
+            "photo_ids: invalid type",
+        ),
+        (
+            "get_contact_sheet",
+            json!({"shoot_id":1,"page":"second"}),
+            "page: invalid type",
+        ),
+        ("get_person", json!({}), "missing field `"),
+    ] {
+        let e = t.call_agent(tool, args).err().unwrap().0;
+        assert!(e.contains(said) && !e.contains("line"), "{e}");
+    }
+}
+
+#[test]
+fn a_crop_can_be_asked_for_by_its_shape() {
+    let (_dir, t) = library(1);
+    let photo = ids(&t)[0];
+    let whole = &json1(&t, "list_photos", json!({}))[0];
+    let frame = whole["width"].as_f64().unwrap() / whole["height"].as_f64().unwrap();
+    let crop = |set: Value| {
+        json1(
+            &t,
+            "edit_recipe",
+            json!({"photo_ids":[photo],"set":set,"expected":json1(&t, "review_selection", json!({"photo_ids":[photo]}))["revisions"]}),
+        );
+        let crop = json1(&t, "read_recipe", json!({"photo_id":photo}))["recipe"]["crop"].clone();
+        ["x", "y", "w", "h"].map(|k| crop[k].as_f64().unwrap())
+    };
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-6, "{a} vs {b}");
+    // The largest square of the Photo, centred.
+    let [x, y, w, h] = crop(json!({"crop":{"aspect":"1:1"}}));
+    near(w * frame / h, 1.0);
+    near(w.max(h), 1.0);
+    near(2.0 * x + w, 1.0);
+    near(2.0 * y + h, 1.0);
+    // Another shape starts from the whole Photo again, not from the square.
+    let [_, _, w, h] = crop(json!({"crop.aspect":"16:9"}));
+    near(w * frame / h, 16.0 / 9.0);
+    near(w.max(h), 1.0);
+    // Inside the part named with it.
+    let [x, y, w, h] = crop(json!({"crop":{"aspect":"4:5","x":0.0,"y":0.0,"w":0.5,"h":0.5}}));
+    near(w * frame / h, 0.8);
+    near(w.max(h), 0.5);
+    assert!(x + w <= 0.5 + 1e-6 && y + h <= 0.5 + 1e-6);
+    let e = t
+        .call_agent(
+            "render_photo",
+            json!({"photo_id":photo,"set":{"crop.aspect":"square"}}),
+        )
+        .err()
+        .unwrap();
+    assert!(e.0.contains("4:5"), "{e:?}");
 }

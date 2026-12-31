@@ -78,7 +78,9 @@ fn blending_gives_each_taste_equal_weight_and_ignores_a_level_one() {
     assert!(t[0] > t[1] && t[1] > t[2]);
 }
 
-/// A 160x120 JPEG: a gradient in one tint, a little different per `seed`.
+/// A 160x120 JPEG: a gradient in one tint, a little different per `seed`. All were shot at the same
+/// moment (no EXIF, so capture time is the file's time): written across a second boundary, a run of
+/// look-alikes split into two bursts and the review order changed.
 fn write_jpeg(path: &Path, tint: [u8; 3], seed: u32) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let mut data = Vec::with_capacity(160 * 120 * 3);
@@ -93,6 +95,9 @@ fn write_jpeg(path: &Path, tint: [u8; 3], seed: u32) {
         .unwrap()
         .encode(&data, 160, 120, jpeg_encoder::ColorType::Rgb)
         .unwrap();
+    let shot = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_790_000_000);
+    let file = std::fs::File::options().write(true).open(path).unwrap();
+    file.set_modified(shot).unwrap();
 }
 
 const WARM: [u8; 3] = [230, 120, 40];

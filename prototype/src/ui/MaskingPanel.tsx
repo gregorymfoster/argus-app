@@ -7,12 +7,12 @@
 
 import { useEffect, useState } from 'react';
 import { Brush, MousePointerClick, TextCursorInput, Circle, Cloud, Eye, Mountain, PersonStanding, Pipette, Rows3, SquaresIntersect, SquaresSubtract, SquaresUnite, SunMedium, Users, Wind, X } from 'lucide-react';
-import type { LocalAdjust, MaskComponent, MaskOp, MaskRef, NumKey, PersonPart, Photo, Recipe } from '../domain/types';
+import type { LocalAdjust, MaskComponent, MaskEdge, MaskOp, MaskRef, NumKey, PersonPart, Photo, Recipe } from '../domain/types';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/menu';
 import type { Picked } from './EditSections';
 import { fmt, useLibrary } from '../store/library';
 import { LIVE } from '../data/live';
-import { findFaces, type FoundFace } from '../data/liveEdit';
+import { dummyPeople, findFaces, type FoundFace } from '../data/liveEdit';
 import { MASK_COLORS } from './PhotoView';
 import { Section } from './Develop';
 import { Kbd, Slider } from './kit';
@@ -44,6 +44,7 @@ const DEEP_EXTRA: Def[] = [
 ];
 const PEOPLE_EXTRA: Def[] = [
   { key: 'skin', label: 'Skin smooth', min: 0, max: 100 },
+  { key: 'evenTone', label: 'Even tone', min: 0, max: 100 },
   { key: 'eyes', label: 'Eyes', min: 0, max: 100 },
   { key: 'teeth', label: 'Teeth', min: 0, max: 100 },
 ];
@@ -116,7 +117,7 @@ function personName(m: Extract<MaskRef, { kind: 'person' }>): string {
 
 /** Who is in the Photo, left to right, as boxes: the engine's faces live, the dummy's otherwise. */
 function usePeople(p: Photo, enabled: boolean): FoundFace[] | null {
-  const dummy = p.faces.map((f) => ({ x: f.x - f.r, y: f.y - f.r * 1.4, w: f.r * 2, h: f.r * 2.8 }));
+  const dummy = dummyPeople(p);
   const [live, setLive] = useState<FoundFace[] | null>(null);
   useEffect(() => {
     if (!LIVE || !enabled) return;
@@ -423,6 +424,7 @@ export function MaskingPanel({ photo: p, recipe, overlay, onOverlay, sel, onSel,
               />
             ))}
           </div>
+          {deep && <RefineEdge mask={selected.mask} onChange={(edge, what) => upsert({ ...selected, mask: { ...selected.mask, edge } }, `${selected.name}: ${what}`, `edge-${what}`)} />}
           {(() => {
             const m = maskPart(selected.mask, part) ?? selected.mask;
             const whose = part === null ? selected.name : KIND_LABEL[m.kind];
@@ -438,6 +440,39 @@ export function MaskingPanel({ photo: p, recipe, overlay, onOverlay, sel, onSel,
           })()}
         </Section>
       )}
+    </div>
+  );
+}
+
+const EDGE: { key: keyof MaskEdge; label: string; min: number; max: number }[] = [
+  { key: 'smooth', label: 'Smooth', min: 0, max: 100 },
+  { key: 'feather', label: 'Feather', min: 0, max: 100 },
+  { key: 'shift', label: 'Shift edge', min: -100, max: 100 },
+];
+
+/** Photoshop's Select and Mask, on the whole Mask: Deep mode only. */
+function RefineEdge({ mask, onChange }: { mask: MaskRef; onChange: (edge: MaskEdge | undefined, what: string) => void }) {
+  const edge = mask.edge ?? {};
+  return (
+    <div className="slider-list" data-testid="refine-edge">
+      <div className="nav-label" style={{ padding: '10px 0 2px' }}>Refine edge</div>
+      {EDGE.map((d) => (
+        <Slider
+          key={d.key}
+          label={d.label}
+          name={`Edge ${d.label.toLowerCase()}`}
+          min={d.min}
+          max={d.max}
+          def={0}
+          value={edge[d.key] ?? 0}
+          display={`${Math.round(edge[d.key] ?? 0)}`}
+          onChange={(v) => {
+            const next = { ...edge, [d.key]: v === 0 ? undefined : v };
+            const set = Object.values(next).some((x) => x !== undefined);
+            onChange(set ? next : undefined, d.label.toLowerCase());
+          }}
+        />
+      ))}
     </div>
   );
 }

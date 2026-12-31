@@ -224,7 +224,7 @@ luminance {lo, hi, smooth?} (tones of the render between lo and hi, 0..1; smooth
 color {points: [{x, y}], range? 0..1 (default 0.5)} (colours like the render's at those points, Lightroom's Color Range). \
 select {points?: [{x, y, keep?: false to leave out}], box?: {x0, y0, x1, y1}} (Select Object: the thing you click on or box; follows its edges), \
 words {text} (select by words, e.g. \"the sky\" or \"people\"; until the words model is installed it knows sky, hair, faces, skin, people, subject and background). \
-Add \"invert\": true to flip any Mask. Combine Masks with \"components\": [{\"op\": \"add\"|\"subtract\"|\"intersect\", \"kind\": ...}], \
+Add \"invert\": true to flip any Mask, and \"edge\": {smooth 0..100, shift -100..100 (grows, or shrinks when negative), feather 0..100} to refine its edge (Select and Mask). Combine Masks with \"components\": [{\"op\": \"add\"|\"subtract\"|\"intersect\", \"kind\": ...}], \
 e.g. {\"kind\": \"sky\", \"components\": [{\"op\": \"intersect\", \"kind\": \"luminance\", \"lo\": 0.6, \"hi\": 1}]} for only the bright sky, \
 or {\"kind\": \"subject\", \"components\": [{\"op\": \"subtract\", \"kind\": \"faces\"}]} for clothes and hair but not faces. x and y are 0..1 of the upright image's width and height; rx is a fraction of the width, ry of the height, a dot's r of the long edge. \
 AI kinds come from local models on this Mac and follow the image's edges.";
@@ -403,7 +403,7 @@ fn check_one_mask(lib: &Library, photo: &Photo, m: &Mask) -> Result<()> {
     if let Shape::Words { text } = &m.shape {
         crate::masks::owl::plan(text)?;
     }
-    if let Shape::Select { points, area } = &m.shape {
+    if let Shape::Select { points, area, .. } = &m.shape {
         if points.iter().all(|p| !p.keep) && area.is_none() {
             return Err(Error(
                 "a select Mask needs a click on what to select or a box around it".into(),
@@ -1245,8 +1245,9 @@ struct MatchLayer {
 
 /// Long edge Match layer measures at: enough for a Mask's mean, cheap enough for ~15 renders.
 const MATCH_EDGE: usize = 256;
-/// Under this share of the frame a Layer's Mask found nothing worth matching on a Photo.
-const MISS_COVER: f64 = 0.003;
+/// Under this share of the frame a Layer's Mask found nothing worth matching on a Photo
+/// (the Apply popover flags the same).
+use crate::carry::MISS_COVER;
 
 /// Bisect one slider of `layer` on `photo` until `read` under its Mask reaches `goal`.
 /// `read` rises with the slider (Exposure brightens, Temp warms).
@@ -1289,7 +1290,8 @@ fn match_layer(lib: &mut Library, a: MatchLayer, batch: Option<BatchId>) -> Resu
         Some(r) => Recipe::from_value(r)?,
         None => lib.current_recipe(a.from_photo)?,
     };
-    let src = lib.with_look(&from, &own)?;
+    // A click selection finds the same thing on each Photo it goes to.
+    let src = crate::carry::anchor(lib, &from, &lib.with_look(&from, &own)?)?;
     let layer = src
         .local
         .iter()

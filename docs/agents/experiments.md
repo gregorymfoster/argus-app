@@ -14,7 +14,7 @@ A variant is a JSON file that swaps parts of the harness without a rebuild (`eng
 
 `name`, `notes`, `fresh` (the fresh Suggestions prompt, `{count}` filled in), `review` (review-round prompt, `{before}` filled in), `settings` (the settings reference appended to both), `takes` (a list of `{name, brief, start}`, where `start` holds moves on top of Auto in the same paths the model uses, e.g. `local.sky.exposure`), `rounds`, `keep_brightness`, `adaptive`, `style` (moves added to every fresh take in place of the Style profile learned from the usage log, `{}` for none; bench Libraries have no usage log, so it is empty there unless set), `exemplars` (how many of the person's own hand edits of similar scenes a fresh Suggestion shows the model, default 2, 0 for none; bench Libraries have none unless a run seeds them) `cull` (the cull system prompt) and `cull_taste` (`"signals"`: the model checks only technical failures and `engine/src/taste.rs` rates taste from the Facts; `"model"`: the model does the whole cull, as before 2026-10-20; unset it is `"model"` when the variant has its own `cull` prompt and `"signals"` otherwise, so `bench/variants/stars-first.json` and `cautious-rejects.json` still run as written). `bench/variants/whole-cull.json` is the built-in prompt with the model rating taste.
 
-`ARGUS_VARIANT=<file>` applies it to any `argus` process, and `bench/score.py --variant <file>` sets that for the run, labels the run with the variant's name and stores the whole file in the run's `meta.variant`, so the report and later readers see exactly what ran. `think` and `auto` are described under Tuning with AI judges below. Unknown fields are refused and a bad file fails the job, so an experiment never quietly runs the default. Examples live in `bench/variants/`; copy the built-in prompt out of `engine/src/suggest.rs` when you want to edit it.
+`ARGUS_VARIANT=<file>` applies it to any `argus` process, and `bench/score.py --variant <file>` sets that for the run, labels the run with the variant's name and stores the whole file in the run's `meta.variant`, so the report and later readers see exactly what ran. `think` is described under Tuning with AI judges below. Unknown fields are refused and a bad file fails the job, so an experiment never quietly runs the default. Examples live in `bench/variants/`; copy the built-in prompt out of `engine/src/suggest.rs` when you want to edit it.
 
 ```sh
 python3 bench/score.py --only edit --suggest --provider claude-code --variant bench/variants/natural-trio.json --case 2017-06-16_DSC03945 --case 2017-08-03_DSC04949
@@ -43,12 +43,11 @@ dE to Greg's edits rewards timid edits, so treat it as a gut check. Greg's blind
 Greg asked (2026-10-20) to use the stronger models as judges to tune the harness around Qwen. They are a noisy screen: on his 222 blind picks Codex (ChatGPT) agrees 68%, Opus 67%, Sonnet 61%; on "an edit vs no edit" Codex 70% and Claude near chance (`/mnt/project-files/argus-bench/model-judges/WRITEUP.md`). So a sweep ranks variants, holds photos out to catch overfitting, and a winner still goes to Greg's taps before it becomes a default.
 
 ```sh
-python3 bench/tune.py auto bench/sweeps/auto-1.json --cases 16 --holdout 16 --judge opus     # Auto dials, cloud
 python3 bench/tune.py suggest SWEEP.json --provider claude-code --what take:Natural          # Suggestions variants
 python3 bench/tune.py judge NEW.json BASE.json --what first --judge codex                    # two finished runs
 ```
 
-A sweep file (`bench/sweeps/`) is a `base` variant plus named `variants` laid over it. Auto's dials (`auto::Params`: brightness target, whether RAWs get Exposure and tone, white balance strength, Highlights, Whites/Blacks and Vibrance gains) are a variant's `auto` field, so Auto tunes without a rebuild. `think` turns Qwen's thinking on for the cull, Suggestions and the Agent. Verdicts are cached by image content in `out/tune/`, every pair is judged in both orders, and `--judge opus,codex` counts a win only when both agree.
+A sweep file is a `base` variant plus named `variants` laid over it. Auto has no dials: it is learned from his edits (`bench/raw_auto.py`, `bench/jpeg_auto.py`). `think` turns Qwen's thinking on for the cull, Suggestions and the Agent. Verdicts are cached by image content in `out/tune/`, every pair is judged in both orders, and `--judge opus,codex` counts a win only when both agree.
 
 ## Super edit (bench/super_edit.py)
 

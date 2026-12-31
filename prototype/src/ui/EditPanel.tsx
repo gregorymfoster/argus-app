@@ -41,6 +41,7 @@ export const PRESENCE: Def[] = [
 ];
 const RETOUCH: Def[] = [
   { key: 'skin', label: 'Skin smooth', min: 0, max: 100 },
+  { key: 'evenTone', label: 'Even tone', min: 0, max: 100 },
   { key: 'eyes', label: 'Eyes', min: 0, max: 100 },
   { key: 'teeth', label: 'Teeth', min: 0, max: 100 },
 ];

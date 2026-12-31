@@ -4,7 +4,9 @@
 use argus_engine::{decode, rawcheck};
 use std::path::{Path, PathBuf};
 
-fn raws() -> Vec<PathBuf> {
+/// Every sample RAW on this machine: none in the public copy, only the A7R V's on the Mac
+/// that builds releases.
+pub fn raws() -> Vec<PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures");
     let mut out = Vec::new();
     for dir in ["raw", "raw-a7rv", "bench-raw"] {

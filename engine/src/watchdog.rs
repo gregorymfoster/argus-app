@@ -132,15 +132,14 @@ mod tests {
     fn a_slow_call_is_refused_only_until_it_comes_back() {
         let dog = dog();
         let (release, held) = mpsc::channel::<()>();
-        let said = Arc::new(AtomicBool::new(false));
-        let say = said.clone();
+        let (say, said) = mpsc::channel();
         let late = dog.run(
             Duration::from_millis(20),
             move || {
                 let _ = held.recv();
                 1
             },
-            move |_| say.store(true, Ordering::SeqCst),
+            move |_| say.send(()).unwrap(),
         );
         assert_eq!(late, Err(Gone::Late));
         assert!(!dog.clear());
@@ -163,7 +162,7 @@ mod tests {
             "the late call came back"
         );
         assert_eq!(dog.run(Duration::from_secs(30), || 2, |_| {}), Ok(2));
-        assert!(said.load(Ordering::SeqCst), "came_back ran");
+        said.recv().expect("came_back ran");
     }
 
     #[test]

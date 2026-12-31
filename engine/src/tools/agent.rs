@@ -93,8 +93,12 @@ impl Tools {
             || (name == "export_photos" && !args["expected"].is_object())
             || (name == "start_run" && !args["args"]["expected"].is_object())
         {
-            return Err(Error("Use review_selection first. Supply its revisions as expected (inside args for start_run). For Undo supply the explicit batch_id and revisions returned by that edit.".into()));
+            return Err(Error(match name {
+                "undo_batch" => "Pass batch_id and its revisions as expected, as the edit returned them. In a new chat, agent_status with shoot_id lists ai_edit_batches and review_selection gives the revisions.",
+                _ => "Use review_selection first. Supply its revisions as expected (inside args for start_run).",
+            }.into()));
         }
+        paths::settle(name, &mut args)?;
         // The Shoot match reads the hero too. Include it in the same snapshot
         // as the targets. The matcher never applies a change to the hero.
         if name == "apply_shoot_look" {
@@ -153,7 +157,7 @@ pub(super) fn status_spec() -> Vec<ToolSpec> {
     let shoot = json!({"type":"object","additionalProperties":false,"properties":{"shoot_id":{"type":"integer"}}});
     vec![ToolSpec {
         name:"start_here",
-        description:"Call this before any other Argus tool, in every new conversation. Returns the guide to culling, editing and exporting here (no skill or other prompt is needed), the job the person handed you (brief), their Rules, newest Shoots and the styles they chose before. Include shoot_id for one Shoot's progress too.",
+        description:"Call this before any other Argus tool, in every new conversation. Returns the guide to culling, editing and exporting here (no skill is needed), the job the person handed you (brief), their Rules, newest Shoots and the styles they chose before. Include shoot_id for one Shoot's progress too.",
         input_schema:shoot.clone(),
         read_only:true,
     }, ToolSpec {
@@ -293,16 +297,24 @@ fn report(lib: &Library, shoot: Option<ShootId>) -> Result<Value> {
             .filter(|s| s.proposal.is_some() && s.status == "open")
             .map(|s| s.photo_id)
             .collect::<std::collections::BTreeSet<_>>();
+        // The AI's edits stand on any Photo, whether or not the Shoot was culled.
         let mut batches = std::collections::BTreeSet::new();
-        for &p in &picks {
-            let recipe = lib.read_recipe(p)?;
+        for p in &photos {
+            let recipe = lib.read_recipe(p.id)?;
+            if let Some(saved) = recipe.iter().find(|r| r.author == Author::Ai) {
+                batches.extend(saved.batch_id);
+            }
+            if p.verdict != Verdict::Pick {
+                continue;
+            }
+            let p = p.id;
             if recipe.is_none() || drafts.contains(&p) {
                 remaining.push(p);
             }
             match recipe {
                 None => waiting.push(p),
                 Some(saved) if saved.author == Author::Person => by_person.push(p),
-                Some(saved) => batches.extend(saved.batch_id),
+                Some(_) => {}
             }
         }
         let last = lib.setting(&handoff_key(id))?;

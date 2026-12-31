@@ -89,6 +89,29 @@ fn mae(a: &[u8], b: &[u8]) -> [f64; 3] {
     sum.map(|s| s as f64 / n)
 }
 
+/// The rendering `fixtures/develop` shows: its version and a digest of the pictures.
+const SHOWS: (u32, &str) = (3, "cb8b84814b735e34");
+
+#[test]
+fn new_reference_pictures_come_with_a_new_render_version() {
+    let Ok(dir) = std::fs::read_dir(root().join("fixtures/develop")) else {
+        return;
+    };
+    let mut files: Vec<PathBuf> = dir.map(|e| e.unwrap().path()).collect();
+    files.sort();
+    let pictures: Vec<u8> = files
+        .iter()
+        .flat_map(|f| std::fs::read(f).unwrap())
+        .collect();
+    let digest = &blake3::hash(&pictures).to_hex()[..16];
+    assert_eq!(
+        (argus_engine::export::RENDER_VERSION, digest),
+        SHOWS,
+        "the rendering changed: raise export::RENDER_VERSION, so what was drawn before is \
+         drawn again, and put the new pair in SHOWS"
+    );
+}
+
 #[test]
 fn golden_renders_match() {
     let raw_dir = root().join("fixtures/raw");

@@ -2,16 +2,14 @@
 // edited (render_photo). Saving is the store's job: each change is an engine batch
 // (saveRecipe in live.ts), so ⌘Z is `undo_batch`.
 
+import { VIEW_EDGE, dragPace } from '../domain/dragEdge';
 import { emptyRecipe } from '../domain/render';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { call } from './backend';
 import { LIVE } from './live';
 import { photoFacts } from './facts';
 import { usePoll } from './poll';
-import type { MaskRef, Recipe } from '../domain/types';
-
-/** Long edge of edit renders; the engine caps it at 1536. */
-const EDGE = 1536;
+import type { MaskRef, Photo, Recipe } from '../domain/types';
 
 interface Rendered {
   images: string[];
@@ -61,24 +59,20 @@ function useBaseStamp() {
   );
 }
 
-/**
- * Long edge of the Drag preview (GLOSSARY.md): while a slider (or anything else) keeps changing the
- * Recipe, the engine renders this small, about 4x cheaper than EDGE, and the full render
- * follows once the change rests (Lightroom's drag preview). Measured with
- * `just drag-latency` (docs/agents/performance.md).
- */
-export const DRAG_PREVIEW_EDGE = 768;
-/** How long the Recipe rests before the full-size render replaces the drag preview. */
-export const SETTLE_MS = 120;
+/** How long the Recipe rests before the full-size render replaces a small Drag preview. */
+const SETTLE_MS = 120;
+/** What renders cost on this Mac lately, whichever Photo is open. */
+const pace = dragPace();
 
 type Job = { photoId: string; recipe: Recipe; seq: number };
 
 /**
  * Render `recipe` whenever it changes, latest wins. Two lanes, each running at most one
- * render with drags in between collapsing into the newest Recipe: every change goes out at
- * DRAG_PREVIEW_EDGE first, so the photo follows a drag, and SETTLE_MS after the last change the
- * full EDGE render replaces it. Opening a Photo (or its AI Denoise base landing) goes
- * straight to the full render. A render older than what is on screen is dropped. Returns the
+ * render with drags in between collapsing into the newest Recipe: every change goes out as a
+ * Drag preview first (GLOSSARY.md), so the photo follows a drag, and SETTLE_MS after the last
+ * change the full VIEW_EDGE render replaces it, unless the preview was that size already
+ * (domain/dragEdge.ts). Opening a Photo (or its AI Denoise base landing) goes straight to the
+ * full render. A render older than what is on screen is dropped. Returns the
  * newest render as a data URL (null until the first one lands) and whether a render is in
  * flight.
  */
@@ -112,10 +106,18 @@ export function useLiveRender(photoId: string, recipe: Recipe | null, enabled: b
       l.next = null;
       l.running = true;
       setBusy(true);
+      const edge = lane === 'draft' ? pace.edge() : VIEW_EDGE;
+      const sent = performance.now();
       try {
-        const r = await call<Rendered>('render_photo', { photo_id: Number(j.photoId), recipe: j.recipe, long_edge: lane === 'draft' ? DRAG_PREVIEW_EDGE : EDGE });
-        // A draft never replaces the full render of the same Recipe or anything newer.
-        const seq = lane === 'full' ? j.seq + 0.5 : j.seq;
+        const r = await call<Rendered>('render_photo', { photo_id: Number(j.photoId), recipe: j.recipe, long_edge: edge });
+        pace.took(edge, performance.now() - sent);
+        const full = edge === VIEW_EDGE;
+        if (full && s.waiting && j.seq === s.seq) {
+          clearTimeout(s.settle);
+          s.waiting = false;
+        }
+        // A small one never replaces the full render of the same Recipe or anything newer.
+        const seq = full ? j.seq + 0.5 : j.seq;
         if (seq > s.shown) {
           s.shown = seq;
           setOut({ photoId: j.photoId, url: r.images[0] ?? null, matrix: r.to_original, seq });
@@ -237,6 +239,12 @@ export interface FoundFace {
 }
 
 /** The faces the engine's local models find in a Photo, left to right (`analyze_photo`, cached). */
+/** The demo Photo's people as face boxes. */
+export const dummyPeople = (p: Photo): FoundFace[] => p.faces.map((f) => ({ x: f.x - f.r, y: f.y - f.r * 1.4, w: f.r * 2, h: f.r * 2.8 }));
+
+/** Who is in the Photo, left to right: the engine's faces live, the demo's otherwise. */
+export const peopleOf = (p: Photo): Promise<FoundFace[]> => (LIVE ? findFaces(p.id) : Promise.resolve(dummyPeople(p)));
+
 export function findFaces(photoId: string): Promise<FoundFace[]> {
   return photoFacts(photoId).then((r) => r.faces);
 }

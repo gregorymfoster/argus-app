@@ -47,7 +47,8 @@ pub fn finish(
         false => cam,
     };
     let global = recipe.render_adjust();
-    let mut out = render.engine(&global).image(cam, w, h);
+    let mut out = cam.to_vec();
+    render.engine(&global).image(&mut out, w, h);
     // Each local with its Amount (Lightroom's, 0..2 here): how much of the adjusted render
     // the Mask lets through, so 150% pushes past the sliders the way Lightroom's does.
     let mut locals: Vec<(Mask, Adjust, f32, Layering)> = Vec::new();
@@ -73,9 +74,7 @@ pub fn finish(
 
     let g = &recipe.global;
     let wants_ai = locals.iter().any(|(m, _, _, _)| m.needs_analysis())
-        || g.skin > 0.0
-        || g.eyes > 0.0
-        || g.teeth > 0.0
+        || g.retouches()
         || locals
             .iter()
             .any(|(_, a, _, _)| a.eyes > 0.0 || a.teeth > 0.0);
@@ -130,6 +129,7 @@ pub fn finish(
     let mut skin = plane(g.skin > 0.0 || locals.iter().any(|(_, a, _, _)| a.skin > 0.0));
     let mut eyes = plane(g.eyes > 0.0 || locals.iter().any(|(_, a, _, _)| a.eyes > 0.0));
     let mut teeth = plane(g.teeth > 0.0 || locals.iter().any(|(_, a, _, _)| a.teeth > 0.0));
+    let mut tone = plane(g.even_tone > 0.0 || locals.iter().any(|(_, a, _, _)| a.even_tone > 0.0));
     let add = |dst: &mut [f32], src: &[f32], k: f32| {
         dst.par_iter_mut().zip(src).for_each(|(d, s)| *d += s * k);
     };
@@ -216,6 +216,9 @@ pub fn finish(
         if delta.skin > 0.0 {
             add(&mut skin, &weight, (delta.skin / 100.0) as f32);
         }
+        if delta.even_tone > 0.0 {
+            add(&mut tone, &weight, (delta.even_tone / 100.0) as f32);
+        }
         // Eyes and teeth inside a local follow the Mask loosely: a faces Mask covers the
         // skin around the eyes, not the eyes themselves.
         if delta.eyes > 0.0 || delta.teeth > 0.0 {
@@ -234,9 +237,14 @@ pub fn finish(
             }
         }
     }
-    if g.skin > 0.0 {
+    if g.skin > 0.0 || g.even_tone > 0.0 {
         if let Ok(p) = canvas.plane(&Mask::new(Shape::Skin)) {
-            add(&mut skin, &p, (g.skin / 100.0) as f32);
+            if g.skin > 0.0 {
+                add(&mut skin, &p, (g.skin / 100.0) as f32);
+            }
+            if g.even_tone > 0.0 {
+                add(&mut tone, &p, (g.even_tone / 100.0) as f32);
+            }
         }
     }
     if let (Some(e), true) = (&eye_plane, g.eyes > 0.0) {
@@ -250,6 +258,10 @@ pub fn finish(
         .and_then(Analysis::face_width)
         .map(|f| f * w as f32)
         .unwrap_or(w.max(h) as f32 / 8.0);
+    // Colour first, so smoothing works on skin that is already even.
+    if tone.iter().any(|&v| v > 0.0) {
+        even_tone(&mut out, w, h, &tone, face_px);
+    }
     if skin.iter().any(|&v| v > 0.0) {
         smooth_skin(&mut out, w, h, &skin, face_px);
     }
@@ -437,6 +449,67 @@ pub fn smooth_skin(img: &mut [f32], w: usize, h: usize, amount: &[f32], face_px:
     );
 }
 
+/// Even tone: blotchy colour in skin (redness, patches) evens out toward the skin's own
+/// colour around it, and light and texture stay as they are. Colour is each channel's ratio
+/// to the pixel's luma, so shade doesn't count as colour; a pixel's ratios move toward the
+/// average of the retouched skin within a few blemish widths, weighted by `amount` so
+/// what lies outside it doesn't bleed in. Colours far from that average (lips, irises,
+/// teeth, a coloured shadow) are mostly kept: only blotch-sized differences even out.
+/// `amount` is 0..1 per pixel; 1 takes away about 80% of a blotch's colour.
+pub fn even_tone(img: &mut [f32], w: usize, h: usize, amount: &[f32], face_px: f32) {
+    const EPS: f32 = 0.02;
+    let r = ((face_px / 14.0).round() as usize).clamp(2, 160);
+    let Some(a) = Area::around(amount, w, h, 2 * r + 2) else {
+        return;
+    };
+    let n = a.w * a.h;
+    let at = |k: usize| (a.y + k / a.w) * w + a.x + k % a.w;
+    let luma = |p: &[f32]| LUMA[0] * p[0] + LUMA[1] * p[1] + LUMA[2] * p[2];
+    let weight: Vec<f32> = (0..n)
+        .into_par_iter()
+        .map(|k| amount[at(k)].clamp(0.0, 1.0))
+        .collect();
+    let tent = |p: &[f32]| refine::box_blur(&refine::box_blur(p, a.w, a.h, r), a.w, a.h, r);
+    let wsum = tent(&weight);
+    let mut mean = [Vec::new(), Vec::new(), Vec::new()];
+    for (c, m) in mean.iter_mut().enumerate() {
+        let weighted: Vec<f32> = (0..n)
+            .into_par_iter()
+            .map(|k| {
+                let p = &img[3 * at(k)..3 * at(k) + 3];
+                p[c] / luma(p).max(EPS) * weight[k]
+            })
+            .collect();
+        *m = tent(&weighted);
+    }
+    img.par_chunks_mut(3).enumerate().for_each(|(i, p)| {
+        let (x, y) = (i % w, i / w);
+        if x < a.x || x >= a.x + a.w || y < a.y || y >= a.y + a.h {
+            return;
+        }
+        let k = (y - a.y) * a.w + (x - a.x);
+        if weight[k] * 0.8 <= TRACE || wsum[k] <= 1e-4 {
+            return;
+        }
+        let l = luma(p);
+        if l <= EPS {
+            return;
+        }
+        let want: [f32; 3] = std::array::from_fn(|c| mean[c][k] / wsum[k]);
+        // How far this colour is from the skin around it, in ratio units: a red blotch is
+        // about 0.1 to 0.25 away, lips and a blue iris 0.5 or more.
+        let far = (0..3)
+            .map(|c| (p[c] / l - want[c]).abs())
+            .fold(0f32, f32::max);
+        let t = weight[k].min(1.0) * 0.8 * (-(far / 0.3).powi(2)).exp();
+        // Keep the luma exactly: the ratios' own luma is 1 for any colour.
+        let want_l = luma(&want).max(EPS);
+        for c in 0..3 {
+            p[c] += (l * want[c] / want_l - p[c]) * t;
+        }
+    });
+}
+
 /// A retouch weaker than this changes nothing anyone could see (an AI Mask is rarely exactly
 /// zero anywhere).
 const TRACE: f32 = 2e-3;
@@ -591,6 +664,52 @@ mod tests {
         // No amount, no change.
         let mut same = img.clone();
         smooth_skin(&mut same, w, h, &vec![0.0; w * h], 120.0);
+        assert_eq!(same, img);
+    }
+
+    #[test]
+    fn even_tone_takes_the_red_out_of_blotches_and_keeps_light_and_lips() {
+        let (w, h) = (120, 60);
+        // Skin with red blotches on the left 90 px; lips (red, not retouched) on the right.
+        let mut img = vec![0f32; w * h * 3];
+        for y in 0..h {
+            for x in 0..w {
+                let red = x < 90 && (x / 6 + y / 6) % 3 == 0;
+                let p = if x >= 90 {
+                    [0.6, 0.25, 0.25]
+                } else if red {
+                    [0.75, 0.45, 0.4]
+                } else {
+                    [0.7, 0.52, 0.44]
+                };
+                img[(y * w + x) * 3..(y * w + x) * 3 + 3].copy_from_slice(&p);
+            }
+        }
+        let amount: Vec<f32> = (0..w * h).map(|i| (i % w < 90) as u8 as f32).collect();
+        let mut out = img.clone();
+        even_tone(&mut out, w, h, &amount, 120.0);
+        let px = |img: &[f32], x: usize, y: usize| {
+            let i = (y * w + x) * 3;
+            [img[i], img[i + 1], img[i + 2]]
+        };
+        let luma = |p: [f32; 3]| LUMA[0] * p[0] + LUMA[1] * p[1] + LUMA[2] * p[2];
+        let redness = |p: [f32; 3]| p[0] - p[1];
+        // In row 30 a blotch covers x 6..12 and clear skin x 0..6.
+        let (b0, c0) = (px(&img, 8, 30), px(&img, 2, 30));
+        let (b1, c1) = (px(&out, 8, 30), px(&out, 2, 30));
+        let gap = |b, c| (redness(b) - redness(c)).abs();
+        assert!(
+            gap(b1, c1) < 0.25 * gap(b0, c0),
+            "{} -> {}",
+            gap(b0, c0),
+            gap(b1, c1)
+        );
+        assert!((luma(b1) - luma(b0)).abs() < 1e-4, "light stays");
+        assert_eq!(px(&out, 110, 30), px(&img, 110, 30), "lips untouched");
+        // Skin next to the lips doesn't turn lip-red.
+        assert!(redness(px(&out, 88, 30)) < redness(b0));
+        let mut same = img.clone();
+        even_tone(&mut same, w, h, &vec![0.0; w * h], 120.0);
         assert_eq!(same, img);
     }
 

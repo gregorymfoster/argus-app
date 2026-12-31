@@ -24,6 +24,7 @@ fn collect(path: &Path, files: &mut BTreeSet<PathBuf>) -> std::result::Result<()
     let path = path.canonicalize().map_err(|e| e.to_string())?;
     if path.is_dir() {
         let entries = std::fs::read_dir(&path).map_err(|e| e.to_string())?;
+        let mut found = false;
         for entry in entries {
             let entry = entry.map_err(|e| e.to_string())?;
             if !entry.file_name().to_string_lossy().starts_with('.')
@@ -31,7 +32,14 @@ fn collect(path: &Path, files: &mut BTreeSet<PathBuf>) -> std::result::Result<()
                 && entry.file_type().map_err(|e| e.to_string())?.is_file()
             {
                 files.insert(entry.path());
+                found = true;
             }
+        }
+        if !found {
+            return Err(
+                "There are no photos directly in this folder. Import takes its subfolders too."
+                    .into(),
+            );
         }
     } else if path.is_file() && open_kind(&path).is_some() {
         files.insert(path);

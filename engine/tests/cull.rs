@@ -653,56 +653,82 @@ fn fake_ollama(reply: String) -> String {
 
 #[test]
 fn ollama_streams_its_reply_and_progress_moves_photo_by_photo() {
-    let (_tmp, mut lib, shoot) = library_with(3);
-    let reply = serde_json::json!({
+    // A cull holds every Queue in its process while it runs, so not beside the Queue's tests.
+    let test = "cull::ollama_streams_its_reply_and_progress_moves_photo_by_photo";
+    crate::alone(test, || {
+        let (_tmp, mut lib, shoot) = library_with(3);
+        let reply = serde_json::json!({
         "summary": "ok",
         "photos": (1..=3).map(|n| serde_json::json!({
             "n": n, "verdict": "pick", "stars": 4, "reason": "sharp", "stack": null, "rank": null, "best": null
         })).collect::<Vec<_>>()
     })
     .to_string();
-    let ollama = Ollama {
-        base_url: fake_ollama(reply),
-        model: "test-model".into(),
-        num_ctx: 4096,
-        compute: Compute::Full,
-    };
-    let seen = std::sync::Mutex::new(vec![]);
-    let r = cull_shoot_with(&mut lib, shoot, &ollama, 100, &|p| {
-        seen.lock().unwrap().push(p)
-    })
-    .unwrap();
-    assert_eq!(r.unflagged, 3);
-    let seen = seen.into_inner().unwrap();
-    let photos: Vec<usize> = seen.iter().map(|p| p.photos).collect();
-    for n in 1..=3 {
+        let ollama = Ollama {
+            base_url: fake_ollama(reply),
+            model: "test-model".into(),
+            num_ctx: 4096,
+            compute: Compute::Full,
+        };
+        let seen = std::sync::Mutex::new(vec![]);
+        let r = cull_shoot_with(&mut lib, shoot, &ollama, 100, &|p| {
+            seen.lock().unwrap().push(p)
+        })
+        .unwrap();
+        assert_eq!(r.unflagged, 3);
+        let seen = seen.into_inner().unwrap();
+        let photos: Vec<usize> = seen.iter().map(|p| p.photos).collect();
+        for n in 1..=3 {
+            assert!(
+                photos.contains(&n),
+                "reported Photo {n} as it streamed in: {photos:?}"
+            );
+        }
         assert!(
-            photos.contains(&n),
-            "reported Photo {n} as it streamed in: {photos:?}"
+            seen.iter().any(|p| p.tokens > 0 && p.done == 0),
+            "tokens counted mid-request"
         );
-    }
-    assert!(
-        seen.iter().any(|p| p.tokens > 0 && p.done == 0),
-        "tokens counted mid-request"
-    );
-    assert!(seen.iter().any(|p| p.stage() == "Culling"));
-    let last = seen.last().unwrap();
-    assert_eq!((last.photos, last.photos_total, last.done), (3, 3, 1));
+        assert!(seen.iter().any(|p| p.stage() == "Culling"));
+        let last = seen.last().unwrap();
+        assert_eq!((last.photos, last.photos_total, last.done), (3, 3, 1));
+    });
 }
 
-/// Answers after a pause without streaming, like the Claude Providers.
-struct Slow;
-impl Provider for Slow {
+fn all_picked(sheet: &ContactSheet) -> CullResult {
+    CullResult {
+        summary: String::new(),
+        photos: sheet
+            .photos
+            .iter()
+            .map(|p| photo(p.n, Verdict::Pick, "", None, None))
+            .collect(),
+    }
+}
+
+/// A Provider that says nothing until the test has seen what it waits for (or a minute
+/// passes, so a broken heartbeat fails the test instead of hanging it).
+#[derive(Default)]
+struct Silent {
+    seen: std::sync::Mutex<bool>,
+    told: std::sync::Condvar,
+    pace: Option<f64>,
+}
+impl Silent {
+    fn answer_now(&self) {
+        *self.seen.lock().unwrap() = true;
+        self.told.notify_all();
+    }
+}
+impl Provider for Silent {
+    /// Without streaming, like the Claude Providers.
     fn cull(&self, sheet: &ContactSheet) -> argus_engine::Result<CullResult> {
-        std::thread::sleep(std::time::Duration::from_millis(1500)); // 30 heartbeats, so a loaded Mac still sends 4
-        Ok(CullResult {
-            summary: String::new(),
-            photos: sheet
-                .photos
-                .iter()
-                .map(|p| photo(p.n, Verdict::Pick, "", None, None))
-                .collect(),
-        })
+        let limit = std::time::Duration::from_secs(60);
+        let seen = self.seen.lock().unwrap();
+        let _ = self.told.wait_timeout_while(seen, limit, |s| !*s).unwrap();
+        Ok(all_picked(sheet))
+    }
+    fn read_pace(&self) -> Option<f64> {
+        self.pace
     }
 }
 
@@ -711,8 +737,13 @@ fn a_silent_request_still_sends_a_heartbeat() {
     std::env::set_var("ARGUS_CULL_HEARTBEAT_MS", "50");
     let (_tmp, mut lib, shoot) = library_with(2);
     let seen = std::sync::Mutex::new(vec![]);
-    cull_shoot_with(&mut lib, shoot, &Slow, 100, &|p| {
-        seen.lock().unwrap().push(p)
+    let silent = Silent::default();
+    cull_shoot_with(&mut lib, shoot, &silent, 100, &|p| {
+        let mut seen = seen.lock().unwrap();
+        seen.push(p);
+        if seen.len() >= 4 {
+            silent.answer_now();
+        }
     })
     .unwrap();
     let seen = seen.into_inner().unwrap();
@@ -722,42 +753,19 @@ fn a_silent_request_still_sends_a_heartbeat() {
     assert_eq!(seen[0].stage(), "Reading the photos");
 }
 
-/// Reads like a local model: silent, at a known pace per Photo, until the bar has moved
-/// (or 20 s pass). Waiting on the bar rather than a fixed sleep keeps the test true on a
-/// loaded machine whose 50 ms heartbeat runs late, or after another cull in this process
-/// measured a slower pace.
-struct Reader(std::sync::Mutex<bool>, std::sync::Condvar);
-impl Provider for Reader {
-    fn cull(&self, sheet: &ContactSheet) -> argus_engine::Result<CullResult> {
-        let moved = self.0.lock().unwrap();
-        let _ = self
-            .1
-            .wait_timeout_while(moved, std::time::Duration::from_secs(20), |m| !*m)
-            .unwrap();
-        Ok(CullResult {
-            summary: String::new(),
-            photos: sheet
-                .photos
-                .iter()
-                .map(|p| photo(p.n, Verdict::Pick, "", None, None))
-                .collect(),
-        })
-    }
-    fn read_pace(&self) -> Option<f64> {
-        Some(0.02)
-    }
-}
-
 #[test]
 fn the_bar_moves_while_the_model_reads_the_sheet() {
     std::env::set_var("ARGUS_CULL_HEARTBEAT_MS", "50");
     let (_tmp, mut lib, shoot) = library_with(10);
     let seen = std::sync::Mutex::new(vec![]);
-    let reader = Reader(Default::default(), Default::default());
+    // Reads like a local model, at a known pace per Photo, until the bar has moved.
+    let reader = Silent {
+        pace: Some(0.02),
+        ..Default::default()
+    };
     cull_shoot_with(&mut lib, shoot, &reader, 100, &|p| {
         if p.done == 0 && p.tokens == 0 && p.bar().0 > 0 {
-            *reader.0.lock().unwrap() = true;
-            reader.1.notify_all();
+            reader.answer_now();
         }
         seen.lock().unwrap().push(p)
     })
@@ -814,6 +822,12 @@ fn silent_ollama(head: &'static str, hold: std::time::Duration) -> String {
     format!("http://{addr}")
 }
 
+/// How long a fake Ollama says nothing in the tests of giving up on it, far past [`SOON`].
+/// A busy machine can take seconds to come back to a thread (0.1.45's check on Greg's Mac ran
+/// at load 28, 2026-12-31), so these tell "gave up" from "sat it out", not how fast.
+const SILENCE: std::time::Duration = std::time::Duration::from_secs(600);
+const SOON: std::time::Duration = std::time::Duration::from_secs(60);
+
 fn ollama_at(base_url: String) -> Ollama {
     Ollama {
         base_url,
@@ -830,7 +844,7 @@ const STREAM_HEAD: &str =
 fn a_request_ollama_never_answers_fails_instead_of_waiting_all_night() {
     use argus_engine::providers::Stall;
     use std::time::{Duration, Instant};
-    let o = ollama_at(silent_ollama(STREAM_HEAD, Duration::from_secs(5)));
+    let o = ollama_at(silent_ollama(STREAM_HEAD, SILENCE));
     let agent = argus_engine::http::agent(|c| c);
     let t = Instant::now();
     let stall = Stall {
@@ -840,7 +854,7 @@ fn a_request_ollama_never_answers_fails_instead_of_waiting_all_night() {
     let e = o
         .stream_within(&agent, serde_json::json!({}), stall, &|_| {})
         .unwrap_err();
-    assert!(t.elapsed() < Duration::from_secs(3), "gave up at the limit");
+    assert!(t.elapsed() < SOON, "gave up at the limit");
     assert!(
         e.0.contains("stopped answering") && e.0.contains("never started"),
         "{e}"
@@ -854,20 +868,17 @@ fn a_request_ollama_never_answers_fails_instead_of_waiting_all_night() {
 fn a_silent_stream_ends_at_the_agents_read_timeout() {
     use argus_engine::providers::Stall;
     use std::time::{Duration, Instant};
-    let o = ollama_at(silent_ollama(STREAM_HEAD, Duration::from_secs(10)));
+    let o = ollama_at(silent_ollama(STREAM_HEAD, SILENCE));
     let agent = argus_engine::http::agent(|c| c.timeout_per_read(Some(Duration::from_millis(300))));
     let t = Instant::now();
     let stall = Stall {
-        first: Duration::from_secs(8),
-        gap: Duration::from_secs(8),
+        first: SILENCE,
+        gap: SILENCE,
     };
     let e = o
         .stream_within(&agent, serde_json::json!({}), stall, &|_| {})
         .unwrap_err();
-    assert!(
-        t.elapsed() < Duration::from_secs(3),
-        "read timed out, not the stall"
-    );
+    assert!(t.elapsed() < SOON, "read timed out, not the stall");
     assert!(e.0.contains("per read"), "{e}");
 }
 
@@ -877,7 +888,7 @@ fn cancel_stops_a_cull_mid_reply_within_a_moment() {
     use argus_engine::providers::Stall;
     use std::time::{Duration, Instant};
     // The model is reading a big sheet and won't say anything for a while.
-    let o = ollama_at(silent_ollama(STREAM_HEAD, Duration::from_secs(10)));
+    let o = ollama_at(silent_ollama(STREAM_HEAD, SILENCE));
     let agent = argus_engine::http::agent(|c| c);
     let task = Task::start("cull-cancel-test", "Reading the photos", 0);
     let _in = task.enter();
@@ -887,17 +898,14 @@ fn cancel_stops_a_cull_mid_reply_within_a_moment() {
     });
     let t = Instant::now();
     let stall = Stall {
-        first: Duration::from_secs(60),
-        gap: Duration::from_secs(60),
+        first: SILENCE,
+        gap: SILENCE,
     };
     let e = o
         .stream_within(&agent, serde_json::json!({}), stall, &|_| {})
         .unwrap_err();
     assert_eq!(e.0, STOPPED);
-    assert!(
-        t.elapsed() < Duration::from_secs(3),
-        "stopped within a moment"
-    );
+    assert!(t.elapsed() < SOON, "stopped, not sat out");
 }
 
 #[test]
@@ -926,67 +934,57 @@ fn a_reply_that_breaks_off_is_an_error_not_a_bad_parse() {
 
 #[test]
 fn a_cull_waits_its_turn_behind_another_argus_process_and_says_so() {
-    use std::time::Duration;
-    let _env = crate::env_lock();
-    let dir = tempfile::tempdir().unwrap();
-    std::env::set_var("ARGUS_MODEL_LOCK_DIR", dir.path());
-    std::env::set_var("ARGUS_MODEL_LOCK_POLL_MS", "20");
-    // Another live process (pid 1 always exists) holds the model.
-    let theirs = dir.path().join(format!("{:024}-1-0.u", 1));
-    std::fs::write(&theirs, "`argus cull`").unwrap();
-    assert_eq!(
-        argus_engine::model_lock::busy_elsewhere().as_deref(),
-        Some("`argus cull` is using the model")
-    );
+    let test = "cull::a_cull_waits_its_turn_behind_another_argus_process_and_says_so";
+    crate::alone(test, || {
+        std::env::set_var("ARGUS_MODEL_LOCK_POLL_MS", "20");
+        let dir = std::path::PathBuf::from(std::env::var_os("ARGUS_MODEL_LOCK_DIR").unwrap());
+        std::fs::create_dir_all(&dir).unwrap();
+        // Another live process (pid 1 always exists) holds the model.
+        let theirs = dir.join(format!("{:024}-1-0.u", 1));
+        std::fs::write(&theirs, "`argus cull`").unwrap();
+        assert_eq!(
+            argus_engine::model_lock::busy_elsewhere().as_deref(),
+            Some("`argus cull` is using the model")
+        );
 
-    /// A local-model Provider that answers at once.
-    struct Local;
-    impl Provider for Local {
-        fn cull(&self, sheet: &ContactSheet) -> argus_engine::Result<CullResult> {
-            Slow.cull(sheet)
-        }
-        fn local_model(&self) -> bool {
-            true
-        }
-    }
-    let (_tmp, mut lib, shoot) = library_with(2);
-    let seen = std::sync::Mutex::new(vec![]);
-    std::thread::scope(|s| {
-        s.spawn(|| {
-            // Free the model once the cull has asked for it and waited a moment.
-            while !std::fs::read_dir(dir.path())
-                .unwrap()
-                .any(|e| e.unwrap().file_name().to_string_lossy().ends_with(".w"))
-            {
-                std::thread::sleep(Duration::from_millis(10));
+        /// A local-model Provider that answers at once.
+        struct Local;
+        impl Provider for Local {
+            fn cull(&self, sheet: &ContactSheet) -> argus_engine::Result<CullResult> {
+                Ok(all_picked(sheet))
             }
-            std::thread::sleep(Duration::from_millis(200));
-            std::fs::remove_file(&theirs).unwrap();
-        });
+            fn local_model(&self) -> bool {
+                true
+            }
+        }
+        let (_tmp, mut lib, shoot) = library_with(2);
+        let seen = std::sync::Mutex::new(vec![]);
         cull_shoot_with(&mut lib, shoot, &Local, 100, &|p| {
+            // They finish once this cull has said it waits for them.
+            if p.waiting.is_some() {
+                let _ = std::fs::remove_file(&theirs);
+            }
             seen.lock().unwrap().push(p)
         })
         .unwrap();
+        let seen = seen.into_inner().unwrap();
+        let stages: Vec<String> = seen.iter().map(|p| p.stage()).collect();
+        assert!(
+            stages.contains(&"Waiting: `argus cull` is using the model".to_owned()),
+            "{stages:?}"
+        );
+        let waited = seen.iter().position(|p| p.waiting.is_some()).unwrap();
+        assert!(
+            seen[waited..]
+                .iter()
+                .any(|p| p.waiting.is_none() && p.done == 0),
+            "went on once it was free: {stages:?}"
+        );
+        assert!(
+            std::fs::read_dir(&dir).unwrap().next().is_none(),
+            "own marker removed"
+        );
     });
-    std::env::remove_var("ARGUS_MODEL_LOCK_DIR");
-    std::env::remove_var("ARGUS_MODEL_LOCK_POLL_MS");
-    let seen = seen.into_inner().unwrap();
-    let stages: Vec<String> = seen.iter().map(|p| p.stage()).collect();
-    assert!(
-        stages.contains(&"Waiting: `argus cull` is using the model".to_owned()),
-        "{stages:?}"
-    );
-    let waited = seen.iter().position(|p| p.waiting.is_some()).unwrap();
-    assert!(
-        seen[waited..]
-            .iter()
-            .any(|p| p.waiting.is_none() && p.done == 0),
-        "went on once it was free: {stages:?}"
-    );
-    assert!(
-        std::fs::read_dir(dir.path()).unwrap().next().is_none(),
-        "own marker removed"
-    );
 }
 
 #[test]

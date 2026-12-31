@@ -1,4 +1,4 @@
-//! The Edit head: Auto on a RAW, learned from how the person finishes their own edits
+//! The Edit head: Auto, learned from how the person finishes their own edits
 //! (docs/research/edit-head.md).
 //!
 //! It reads cheap facts about the unedited render (brightness percentiles, clipping, colour
@@ -6,8 +6,9 @@
 //! fitted by `bench/raw_auto.py fit` to the settings of Greg's finished edits. With the
 //! Photo's Analysis (the Mask models' faces, people and sky) it also reads the scene
 //! ([`scene_features`]): how bright the faces, the people and the sky sit against the frame,
-//! and whether the light is behind the subject (`bench/edit_scene.py`). Each Library learns
-//! its own on top of the shipped one from the RAWs the person exports ([`learn_library`]).
+//! and whether the light is behind the subject. Each Library learns its own on top of the
+//! shipped one from the RAWs the person exports ([`learn_library`]). A JPEG already carries
+//! its camera's rendering, so it has a head of its own ([`Head::jpeg`], `bench/jpeg_auto.py`).
 
 use crate::masks::Analysis;
 use crate::recipe::Adjust;
@@ -44,8 +45,8 @@ pub struct Head {
     note: String,
 }
 
-/// One finished edit to learn from: the facts the head reads ([`facts`]) and the offset
-/// from Auto the person's own sliders made, in [`SLIDERS`] order.
+/// One finished edit to learn from: the facts the head reads ([`facts`]) and the
+/// person's own sliders, in [`SLIDERS`] order.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct Sample {
     pub facts: Vec<(String, f64)>,
@@ -70,17 +71,23 @@ impl Head {
         M.get_or_init(|| Head::of_json(include_str!("develop/auto.json")))
     }
 
+    /// Auto for a photo that is already rendered (a JPEG, HEIC or TIFF).
+    pub fn jpeg() -> &'static Head {
+        static M: OnceLock<Head> = OnceLock::new();
+        M.get_or_init(|| Head::of_json(include_str!("develop/auto_jpeg.json")))
+    }
+
     fn of_json(json: &str) -> Head {
         let m: Head = serde_json::from_str(json).expect("the shipped Edit head parses");
         assert_eq!(m.sliders, SLIDERS, "the shipped Edit head's sliders");
         m
     }
 
-    /// The offset from Auto's sliders `auto` that the head predicts for a Photo whose
-    /// unedited render (Auto measures at [`crate::auto::MEASURE_EDGE`]) is `none`. Without
-    /// `analysis` the scene facts read as the training average.
-    pub fn offset(&self, none: &RgbImage, auto: &Adjust, analysis: Option<&Analysis>) -> Adjust {
-        let out = self.predict(&facts(none, auto, analysis));
+    /// The sliders the head predicts for a Photo whose unedited render (Auto measures at
+    /// [`crate::auto::MEASURE_EDGE`]) is `none`. Without `analysis` the scene facts read as
+    /// the training average.
+    pub fn sliders_for(&self, none: &RgbImage, analysis: Option<&Analysis>) -> Adjust {
+        let out = self.predict(&facts(none, analysis));
         let r = |v: f64| v.round();
         Adjust {
             exposure: (out[0] * 20.0).round() / 20.0,
@@ -232,22 +239,14 @@ const SCENE: [&str; 8] = [
     "sky_l",
 ];
 
-/// Everything the head reads about a Photo: cheap facts about its unedited render, Auto's
-/// sliders, and the scene when its Analysis is known.
-pub fn facts(none: &RgbImage, auto: &Adjust, analysis: Option<&Analysis>) -> Vec<(String, f64)> {
+/// Everything the head reads about a Photo: cheap facts about its unedited render, and the
+/// scene when its Analysis is known.
+pub fn facts(none: &RgbImage, analysis: Option<&Analysis>) -> Vec<(String, f64)> {
     let mut facts = features(none);
-    for (k, v) in SLIDERS.iter().zip(sliders(auto)) {
-        facts.push((format!("auto_{k}"), v));
-    }
     if let Some(a) = analysis {
         facts.extend(scene_features(none, a));
     }
     facts
-}
-
-/// [`Head::offset`] of the shipped head.
-pub fn offset(none: &RgbImage, auto: &Adjust, analysis: Option<&Analysis>) -> Adjust {
-    Head::shipped().offset(none, auto, analysis)
 }
 
 /// A fact by name; None only for a scene fact the Photo has no Analysis for.
@@ -472,7 +471,7 @@ pub struct Learned {
     pub photos: usize,
     /// Of those, how many were read fresh (the rest came from the cache).
     pub read: usize,
-    /// The learned head's mean offset from Auto, by slider.
+    /// The learned head's mean sliders on them.
     pub mean: std::collections::BTreeMap<String, f64>,
 }
 
@@ -488,10 +487,9 @@ impl Head {
 }
 
 /// Learn the Library's own head from every RAW the person has finished on today's rendering
-/// and exported: what Auto (without the head) makes of it, against their Recipe. Samples are cached by
-/// Recipe, so re-learning after one more export reads one Photo.
+/// and exported. Samples are cached by Recipe, so re-learning after one more export reads
+/// one Photo.
 pub fn learn_library(lib: &crate::library::Library) -> crate::Result<Learned> {
-    use crate::recipe::Recipe;
     let path = lib.root().join(FILE);
     let mut stored: Stored = std::fs::read(&path)
         .ok()
@@ -503,10 +501,6 @@ pub fn learn_library(lib: &crate::library::Library) -> crate::Result<Learned> {
         .filter(|e| e.kind == "export")
         .map(|e| e.photo_id)
         .collect();
-    let plain = crate::auto::Params {
-        edit_head: false,
-        ..crate::auto::Params::current()?
-    };
     let mut keep = std::collections::BTreeMap::new();
     let mut read = 0;
     for id in exported {
@@ -529,31 +523,12 @@ pub fn learn_library(lib: &crate::library::Library) -> crate::Result<Learned> {
         }
         let base = lib.with_look(&p, &crate::auto::cleared(&own))?;
         let masks = crate::render::masks_for(lib, &p, &base);
-        let render = |s: &Adjust| {
-            let r = Recipe {
-                global: base.global.plus(s),
-                ..base.clone()
-            };
-            crate::render::render_photo(&p, &r, Some(crate::auto::MEASURE_EDGE), masks.clone())
-        };
-        let auto = crate::auto::auto_adjust_with(render, true, &plain)?;
+        let edge = Some(crate::auto::MEASURE_EDGE);
+        let original = crate::render::render_photo(&p, &base, edge, masks)?;
         let analysis = crate::render::analysis(lib, &p).ok();
-        let g = &own.global;
-        let mine = [
-            g.exposure,
-            g.contrast,
-            g.highlights,
-            g.shadows,
-            g.whites,
-            g.blacks,
-            g.temp,
-            g.tint,
-            g.vibrance,
-        ];
-        let theirs = sliders(&auto);
         let sample = Sample {
-            facts: facts(&render(&Adjust::default())?, &auto, analysis.as_deref()),
-            offset: std::array::from_fn(|j| mine[j] - theirs[j]),
+            facts: facts(&original, analysis.as_deref()),
+            offset: sliders(&own.global),
         };
         keep.insert(key, (hash, sample));
         read += 1;
@@ -652,7 +627,7 @@ mod tests {
                 .flat_map(|i| [v.saturating_add((i % 60) as u8); 3])
                 .collect(),
         };
-        let look = |v| h.offset(&grey(v), &Adjust::default(), None);
+        let look = |v| h.sliders_for(&grey(v), None);
         let (dark, usual, bright) = (look(20), look(90), look(190));
         assert!(
             dark.exposure > usual.exposure + 0.3 && usual.exposure > bright.exposure + 0.1,

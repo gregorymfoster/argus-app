@@ -5,6 +5,8 @@
 // screen showed that value (render request, engine, JPEG, transfer, image decode).
 //
 //   drag latency    per frame shown during a drag: slider value -> those pixels on screen
+//                   split into wait (for the frame before it), engine (render, JPEG and the trip
+//                   back) and paint (decode and draw)
 //   frames/s        photo updates per second while dragging
 //   settle          last slider move -> the full-size (sharp) render on screen
 //
@@ -226,6 +228,8 @@ try {
         const lastValue = D.values[D.values.length - 1];
         // Each frame's age: from the latest time the slider showed that value before the render went out.
         const ages = [];
+        // Where an age goes: waiting for the frame before it, the engine and the trip back, decoding and painting.
+        const stages = { wait: [], engine: [], paint: [] };
         let dragFrames = 0;
         for (const s of D.shown) {
           // The value first showed up either as the slider's position or as this render going
@@ -237,6 +241,9 @@ try {
           if (move == null) continue;
           if (s.at <= lastInput) {
             ages.push(s.at - move);
+            stages.wait.push(s.sent - move);
+            stages.engine.push(s.back - s.sent);
+            stages.paint.push(s.at - s.back);
             agesAll.push(s.at - move);
             dragFrames++;
           }
@@ -254,11 +261,14 @@ try {
           fps: dragMs ? (dragFrames / dragMs) * 1000 : 0,
           age_median: median(ages),
           age_p90: pct(ages, 0.9),
+          wait: median(stages.wait),
+          engine: median(stages.engine),
+          paint: median(stages.paint),
           settle: settled && sharp ? sharp.at - lastInput : null,
           edges: [...new Set(D.shown.map((s) => s.edge))],
         });
         const r = results[results.length - 1];
-        log(`${name} photo ${id} drag ${d + 1}: ${r.inputs} values (${r.inputs_per_s.toFixed(0)}/s), ${r.frames} frames (${r.fps.toFixed(1)}/s), age median ${fmt(r.age_median)} p90 ${fmt(r.age_p90)} ms, settle ${fmt(r.settle)} ms, edges ${r.edges.join('/')}`);
+        log(`${name} photo ${id} drag ${d + 1}: ${r.inputs} values (${r.inputs_per_s.toFixed(0)}/s), ${r.frames} frames (${r.fps.toFixed(1)}/s), age median ${fmt(r.age_median)} (wait ${fmt(r.wait)}, engine ${fmt(r.engine)}, paint ${fmt(r.paint)}) p90 ${fmt(r.age_p90)} ms, settle ${fmt(r.settle)} ms, edges ${r.edges.join('/')}`);
       }
       if (sample) {
         zoom = true;
@@ -301,7 +311,7 @@ for (const name of Object.keys(RECIPES)) {
   const rs = results.filter((r) => r.recipe === name);
   const col = (k) => rs.map((r) => r[k]).filter((x) => x != null);
   const stat = (k) => ({ median: Math.round(median(col(k))), min: Math.round(Math.min(...col(k))), max: Math.round(Math.max(...col(k))) });
-  summary[name] = { runs: rs.length, age_median_ms: stat('age_median'), age_p90_ms: stat('age_p90'), fps: stat('fps'), settle_ms: stat('settle'), settle_missed: rs.filter((r) => r.settle == null).length };
+  summary[name] = { runs: rs.length, age_median_ms: stat('age_median'), age_p90_ms: stat('age_p90'), wait_ms: stat('wait'), engine_ms: stat('engine'), paint_ms: stat('paint'), fps: stat('fps'), settle_ms: stat('settle'), settle_missed: rs.filter((r) => r.settle == null).length };
 }
 summary.display = { engine, opens, nextMs, peakEngineKiB: peak, zoomEngineKiB: zoomPeak, frames: agesAll.length, median: median(agesAll), p95: pct(agesAll, 0.95), sharpP95: pct(results.map((r) => r.settle).filter((v) => v != null), 0.95) };
 const report = { label, at: new Date().toISOString(), cpus: (await import('node:os')).cpus().length, summary, runs: results };

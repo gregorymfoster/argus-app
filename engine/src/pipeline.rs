@@ -1086,6 +1086,8 @@ mod tests {
             white: [3800.0, 3900.0, 3850.0, 3700.0],
             wb: [2.1, 1.0, 1.6],
             xyz_to_cam: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            tungsten: None,
+            exposure: None,
             orientation: Orientation::Normal,
             lens: None,
             process: Process::Old, // stage 1 on its own is the old rendering's
@@ -1114,6 +1116,8 @@ mod tests {
                 white: [16000.0; 4],
                 wb: [2.1, 1.0, 1.6],
                 xyz_to_cam: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                tungsten: None,
+                exposure: None,
                 orientation: Orientation::Normal,
                 lens: None,
                 process: crate::develop::Process::New,

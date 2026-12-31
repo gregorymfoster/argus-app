@@ -1,5 +1,7 @@
 # Edit heuristics and an edit head from Greg's own edits
 
+> The rendering and the heads changed on 2026-12-31 (docs/research/lightroom-gap.md). Auto no longer measures a photo and adds an offset: the head gives the sliders themselves, fitted by `bench/raw_auto.py` for RAWs and `bench/jpeg_auto.py` for JPEGs. The numbers below are the old rendering's.
+
 2026-10-21. Greg: "heuristics for culling seem to be helping, can we try a similar technique for edits?" The cull's Taste head (`taste-head.md`) is cheap signals plus a small head fitted to his own choices, tested on frames it never saw. This applies the same recipe to the Basic sliders.
 
 ## Setup

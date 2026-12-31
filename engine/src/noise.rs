@@ -230,6 +230,8 @@ mod tests {
             white: [16383.0; 4],
             wb: [2.0, 1.0, 1.5],
             xyz_to_cam: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            tungsten: None,
+            exposure: None,
             orientation: crate::Orientation::Normal,
             lens: None,
             process: crate::develop::Process::New,

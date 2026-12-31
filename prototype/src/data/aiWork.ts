@@ -7,7 +7,7 @@ import { useEffect, useState } from 'react';
 import { call } from './backend';
 import { LIVE, refreshLivePhotos } from './live';
 import { onAnswer, refreshPolls, usePoll } from './poll';
-import { DEMO_STYLES, demoAiWork, demoApps, demoChange, demoPhoto, demoRules } from './aiWorkDemo';
+import { DEMO_STYLES, demoAiWork, demoApps, demoChange, demoConnect, demoPhoto, demoRules } from './aiWorkDemo';
 
 export type AppId = 'claude' | 'chatgpt';
 export type BriefKind = 'edit' | 'cull_and_edit' | 'custom';
@@ -168,9 +168,12 @@ export function useAiApps(ms = 3000): AiAppStatus[] | null {
   return LIVE ? live?.apps ?? null : demoApps();
 }
 
+/** What's left in an app that is set up but has never called: ChatGPT reads its setup as it starts. */
+export const toFinish = (a: AiAppStatus | undefined) => (a?.connected && !a.last_seen ? `Quit ${a.name} and open it again, so it finds Argus` : null);
+
 /** Set Argus up in an app; the answer says what the person does next. */
 export async function connectAiApp(app: AppId): Promise<string> {
-  if (!LIVE) return 'Press Install in Claude.';
+  if (!LIVE) return demoConnect(app);
   const out = await call<{ next: string }>('connect_ai_app', { app });
   refreshPolls('ai_apps');
   return out.next;

@@ -19,7 +19,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
     vec![
         ToolSpec {
             name: "start_brief",
-            description: "Tell Argus which Photos you're about to edit, once the person has agreed to them: photo_ids, or picks_of for a Shoot's Picks without the ones they edited (edited_by_person). They can then follow, pause or undo your work in Argus. Skip it when start_here gave you a brief for these Photos, and for a tweak to a Photo or two.",
+            description: "Tell Argus which Photos you're about to edit, once the person has agreed to them: photo_ids, or picks_of for a Shoot's Picks without the ones they edited (edited_by_person). They can then follow, pause or undo it in Argus. Skip it when start_here gave you a brief for them, or to tweak a Photo or two.",
             input_schema: json!({ "type": "object", "additionalProperties": false, "properties": {
                 "photo_ids": { "type": "array", "items": { "type": "integer" }, "minItems": 1 },
                 "picks_of": { "type": "integer", "description": "A Shoot's id" },

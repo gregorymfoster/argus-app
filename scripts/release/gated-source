@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Builds the commit the release's ui-gate stamp vouches for, so other threads' pushes during the
+# gate no longer force a second gate run. On 2026-12-31 an engine push landed 9 minutes into
+# 0.1.44's 9-minute gate; the stamp no longer matched main, the gate ran again and other threads
+# held their pushes meanwhile.
+#
+#   scripts/release/gated-source     (first step of `just release-candidate`, at the request commit)
+#
+# The gate stamps the commit it checked ("passed ... at <sha>"). The request commit R carries that
+# stamp and the release notes. If R's own prototype/ and engine/ match the stamp, R is built, as
+# before. If they don't, and the stamped commit G is on R's history with exactly the stamped trees,
+# G is checked out (detached) and built instead: the release is what the gate checked, and the
+# changes that landed after it ship next time. R's notes come along as an untracked file when G
+# lacks them; `ui-gate --verify` and source-check.sh read the stamp from RELEASE_COMMIT. Anything
+# else leaves HEAD alone, and `ui-gate --verify` refuses as it always did.
+set -euo pipefail
+cd "$(dirname "$0")/../.."  # the Argus folder
+
+# Everything runs inside main(): bash reads a script as it goes, and the checkout below may swap
+# this very file for G's copy.
+main() {
+  local stamp=release/ui-gate.txt version=${1:-} text want at gated request notes
+  # The request's stamp (the watcher sets RELEASE_COMMIT), not the working tree's: once HEAD is the
+  # gated commit, its own copy of the file is older, and a second run must not walk back further.
+  request=$(git rev-parse "${RELEASE_COMMIT:-HEAD}")
+  text=$(git show "$request:./$stamp" 2>/dev/null || true)
+  want=$(grep -E '^(prototype|engine) ' <<<"$text" || true)
+  [ -n "$want" ] || return 0
+  [ "$(trees HEAD)" = "$want" ] && return 0
+  at=$(sed -n 's/^passed .* at \([0-9a-f]\{7,40\}\)$/\1/p' <<<"$text")
+  [ -n "$at" ] || { echo "gated-source: the stamp names no commit, so HEAD stays"; return 0; }
+  gated=$(git rev-parse -q --verify "$at^{commit}") \
+    || { echo "gated-source: the stamped commit $at isn't in this clone, so HEAD stays"; return 0; }
+  git merge-base --is-ancestor "$gated" "$request" \
+    || { echo "gated-source: the stamped commit $at isn't on the request's history, so HEAD stays"; return 0; }
+  [ "$(trees "$gated")" = "$want" ] \
+    || { echo "gated-source: the stamped commit $at doesn't have the stamped trees, so HEAD stays"; return 0; }
+  # A commit from before this script would read its stamp from the working tree and refuse.
+  git cat-file -e "$gated:./scripts/release/gated-source" 2>/dev/null \
+    || { echo "gated-source: $at predates building the gated commit, so HEAD stays"; return 0; }
+  [ -z "$(git status --porcelain --untracked-files=no)" ] \
+    || { echo "gated-source: uncommitted changes, so HEAD stays"; return 0; }
+  notes="docs/release-notes/$version.md"
+  echo "gated-source: prototype/ or engine/ changed on main after the ui-gate ran, so building the commit it checked, ${gated:0:12}, not the request ${request:0:12}"
+  git checkout --quiet --detach "$gated"
+  if [ -n "$version" ] && [ ! -f "$notes" ] && git cat-file -e "$request:./$notes" 2>/dev/null; then
+    git show "$request:./$notes" > "$notes"
+  fi
+}
+trees() { echo "prototype $(git rev-parse -q --verify "$1:./prototype")"; echo "engine $(git rev-parse -q --verify "$1:./engine")"; }
+main "$@"
+exit

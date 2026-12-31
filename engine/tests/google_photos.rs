@@ -201,7 +201,7 @@ fn signs_in_and_sends_exports_into_the_shoots_album() {
         .read_to_string()
         .unwrap();
     assert!(wrong.contains("another request"), "{wrong}");
-    must_finish(10, "sign-in failure", {
+    must_finish("sign-in failure", {
         let tools = Tools::new(dir.path().join("library"));
         move || loop {
             let st = dispatch(&tools, "google_photos_status", json!({})).unwrap();
@@ -228,7 +228,7 @@ fn signs_in_and_sends_exports_into_the_shoots_album() {
     .read_to_string()
     .unwrap();
     assert!(page.contains("connected to Google Photos"), "{page}");
-    must_finish(10, "sign-in", {
+    must_finish("sign-in", {
         let tools = Tools::new(dir.path().join("library"));
         move || loop {
             let st = dispatch(&tools, "google_photos_status", json!({})).unwrap();

@@ -927,3 +927,277 @@ fn words_find_what_was_named_on_a_real_photo() {
     let dog = plane("a dog");
     assert!(dog.iter().all(|&v| v < 0.01), "nothing for a dog");
 }
+
+/// Refine edge: shift moves the edge out or in by up to 1% of the long edge, feather softens
+/// it without moving it, smooth rounds a jagged edge off, and none of them is a no-op.
+#[test]
+fn refine_edge_shifts_feathers_and_smooths() {
+    use argus_engine::masks::{Canvas, Mask};
+    let (w, h) = (400usize, 400usize);
+    let guide = vec![0.5f32; w * h];
+    let c = Canvas {
+        width: w,
+        height: h,
+        guide: &guide,
+        rgb: None,
+        analysis: None,
+    };
+    let plane = |edge: Value| {
+        let m: Mask = serde_json::from_value(
+            json!({"kind":"radial","x":0.5,"y":0.5,"rx":0.25,"ry":0.25,"feather":0,"edge":edge}),
+        )
+        .unwrap();
+        c.plane(&m).unwrap()
+    };
+    let area = |p: &[f32]| p.iter().sum::<f32>() / (w * h) as f32;
+    let soft = |p: &[f32]| p.iter().filter(|&&v| v > 0.05 && v < 0.95).count();
+    let hard = plane(json!({}));
+    let out = plane(json!({"shift": 100}));
+    let inn = plane(json!({"shift": -100}));
+    // r = 100 px; 1% of 400 is 4 px, so the radius moves by about 4 px either way.
+    let r = |p: &[f32]| (area(p) * (w * h) as f32 / std::f32::consts::PI).sqrt();
+    assert!(
+        (r(&out) - r(&hard) - 4.0).abs() < 1.5,
+        "out {} vs {}",
+        r(&out),
+        r(&hard)
+    );
+    assert!(
+        (r(&hard) - r(&inn) - 4.0).abs() < 1.5,
+        "in {} vs {}",
+        r(&inn),
+        r(&hard)
+    );
+    let feathered = plane(json!({"feather": 100}));
+    assert!(
+        soft(&feathered) > 4 * soft(&hard).max(1),
+        "feather softens the edge"
+    );
+    assert!(
+        (area(&feathered) - area(&hard)).abs() < 0.01,
+        "and keeps it in place"
+    );
+
+    // A square with a saw-toothed side: smooth takes the teeth off and keeps the area.
+    let saw: Vec<f32> = (0..w * h)
+        .map(|i| {
+            let (x, y) = (i % w, i / w);
+            let tooth = if y % 2 == 0 { 2 } else { 0 };
+            ((100..300).contains(&y) && x >= 100 && x < 300 + tooth) as u8 as f32
+        })
+        .collect();
+    let mut s = saw.clone();
+    serde_json::from_value::<argus_engine::masks::Edge>(json!({"smooth": 100}))
+        .unwrap()
+        .apply(&mut s, w, h);
+    let row = |p: &[f32], y: usize| p[y * w + 301];
+    assert!(
+        row(&saw, 150) != row(&saw, 151),
+        "the teeth are there before"
+    );
+    assert!(
+        (row(&s, 150) - row(&s, 151)).abs() < 0.1,
+        "and gone after: {} {}",
+        row(&s, 150),
+        row(&s, 151)
+    );
+    assert!((area(&s) - area(&saw)).abs() < 0.005);
+}
+
+/// The Deep mode download fetches every file its status counts. 0.1.43 fetched SAM only,
+/// reported installed, and select-by-words never turned on: with SAM already on disk and
+/// nothing to download from, the download must still go after the OWLv2 files.
+#[test]
+fn deep_download_fetches_the_words_model_too() {
+    use argus_engine::masks::sam;
+    let tmp = tempfile::tempdir().unwrap();
+    for f in sam::files().iter().filter(|f| f.file.starts_with("sam")) {
+        std::fs::write(tmp.path().join(&f.file), b"").unwrap();
+    }
+    let err = sam::download_into(tmp.path(), "http://127.0.0.1:1", &|_, _| {}).unwrap_err();
+    assert!(err.to_string().contains("owl"), "{err}");
+}
+
+/// With Deep mode's selection installed, one person's whole Mask is cut from the person
+/// beside them by SAM: on DSC05579 the two men's Masks barely overlap, where the face gate
+/// alone gives the front man the back man's hair.
+#[test]
+fn one_whole_person_is_cut_from_the_next_with_sam() {
+    use argus_engine::masks::{sam, Canvas, Mask};
+    if !crate::has_bench() || !sam::available() {
+        eprintln!("skipped: needs the bench photos and SAM 2.1 in ARGUS_MODELS");
+        return;
+    }
+    let img = load(PEOPLE);
+    let a = Analysis::of(&img).unwrap();
+    let (w, h) = (img.width, img.height);
+    let rgb: Vec<f32> = img.data.iter().map(|&v| v as f32 / 255.0).collect();
+    let guide: Vec<f32> = rgb
+        .chunks(3)
+        .map(|p| 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2])
+        .collect();
+    let c = Canvas {
+        width: w,
+        height: h,
+        guide: &guide,
+        rgb: Some(&rgb),
+        analysis: Some(&a),
+    };
+    let person = |i: usize| {
+        let m: Mask =
+            serde_json::from_value(json!({"kind":"person","person":i,"parts":["whole"]})).unwrap();
+        c.plane(&m).unwrap()
+    };
+    let (p0, p1) = (person(0), person(1));
+    let share = |f: &dyn Fn(usize) -> f32| (0..w * h).map(f).sum::<f32>() / (w * h) as f32;
+    let both = share(&|k| p0[k].min(p1[k]));
+    let (s0, s1) = (share(&|k| p0[k]), share(&|k| p1[k]));
+    assert!(s0 > 0.08 && s1 > 0.15, "each is someone: {s0} {s1}");
+    eprintln!("overlap {both} s0 {s0} s1 {s1}");
+    assert!(both < 0.01, "overlap {both} of the frame");
+}
+
+/// A click selection carried to another Photo finds the same thing there, wherever it
+/// stands, and finds nothing on a frame without it, instead of taking whatever is at the
+/// clicked spot. The brown shirt from DSC05583, carried around the same Shoot.
+#[test]
+fn a_carried_click_finds_the_same_thing_or_nothing() {
+    use argus_engine::masks::{select::Like, Canvas, Mask};
+    if !crate::has_bench() {
+        return;
+    }
+    let dir = "../fixtures/bench/cull/2024-08-10/photos/";
+    let resolve = |file: &str, mask: &Mask| {
+        let img = load(&format!("{dir}{file}"));
+        let a = Analysis::of(&img).unwrap();
+        let rgb: Vec<f32> = img.data.iter().map(|&v| v as f32 / 255.0).collect();
+        let guide: Vec<f32> = rgb
+            .chunks(3)
+            .map(|p| 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2])
+            .collect();
+        let c = Canvas {
+            width: img.width,
+            height: img.height,
+            guide: &guide,
+            rgb: Some(&rgb),
+            analysis: Some(&a),
+        };
+        let p = c.plane(mask).unwrap();
+        (Like::of(&p, &rgb, img.width), p)
+    };
+    let click: Mask =
+        serde_json::from_value(json!({"kind":"select","points":[{"x":0.27,"y":0.6}]})).unwrap();
+    let (took, _) = resolve("DSC05583.jpg", &click);
+    let mut took = took.expect("the click took something");
+    // carry::anchor marks it as a person and reads whose face is inside it.
+    took.person = true;
+    let img = load(&format!("{dir}DSC05583.jpg"));
+    let a = Analysis::of(&img).unwrap();
+    let rgb: Vec<f32> = img.data.iter().map(|&v| v as f32 / 255.0).collect();
+    let face = a
+        .faces
+        .iter()
+        .min_by(|p, q| {
+            let d = |f: &argus_engine::masks::Face| (f.x + f.w / 2.0 - 0.27).abs();
+            d(p).total_cmp(&d(q))
+        })
+        .unwrap();
+    took.who = argus_engine::masks::face_vector(&rgb, img.width, img.height, face);
+    assert!(took.who.is_some(), "his face is big enough to read");
+    assert!(took.rgb[0] > took.rgb[2] + 0.1, "a brown shirt: {took:?}");
+    let mut carried = serde_json::to_value(&click).unwrap();
+    carried["like"] = serde_json::to_value(&took).unwrap();
+    let carried: Mask = serde_json::from_value(carried).unwrap();
+    for file in ["DSC05593.jpg", "DSC05602.jpg", "DSC05606.jpg"] {
+        let (found, _) = resolve(file, &carried);
+        let found = found.unwrap_or_else(|| panic!("{file}: found nothing"));
+        eprintln!("{file}: {found:?} distance {}", took.distance(&found));
+        // He stands on the left in all three, the man in white on the right; and his
+        // shirt's reds (the source's largest colour bins, and their neighbours) show.
+        let shirt: u32 = [25, 26, 30, 31]
+            .iter()
+            .map(|&i| u32::from(found.colours[i]))
+            .sum();
+        assert!(
+            found.x < 0.45 && shirt >= 20,
+            "{file}: not the brown shirt: {found:?}"
+        );
+    }
+    for file in ["DSC05576.jpg", "DSC05579.jpg"] {
+        let (found, p) = resolve(file, &carried);
+        let cover = p.iter().sum::<f32>() / p.len() as f32;
+        eprintln!(
+            "{file}: {found:?} cover {cover} d {:?}",
+            found.as_ref().map(|f| took.distance(f))
+        );
+        assert!(
+            cover < 0.003,
+            "{file} has no brown shirt, yet took {cover} of it: {found:?}"
+        );
+    }
+}
+
+/// A clicked thing (no people in it) carried to a frame where it moved is found where it
+/// went, and on a frame without it the Layer takes nothing.
+#[test]
+fn a_carried_click_on_a_thing_follows_it() {
+    use argus_engine::masks::{select::Like, Canvas, Mask};
+    let (w, h) = (240usize, 160usize);
+    // A grey wall with a red box at (x0, y0), 40 px square; None: no box.
+    let frame = |at: Option<(usize, usize)>| -> Vec<f32> {
+        (0..w * h)
+            .flat_map(|k| {
+                let (x, y) = (k % w, k / w);
+                let red = at.is_some_and(|(x0, y0)| {
+                    (x0..x0 + 40).contains(&x) && (y0..y0 + 40).contains(&y)
+                });
+                if red {
+                    [0.8, 0.15, 0.1]
+                } else {
+                    [0.5, 0.5, 0.48]
+                }
+            })
+            .collect()
+    };
+    let plane = |rgb: &[f32], m: &Mask| {
+        let guide: Vec<f32> = rgb
+            .chunks(3)
+            .map(|p| 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2])
+            .collect();
+        Canvas {
+            width: w,
+            height: h,
+            guide: &guide,
+            rgb: Some(rgb),
+            analysis: None,
+        }
+        .plane(m)
+        .unwrap()
+    };
+    let click: Mask =
+        serde_json::from_value(json!({"kind":"select","points":[{"x":0.2,"y":0.4}]})).unwrap();
+    let src = frame(Some((28, 44)));
+    let took = Like::of(&plane(&src, &click), &src, w).unwrap();
+    let mut carried = serde_json::to_value(&click).unwrap();
+    carried["like"] = serde_json::to_value(&took).unwrap();
+    let carried: Mask = serde_json::from_value(carried).unwrap();
+    // Moved to the right: the old spot is wall now.
+    let moved = frame(Some((170, 90)));
+    let p = plane(&moved, &carried);
+    let red_share = p
+        .iter()
+        .enumerate()
+        .filter(|(k, &v)| v > 0.5 && moved[3 * k] > 0.7)
+        .count() as f32
+        / p.iter().filter(|&&v| v > 0.5).count().max(1) as f32;
+    assert!(
+        p.iter().filter(|&&v| v > 0.5).count() > 1000 && red_share > 0.9,
+        "found the box: {red_share}"
+    );
+    let gone = frame(None);
+    let q = plane(&gone, &carried);
+    assert!(
+        q.iter().sum::<f32>() / ((w * h) as f32) < 0.003,
+        "took the wall"
+    );
+}

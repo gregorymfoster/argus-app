@@ -131,6 +131,9 @@ pub(super) fn render_parts(lib: &Library, a: RenderPhoto, max_edge: u32) -> Resu
     if a.face.is_some() && a.region.is_some() {
         return Err(Error("Choose face or region".into()));
     }
+    if let Some(set) = &a.set {
+        settings::read_heads(lib, &[a.photo_id], set);
+    }
     // Read the Look, Recipe, historical Versions and revision in one snapshot.
     // Decode after releasing it: face and Mask analysis can write Facts.
     let (photo, revision, recipe, effective, before) = lib.snapshot(|lib| {
@@ -152,9 +155,7 @@ pub(super) fn render_parts(lib: &Library, a: RenderPhoto, max_edge: u32) -> Resu
             recipe = crate::presets::apply_among(&recipe, &p, amount, &yours)?;
         }
         if let Some(settings) = &a.set {
-            for (k, v) in settings {
-                recipe.set_value(k, v, a.relative)?;
-            }
+            settings::put(lib, &photo, &mut recipe, settings, a.relative)?;
         }
         // Read panels in display order. Version 0 is the untouched original.
         let mut before = Vec::new();

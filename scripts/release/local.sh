@@ -50,6 +50,10 @@ fi
 if [ -z "$GH" ]; then
   echo "release: gh isn't logged in, so the published-version checks wait for --publish-only"
   latest=
+elif [ "$(gh release view "$TAG" --repo "$RELEASE_REPO" --json isDraft -q .isDraft 2>/dev/null)" = true ]; then
+  # A draft is what an earlier publish left when an upload failed (0.1.44, 2026-12-31): finish it.
+  echo "release: $TAG is a draft from an earlier try; publishing fills it in"
+  latest=$(gh release view --repo "$RELEASE_REPO" --json tagName -q .tagName 2>/dev/null || true)
 elif gh release view "$TAG" --repo "$RELEASE_REPO" >/dev/null 2>&1; then die "$TAG is already published"
 else latest=$(gh release view --repo "$RELEASE_REPO" --json tagName -q .tagName 2>/dev/null || true)
 fi
@@ -174,8 +178,25 @@ if [ ! -f "$OUT/install.sh" ]; then
 fi
 
 step "Publishing $TAG to $RELEASE_REPO"
-gh release create "$TAG" --repo "$RELEASE_REPO" --title "Argus $VERSION" --notes-file "$OUT/notes.md" \
-  "$OUT/$name.dmg" "$OUT/$name.app.tar.gz" "$OUT/latest.json" "$OUT/install.sh"
+# As a draft first, then each file on its own with a time limit and three tries, then public only once
+# all four are there. One `gh release create` with every file died on "HTTP 408: Upload body timed out"
+# for the .dmg after 5:23 and failed 0.1.44's whole 42-minute run (2026-12-31). Installed copies read
+# releases/latest, which skips drafts, so they never see a half-uploaded release.
+if [ "$(gh release view "$TAG" --repo "$RELEASE_REPO" --json isDraft -q .isDraft 2>/dev/null)" != true ]; then
+  gh release create "$TAG" --repo "$RELEASE_REPO" --draft --title "Argus $VERSION" --notes-file "$OUT/notes.md"
+fi
+for file in "$OUT/$name.dmg" "$OUT/$name.app.tar.gz" "$OUT/latest.json" "$OUT/install.sh"; do
+  for attempt in 1 2 3; do
+    echo "uploading $(basename "$file") ($(du -h "$file" | cut -f1), try $attempt)"
+    if scripts/timeout 600 gh release upload "$TAG" "$file" --repo "$RELEASE_REPO" --clobber; then break; fi
+    [ "$attempt" = 3 ] && die "couldn't upload $(basename "$file") after 3 tries; $TAG stays a draft, and a rerun finishes it"
+    sleep 15   # sleep-ok: a pause before another upload over the network, not a wait on a condition
+  done
+done
+want=$(for file in "$name.dmg" "$name.app.tar.gz" latest.json install.sh; do echo "$file $(wc -c < "$OUT/$file" | tr -d ' ')"; done | sort)
+got=$(gh release view "$TAG" --repo "$RELEASE_REPO" --json assets -q '.assets[] | "\(.name) \(.size)"' | sort)
+[ "$want" = "$got" ] || die "the draft's files don't match the build (want: $want; got: $got); $TAG stays a draft"
+gh release edit "$TAG" --repo "$RELEASE_REPO" --notes-file "$OUT/notes.md" --draft=false --latest
 # Tag the source commit argus/vX.Y.Z in Hydra through the API, so this needs no git push credentials.
 "$(git rev-parse --show-toplevel)/tools/release/tag-source.sh" argus "$VERSION" "$SHA" \
   || echo "warning: couldn't tag Hydra as argus/$TAG; the release is published anyway"

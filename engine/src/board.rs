@@ -2,6 +2,8 @@
 //! picture per call (an assistant over MCP). Pure layout and drawing.
 
 use crate::{watermark, Error, Result, RgbImage};
+use image::{codecs::jpeg::JpegDecoder, ImageDecoder};
+use std::io::Cursor;
 
 /// Longest side of a board. Models read images up to about this size before shrinking them.
 pub const MAX_EDGE: usize = 2048;
@@ -139,6 +141,36 @@ fn encode_within(mut img: RgbImage, max: usize) -> Result<Vec<u8>> {
     }
 }
 
+/// The pictures of one answer, small enough to go out together: over [`MAX_BYTES`] in all, each
+/// gives up the same share of its size, quality first. Colour profiles are kept.
+pub fn fit_answer(jpegs: Vec<Vec<u8>>) -> Result<Vec<Vec<u8>>> {
+    let total: usize = jpegs.iter().map(Vec::len).sum();
+    if total <= MAX_BYTES {
+        return Ok(jpegs);
+    }
+    let smaller = |jpeg: Vec<u8>| {
+        let broken = |e: image::ImageError| Error(format!("picture in an answer: {e}"));
+        let mut decoder = JpegDecoder::new(Cursor::new(&jpeg)).map_err(broken)?;
+        let profile = decoder.icc_profile().map_err(broken)?.unwrap_or_default();
+        let rgb = image::DynamicImage::from_decoder(decoder)
+            .map_err(broken)?
+            .into_rgb8();
+        let img = RgbImage {
+            width: rgb.width() as usize,
+            height: rgb.height() as usize,
+            data: rgb.into_raw(),
+        };
+        let share = jpeg.len() * MAX_BYTES / total;
+        let small = encode_within(img, share.saturating_sub(profile.len()))?;
+        Ok(if profile.is_empty() {
+            small
+        } else {
+            crate::icc::with_icc(&small, &profile)
+        })
+    };
+    jpegs.into_iter().map(smaller).collect()
+}
+
 /// `img` with its long edge at most `edge`, never larger than it is.
 pub fn shrink(img: &RgbImage, edge: usize) -> RgbImage {
     let long = img.width.max(img.height);
@@ -250,21 +282,44 @@ mod tests {
         assert_eq!(strip(GAP * 2 + LABEL + 40, GAP), 0, "no label asked for");
     }
 
-    #[test]
-    fn a_busy_board_still_fits_the_size_limit() {
+    /// The hardest picture to make small.
+    fn noise(width: usize, height: usize) -> RgbImage {
         let mut s = 7u32;
-        let data = (0..800 * 600 * 3)
+        let data = (0..width * height * 3)
             .map(|_| {
                 s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
                 (s >> 24) as u8
             })
             .collect();
-        let noise = RgbImage {
-            width: 800,
-            height: 600,
+        RgbImage {
+            width,
+            height,
             data,
+        }
+    }
+
+    #[test]
+    fn pictures_too_big_for_one_answer_shrink_together_and_keep_their_colours() {
+        let big = crate::render::encode_jpeg(&noise(1200, 800), 96).unwrap();
+        let p3 = crate::icc::display_p3();
+        let sent = vec![big.clone(), crate::icc::with_icc(&big, &p3)];
+        assert!(big.len() > MAX_BYTES);
+        let fitted = fit_answer(sent).unwrap();
+        assert!(fitted.iter().map(Vec::len).sum::<usize>() <= MAX_BYTES);
+        assert!(fitted[0].len() > MAX_BYTES / 4, "each keeps its share");
+        let profile = |jpeg: &[u8]| {
+            let mut d = JpegDecoder::new(Cursor::new(jpeg)).unwrap();
+            d.icc_profile().unwrap()
         };
-        let jpeg = encode_within(noise, 100_000).unwrap();
+        assert_eq!((profile(&fitted[0]), profile(&fitted[1])), (None, Some(p3)));
+
+        let small = vec![crate::render::encode_jpeg(&flat(60, 40, 9), 96).unwrap()];
+        assert_eq!(fit_answer(small.clone()).unwrap(), small, "left alone");
+    }
+
+    #[test]
+    fn a_busy_board_still_fits_the_size_limit() {
+        let jpeg = encode_within(noise(800, 600), 100_000).unwrap();
         assert!(jpeg.len() <= 100_000);
         assert!(image::load_from_memory(&jpeg).is_ok());
     }

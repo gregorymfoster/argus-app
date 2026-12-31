@@ -120,6 +120,7 @@ export interface Adjust {
   skin?: number; // 0..100, natural smoothing only
   eyes?: number; // 0..100
   teeth?: number; // 0..100
+  evenTone?: number; // 0..100, evens blotchy colour in skin
   /** Color mixer, per band, -100..100. */
   hsl?: Partial<Record<HslBand, HslShift>>;
   /** Tone Curve: parametric regions and point curves (engine/src/recipe.rs `Curve`). */
@@ -231,7 +232,17 @@ export type MaskRef = (
   | { kind: 'color'; points: { x: number; y: number }[]; range?: number }
   | { kind: 'select'; points?: { x: number; y: number; keep?: boolean }[]; box?: { x0: number; y0: number; x1: number; y1: number } }
   | { kind: 'words'; text: string }
-) & { invert?: boolean; components?: MaskComponent[] };
+) & { invert?: boolean; components?: MaskComponent[]; edge?: MaskEdge };
+
+/** Refine edge (Photoshop's Select and Mask), each 0 when absent. */
+export interface MaskEdge {
+  /** 0..100: rounds off jagged edges. */
+  smooth?: number;
+  /** -100..100: grows the Mask, or shrinks it when negative, up to 1% of the long edge. */
+  shift?: number;
+  /** 0..100: softens the edge, up to 2% of the long edge. */
+  feather?: number;
+}
 
 /** How a component joins its Mask: Lightroom's Add, Subtract and Intersect. */
 export type MaskOp = 'add' | 'subtract' | 'intersect';

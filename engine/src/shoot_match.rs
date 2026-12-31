@@ -3,7 +3,7 @@
 //! move from frame to frame inside a Shoot (docs/research/auto-edit-research.md).
 //!
 //! A mixed model fitted by `bench/raw_auto.py` to Greg's Lightroom settings: every
-//! Shoot has its own offset from Auto (its style), and a ridge learned only from differences
+//! Shoot has its own usual settings (its style), and a ridge learned only from differences
 //! inside Shoots says how that offset follows the scene (the same cheap and scene facts the
 //! Edit head reads). For a Photo, the Shoot's offset comes from the hand-edited Photos (the
 //! anchors), the ones whose scene is closer counting more, shrunk toward the average Shoot
@@ -34,12 +34,11 @@ pub const MAX_ANCHORS: usize = 8;
 const LIGHT_REACH: f64 = 12.0;
 const OWN_GUESS: f64 = 0.2;
 
-/// A Photo as the model reads it, measured on its unedited render with no Look: its facts,
-/// plain Auto (no Edit head) and the light its camera balanced for.
+/// A Photo as the model reads it: the facts of its unedited render with no Look, and the light
+/// its camera balanced for.
 #[derive(Clone)]
 pub struct Measured {
     pub facts: Vec<(String, f64)>,
-    auto: Adjust,
     shot: White,
 }
 
@@ -47,7 +46,7 @@ pub struct Measured {
 #[derive(Clone)]
 pub struct Anchor {
     facts: Vec<(String, f64)>,
-    /// How far its own Basic sliders (Look included) sit from plain Auto, in [`SLIDERS`] order.
+    /// Its own Basic sliders (Look included), in [`SLIDERS`] order.
     offset: [f64; 9],
     shot: White,
     /// The light the person balanced it for. None: left as shot.
@@ -56,11 +55,9 @@ pub struct Anchor {
 
 impl Anchor {
     fn new(seen: Measured, own: &Adjust) -> Self {
-        let mine = crate::edit_head::sliders(own);
-        let theirs = crate::edit_head::sliders(&seen.auto);
         let by_hand = own.temp != 0.0 || own.tint != 0.0;
         Anchor {
-            offset: std::array::from_fn(|j| mine[j] - theirs[j]),
+            offset: crate::edit_head::sliders(own),
             chosen: by_hand.then(|| seen.shot.moved(own.temp, own.tint)),
             shot: seen.shot,
             facts: seen.facts,
@@ -114,7 +111,7 @@ impl Model {
         m
     }
 
-    /// The offset from plain Auto (in [`SLIDERS`] order) for a Photo with these facts,
+    /// The sliders (in [`SLIDERS`] order) for a Photo with these facts,
     /// given the Shoot's hand-edited `anchors`. Without anchors it is the average Shoot's.
     pub fn offset(&self, facts: &[(String, f64)], anchors: &[Anchor]) -> [f64; 9] {
         self.offset_with(facts, anchors, true)
@@ -353,15 +350,12 @@ pub fn suggest_heroes(
                 continue;
             };
             let rgb = preview.thumbnail(144, 144).to_rgb8();
-            // Auto is deliberately constant across previews. Its dimensions
-            // cancel when comparing distances between these frames.
             crate::edit_head::facts(
                 &crate::RgbImage {
                     width: rgb.width() as usize,
                     height: rgb.height() as usize,
                     data: rgb.into_raw(),
                 },
-                &Adjust::default(),
                 None,
             )
         } else {
@@ -418,44 +412,30 @@ fn solve(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Vec<f64> {
     x
 }
 
-/// `p` as the model reads it. Kept in memory by file and Auto's settings, so the live
+/// `p` as the model reads it. Kept in memory by file, so the live
 /// Shoot look preview re-matches a whole Shoot from a slider drag without rendering.
 pub fn measure(lib: &Library, p: &Photo) -> Result<Measured> {
     static MEASURED: OnceLock<Mutex<HashMap<String, Measured>>> = OnceLock::new();
-    let plain = crate::auto::Params {
-        edit_head: false,
-        ..crate::auto::Params::current()?
-    };
     let stamp = |path: &str| {
         std::fs::metadata(path)
             .map(|m| format!("{}:{:?}", m.len(), m.modified().ok()))
             .unwrap_or_default()
     };
     let key = format!(
-        "{}|{}|{}|{:?}",
+        "{}|{}|{}",
         p.path,
         stamp(&p.path),
-        stamp(&p.preview.to_string_lossy()),
-        plain
+        stamp(&p.preview.to_string_lossy())
     );
     let cache = MEASURED.get_or_init(Default::default);
     if let Some(m) = cache.lock().unwrap().get(&key) {
         return Ok(m.clone());
     }
-    let base = Recipe::default();
-    let render = |s: &Adjust| {
-        let r = Recipe {
-            global: s.clone(),
-            ..base.clone()
-        };
-        crate::render::render_photo(p, &r, Some(crate::auto::MEASURE_EDGE), None)
-    };
-    let auto = crate::auto::auto_adjust_with(render, true, &plain)?;
+    let edge = Some(crate::auto::MEASURE_EDGE);
+    let original = crate::render::render_photo(p, &Recipe::default(), edge, None)?;
     let analysis = crate::render::analysis(lib, p).ok();
-    let facts = crate::edit_head::facts(&render(&Adjust::default())?, &auto, analysis.as_deref());
     let seen = Measured {
-        facts,
-        auto,
+        facts: crate::edit_head::facts(&original, analysis.as_deref()),
         shot: crate::render::as_shot(p)?,
     };
     cache.lock().unwrap().insert(key, seen.clone());
@@ -547,12 +527,10 @@ pub fn sliders_from(
 /// `anchors`: no rendering, so a whole Shoot re-matches in milliseconds.
 pub fn matched(seen: &Measured, anchors: &[Anchor], smart: bool) -> Adjust {
     let model = Model::shipped();
-    let off = model.offset_with(&seen.facts, anchors, smart);
-    let a = crate::edit_head::sliders(&seen.auto);
-    let mut v: [f64; 9] = std::array::from_fn(|j| a[j] + off[j]);
+    let mut v = model.offset_with(&seen.facts, anchors, smart);
     if smart {
         (v[6], v[7]) = model.balance(seen, anchors, (v[6], v[7]));
-        protect_light(&seen.facts, &mut v);
+        v[0] += lift_for_faces(&seen.facts);
     }
     let r = |x: f64| x.round();
     Adjust {
@@ -589,20 +567,11 @@ pub(crate) fn review_light(f: &[(String, f64)]) -> Option<&'static str> {
     }
 }
 
-// Corrections are small and continuous. Allow some fill only when the
-// highlights have room. Avoid steering stage lighting toward neutral gray.
-fn protect_light(f: &[(String, f64)], v: &mut [f64; 9]) {
-    let clip = ((fact(f, "clip_hi") - 0.01) / 0.055).clamp(0., 1.);
-    let cast = ((fact(f, "a_mean").hypot(fact(f, "b_mean")) - 16.) / 18.).clamp(0., 1.);
-    let shade = ((-fact(f, "face_l") - 6.) / 12.).clamp(0., 1.)
-        * (fact(f, "face_area") / 0.025).clamp(0., 1.);
-    v[0] += 0.2 * shade * (1. - clip);
-    v[2] -= clip * 12.;
-    v[4] -= clip * 6.;
-    v[3] += 4. * shade * clip;
-    v[6] *= 1. - 0.55 * cast;
-    v[7] *= 1. - 0.55 * cast;
-    v[8] -= v[8].max(0.) * 0.4 * cast;
+/// Up to 0.2 stops for a large face in shade, less where the frame has highlights to lose.
+fn lift_for_faces(f: &[(String, f64)]) -> f64 {
+    let part = |v: f64| v.clamp(0., 1.);
+    let shade = part((-fact(f, "face_l") - 6.) / 12.) * part(fact(f, "face_area") / 0.025);
+    0.2 * shade * (1. - part((fact(f, "clip_hi") - 0.01) / 0.055))
 }
 
 #[cfg(test)]
@@ -624,26 +593,50 @@ mod tests {
     }
 
     #[test]
-    fn protect_faces_colored_light_and_highlights() {
-        let mut v = [0., 0., 0., 0., 0., 0., 18., -14., 12.];
+    fn a_shaded_face_gets_some_light_unless_highlights_would_go() {
         let mut facts = vec![
             ("face_area".to_string(), 0.04),
             ("face_l".to_string(), -18.),
-            ("a_mean".to_string(), 32.),
         ];
-        protect_light(&facts, &mut v);
-        assert!(v[0] > 0. && v[0] <= 0.2 && v[6] < 18. && v[7] > -14.);
+        assert_eq!(lift_for_faces(&facts), 0.2);
         facts.push(("clip_hi".into(), 0.1));
-        v[0] = 0.;
-        protect_light(&facts, &mut v);
-        assert!(v[0] <= 0. && v[2] < 0. && v[4] < 0.);
+        assert_eq!(lift_for_faces(&facts), 0.);
+        assert_eq!(lift_for_faces(&[]), 0.);
+    }
+
+    /// A leftover from the rendering before took back half the person's white balance under
+    /// warm bulbs and pulled Highlights down on every bright frame (found 2026-12-31).
+    #[test]
+    fn warm_light_and_bright_highlights_leave_the_persons_edit_alone() {
+        let mut facts = Model::shipped().within.mean_facts();
+        for (name, v) in &mut facts {
+            match name.as_str() {
+                "b_mean" => *v = 36.,
+                "clip_hi" => *v = 0.1,
+                _ => {}
+            }
+        }
+        let seen = Measured {
+            facts,
+            shot: DAYLIGHT,
+        };
+        let theirs = Adjust {
+            temp: -40.,
+            highlights: -30.,
+            vibrance: 20.,
+            ..Adjust::default()
+        };
+        let edited = vec![Anchor::new(seen.clone(), &theirs); 8];
+        let got = matched(&seen, &edited, true);
+        assert!(got.temp < -36., "temp {}", got.temp);
+        assert!(got.highlights > -36., "highlights {}", got.highlights);
+        assert!(got.vibrance > 17., "vibrance {}", got.vibrance);
     }
 
     #[test]
     fn the_match_on_the_profile_follows_the_hero() {
         let m = Model::of_json(include_str!("develop/match.json"));
-        let mut facts = m.within.mean_facts();
-        facts.extend(SLIDERS.iter().map(|k| (format!("auto_{k}"), 0.0)));
+        let facts = m.within.mean_facts();
         let mut hero = m.offset(&facts, &[]);
         hero[0] += 0.6;
         hero[6] += 12.0;
@@ -669,7 +662,6 @@ mod tests {
         };
         let seen = |mired: f32| Measured {
             facts: facts.clone(),
-            auto: Adjust::default(),
             shot: White { mired, tint: 5.0 },
         };
         let hero = |mired: f32| {

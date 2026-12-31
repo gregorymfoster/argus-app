@@ -153,6 +153,9 @@ pub enum Shape {
         points: Vec<select::Pick>,
         #[serde(default, rename = "box", skip_serializing_if = "Option::is_none")]
         area: Option<select::Area>,
+        /// What it selected where it was made, once carried to other Photos.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        like: Option<select::Like>,
     },
     /// Select by words, e.g. "the sky" or "the bride" ([`select::from_words`]).
     Words {
@@ -193,6 +196,70 @@ pub struct Mask {
     pub invert: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub components: Vec<Component>,
+    /// Photoshop's Select and Mask, on the finished Mask (components included).
+    #[serde(default, skip_serializing_if = "Edge::is_none")]
+    pub edge: Edge,
+}
+
+/// Refine edge, each 0 when absent. Distances scale with the frame, so an edge refined on
+/// one Photo looks the same on another of a different size.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Edge {
+    /// 0..100: rounds off jagged or noisy edges.
+    pub smooth: f32,
+    /// -100..100: moves the edge out (positive) or in, up to 1% of the long edge.
+    pub shift: f32,
+    /// 0..100: softens the edge, up to 2% of the long edge.
+    pub feather: f32,
+}
+
+impl Edge {
+    pub fn is_none(&self) -> bool {
+        self.smooth == 0.0 && self.shift == 0.0 && self.feather == 0.0
+    }
+
+    /// Smooth, then shift, then feather `p` (w x h, 0..1) in place.
+    pub fn apply(&self, p: &mut Vec<f32>, w: usize, h: usize) {
+        if self.is_none() {
+            return;
+        }
+        let long = w.max(h) as f32;
+        let px = |frac: f32| (frac * long).round().max(1.0) as usize;
+        let smooth = self.smooth.clamp(0.0, 100.0) / 100.0;
+        if smooth > 0.0 {
+            // Blur away the jaggies, then pull the edge back to a clean ramp at the same place.
+            // Two box passes (a tent) average away teeth up to about r across.
+            let r = px(0.006 * smooth);
+            let b = refine::box_blur(&refine::box_blur(p, w, h, r), w, h, r);
+            let k = 0.5 - 0.3 * smooth;
+            *p = b
+                .par_iter()
+                .map(|&v| ((v - 0.5 + k) / (2.0 * k)).clamp(0.0, 1.0))
+                .map(|t| t * t * (3.0 - 2.0 * t))
+                .collect();
+        }
+        let shift = self.shift.clamp(-100.0, 100.0) / 100.0;
+        if shift != 0.0 {
+            // Outside a straight edge, a box of radius 2r covers (2r - d) / (4r + 1) of
+            // Mask at distance d, so twice its mean ramps from 1 at the edge to 0 at 2r:
+            // the max of the two grows the Mask by about r. The mirror shrinks it.
+            let b = refine::box_blur(p, w, h, 2 * px(0.01 * shift.abs()));
+            p.par_iter_mut().zip(b).for_each(|(v, m)| {
+                *v = if shift > 0.0 {
+                    v.max((m * 2.0).min(1.0))
+                } else {
+                    v.min((m * 2.0 - 1.0).max(0.0))
+                }
+            });
+        }
+        let feather = self.feather.clamp(0.0, 100.0) / 100.0;
+        if feather > 0.0 {
+            // Two box passes are close to a Gaussian.
+            let r = px(0.01 * feather);
+            *p = refine::box_blur(&refine::box_blur(p, w, h, r), w, h, r);
+        }
+    }
 }
 
 /// A simple radial can blend straight into the output. Clip conservatively:
@@ -207,7 +274,7 @@ pub(crate) struct Radial {
 
 impl Radial {
     pub(crate) fn simple(mask: &Mask) -> Option<Self> {
-        if mask.invert || !mask.components.is_empty() {
+        if mask.invert || !mask.components.is_empty() || !mask.edge.is_none() {
             return None;
         }
         let Shape::Radial {
@@ -260,6 +327,7 @@ impl Mask {
             shape,
             invert: false,
             components: Vec::new(),
+            edge: Edge::default(),
         }
     }
 
@@ -507,7 +575,265 @@ impl Canvas<'_> {
                 }
             });
         }
+        m.edge.apply(&mut p, self.width, self.height);
         Ok(p)
+    }
+
+    /// Person `i` whole, cut from the others by SAM: their face and chest kept, every other
+    /// face left out, inside a box from their face down to the frame's bottom. Each nearby
+    /// person is cut the same way and a pixel that is more theirs than `i`'s is mostly
+    /// given up, so two people's Masks don't overlap. Then kept to what the segmenter calls
+    /// a person, so SAM's box can't take the wall behind them.
+    fn one_person(&self, a: &Analysis, i: usize, rgb: &[f32]) -> Result<Vec<f32>> {
+        check_face(a, i)?;
+        let (w, h) = (self.width, self.height);
+        let emb = sam::embeddings(cache::analysis_key(a), rgb, w, h)?;
+        let area = |f: &Face| select::Area {
+            x0: f64::from((f.x - 1.3 * f.w).max(0.0)),
+            y0: f64::from((f.y - 0.6 * f.h).max(0.0)),
+            x1: f64::from((f.x + 2.3 * f.w).min(1.0)),
+            y1: 1.0,
+        };
+        let cut = |j: usize| {
+            let f = &a.faces[j];
+            let pick = |x: f32, y: f32, keep| select::Pick {
+                x: f64::from(x.clamp(0.0, 1.0)),
+                y: f64::from(y.clamp(0.0, 1.0)),
+                keep,
+            };
+            let mut picks = vec![pick(f.x + f.w / 2.0, f.y + f.h / 2.0, true)];
+            if f.y + 1.8 * f.h < 1.0 {
+                picks.push(pick(f.x + f.w / 2.0, f.y + 1.8 * f.h, true));
+            }
+            for (_, g) in a.faces.iter().enumerate().filter(|&(k, _)| k != j) {
+                picks.push(pick(g.x + g.w / 2.0, g.y + g.h / 2.0, false));
+            }
+            sam::select(&emb, self.guide, w, h, &picks, Some(area(f)))
+        };
+        let mut mine = cut(i)?;
+        // Only people whose box meets this one's can claim any of it.
+        let me = area(&a.faces[i]);
+        for j in (0..a.faces.len()).filter(|&j| j != i) {
+            let o = area(&a.faces[j]);
+            if o.x1 <= me.x0 || o.x0 >= me.x1 {
+                continue;
+            }
+            let theirs = cut(j)?;
+            mine.par_iter_mut().zip(&theirs).for_each(|(m, t)| {
+                *m *= 1.0 - (t - *m).max(0.0);
+            });
+        }
+        let n = models::SEG_SIZE;
+        let people = refine::refine(
+            &a.class("background")
+                .iter()
+                .map(|v| 1.0 - v)
+                .collect::<Vec<_>>(),
+            n,
+            n,
+            self.guide,
+            w,
+            h,
+            1.5 / n as f32,
+        );
+        Ok(mine.iter().zip(&people).map(|(c, p)| c * p).collect())
+    }
+
+    /// What clicks and a box select here: SAM when installed, else the stand-in grow.
+    fn select_plane(
+        &self,
+        points: &[select::Pick],
+        area: Option<select::Area>,
+    ) -> Result<Vec<f32>> {
+        let (w, h) = (self.width, self.height);
+        let rgb = self
+            .rgb
+            .ok_or_else(|| Error("a select Mask needs the render's colours".into()))?;
+        if sam::available() {
+            let key = match self.analysis {
+                Some(a) => cache::analysis_key(a),
+                None => cache::key_of(rgb),
+            };
+            let emb = sam::embeddings(key, rgb, w, h)?;
+            return sam::select(&emb, self.guide, w, h, points, area);
+        }
+        // On a person, grow over the person segmenter's map as well as the colours, so
+        // a click on a face takes the whole person (hair, beard, clothes), not one tone.
+        let people = match self.analysis {
+            Some(_) => Some(self.shape_plane(&Mask::new(Shape::Person {
+                person: None,
+                parts: vec![PersonPart::Whole],
+            }))?),
+            None => None,
+        };
+        let on_person = |x: f64, y: f64| {
+            people.as_ref().is_some_and(|p| {
+                let (px, py) = (
+                    (x.clamp(0.0, 1.0) * (w - 1) as f64) as usize,
+                    (y.clamp(0.0, 1.0) * (h - 1) as f64) as usize,
+                );
+                p[py * w + px] > 0.5
+            })
+        };
+        let seeds: Vec<(f64, f64)> = match area {
+            Some(a) if points.iter().all(|p| !p.keep) => {
+                vec![((a.x0 + a.x1) / 2.0, (a.y0 + a.y1) / 2.0)]
+            }
+            _ => points
+                .iter()
+                .filter(|p| p.keep)
+                .map(|p| (p.x, p.y))
+                .collect(),
+        };
+        // Which people: the one whose face is nearest each click on a person, so a
+        // click takes that person and not everyone touching them.
+        let faces = self.analysis.map(|a| a.faces.as_slice()).unwrap_or(&[]);
+        let mut picked: Vec<usize> = seeds
+            .iter()
+            .filter(|&&(x, y)| on_person(x, y))
+            .filter_map(|&(x, y)| {
+                let d = |f: &models::Face| {
+                    ((f.x + f.w / 2.0) as f64 - x).hypot(((f.y + f.h / 2.0) as f64 - y) * 0.5)
+                };
+                (0..faces.len()).min_by(|&i, &j| d(&faces[i]).total_cmp(&d(&faces[j])))
+            })
+            .collect();
+        picked.sort_unstable();
+        picked.dedup();
+        let chosen = match &people {
+            Some(all) if seeds.iter().any(|&(x, y)| on_person(x, y)) => {
+                Some(if picked.is_empty() {
+                    all.clone()
+                } else {
+                    let mut out = vec![0f32; w * h];
+                    for i in picked {
+                        let one = self.shape_plane(&Mask::new(Shape::Person {
+                            person: Some(i),
+                            parts: vec![PersonPart::Whole],
+                        }))?;
+                        out.iter_mut().zip(one).for_each(|(o, v)| *o = o.max(v));
+                    }
+                    out
+                })
+            }
+            _ => None,
+        };
+        match chosen.as_ref() {
+            Some(pp) => {
+                let mixed: Vec<f32> = rgb
+                    .par_iter()
+                    .enumerate()
+                    .map(|(i, &c)| 0.05 * c + 0.95 * pp[i / 3])
+                    .collect();
+                select::grow(&mixed, self.guide, w, h, points, area)
+            }
+            None => select::grow(rgb, self.guide, w, h, points, area),
+        }
+    }
+
+    /// A carried selection: what `here` (its clicks resolved on this Photo) took, if that
+    /// looks like what it took where it was made and is the same kind (a person for a
+    /// person); else, for a person, the person here who looks most like them, and for a
+    /// thing, the best of single clicks over a grid off the people, tried on a small copy
+    /// of the frame; else nothing, so the Layer says it missed rather than landing on
+    /// whatever sits at the old spot.
+    fn find_like(&self, like: &select::Like, here: Vec<f32>) -> Result<Vec<f32>> {
+        const NEAR: f32 = 1.0;
+        let rgb = self
+            .rgb
+            .ok_or_else(|| Error("a select Mask needs the render's colours".into()))?;
+        let (sw, sh, guide, small) = shrink_planes(self.width, self.height, self.guide, rgb, 256);
+        let c = Canvas {
+            width: sw,
+            height: sh,
+            guide: &guide,
+            rgb: Some(&small),
+            analysis: self.analysis,
+        };
+        let whole = |i: Option<usize>| {
+            Mask::new(Shape::Person {
+                person: i,
+                parts: vec![PersonPart::Whole],
+            })
+        };
+        let people = match self.analysis {
+            Some(_) => Some(c.shape_plane(&whole(None))?),
+            None => None,
+        };
+        // How much of a small-frame selection is people.
+        let on_people = |p: &[f32]| {
+            people.as_ref().map_or(0.0, |pp| {
+                let (a, b) = p
+                    .iter()
+                    .zip(pp)
+                    .fold((0f32, 0f32), |(a, b), (v, q)| (a + v * q, b + v));
+                a / b.max(1e-6)
+            })
+        };
+        let nothing = || Ok(vec![0f32; self.width * self.height]);
+        // A person known by face is found by face; anything else may stay where it is.
+        if let (Some(l), None) = (select::Like::of(&here, rgb, self.width), &like.who) {
+            let (_, _, small_here, _) = shrink_planes(self.width, self.height, &here, rgb, 256);
+            if like.distance(&l) < NEAR && (on_people(&small_here) > 0.5) == like.person {
+                return Ok(here);
+            }
+        }
+        // The best of `tries` (small-frame selections), if near enough.
+        let best_of = |tries: Vec<Result<Vec<f32>>>| -> Result<Option<usize>> {
+            let mut best: Option<(f32, usize)> = None;
+            for (k, p) in tries.into_iter().enumerate() {
+                let p = p?;
+                if !like.person && on_people(&p) > 0.5 {
+                    continue;
+                }
+                if let Some(l) = select::Like::of(&p, &small, sw) {
+                    let d = like.distance(&l);
+                    if best.is_none_or(|(b, _)| d < b) {
+                        best = Some((d, k));
+                    }
+                }
+            }
+            Ok(best.filter(|&(d, _)| d < NEAR).map(|(_, k)| k))
+        };
+        if like.person {
+            let faces = self.analysis.map_or(&[][..], |a| a.faces.as_slice());
+            // By face first: the person here whose face is theirs.
+            if let Some(who) = &like.who {
+                let best = faces
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, f)| {
+                        let v = face_vector(rgb, self.width, self.height, f)?;
+                        Some((v.iter().zip(who).map(|(a, b)| a * b).sum::<f32>(), i))
+                    })
+                    .max_by(|a, b| a.0.total_cmp(&b.0));
+                return match best {
+                    Some((sim, i)) if sim >= SAME_FACE => self.shape_plane(&whole(Some(i))),
+                    _ => nothing(),
+                };
+            }
+            let faces = faces.len();
+            return match best_of((0..faces).map(|i| c.shape_plane(&whole(Some(i)))).collect())? {
+                Some(i) => self.shape_plane(&whole(Some(i))),
+                None => nothing(),
+            };
+        }
+        let mut spots = vec![(f64::from(like.x), f64::from(like.y))];
+        for j in 0..5 {
+            for i in 0..7 {
+                spots.push(((i as f64 + 0.5) / 7.0, (j as f64 + 0.5) / 5.0));
+            }
+        }
+        let click = |&(x, y): &(f64, f64)| [select::Pick { x, y, keep: true }];
+        match best_of(
+            spots
+                .iter()
+                .map(|s| c.select_plane(&click(s), None))
+                .collect(),
+        )? {
+            Some(k) => self.select_plane(&click(&spots[k]), None),
+            None => nothing(),
+        }
     }
 
     /// One Mask's own weight, without its components.
@@ -556,9 +882,22 @@ impl Canvas<'_> {
                     }
                     None => None,
                 };
+                // One whole person, with Deep mode's selection installed: SAM separates them
+                // from whoever stands next to them, where the face gate can only guess.
+                let sharp_whole = match (person, self.rgb) {
+                    (Some(i), Some(rgb))
+                        if parts.contains(&PersonPart::Whole) && sam::available() =>
+                    {
+                        Some(self.one_person(a, *i, rgb)?)
+                    }
+                    _ => None,
+                };
                 // Segmenter parts, combined and kept to the person, then refined together.
                 let mut coarse = vec![0f32; n * n];
                 for part in parts {
+                    if sharp_whole.is_some() && *part == PersonPart::Whole {
+                        continue;
+                    }
                     let class = match part {
                         PersonPart::FaceSkin => a.class("face_skin").to_vec(),
                         PersonPart::BodySkin => a.class("body_skin").to_vec(),
@@ -590,6 +929,9 @@ impl Canvas<'_> {
                         _ => continue,
                     };
                     out.iter_mut().zip(&plane).for_each(|(o, v)| *o = o.max(*v));
+                }
+                if let Some(s) = sharp_whole {
+                    out.iter_mut().zip(&s).for_each(|(o, v)| *o = o.max(*v));
                 }
                 out
             }
@@ -685,90 +1027,11 @@ impl Canvas<'_> {
                     })
                     .collect()
             }
-            Shape::Select { points, area } => {
-                let rgb = self
-                    .rgb
-                    .ok_or_else(|| Error("a select Mask needs the render's colours".into()))?;
-                if sam::available() {
-                    let key = match self.analysis {
-                        Some(a) => cache::analysis_key(a),
-                        None => cache::key_of(rgb),
-                    };
-                    let emb = sam::embeddings(key, rgb, w, h)?;
-                    return sam::select(&emb, self.guide, w, h, points, *area);
-                }
-                // On a person, grow over the person segmenter's map as well as the colours, so
-                // a click on a face takes the whole person (hair, beard, clothes), not one tone.
-                let people = match self.analysis {
-                    Some(_) => Some(self.shape_plane(&Mask::new(Shape::Person {
-                        person: None,
-                        parts: vec![PersonPart::Whole],
-                    }))?),
-                    None => None,
-                };
-                let on_person = |x: f64, y: f64| {
-                    people.as_ref().is_some_and(|p| {
-                        let (px, py) = (
-                            (x.clamp(0.0, 1.0) * (w - 1) as f64) as usize,
-                            (y.clamp(0.0, 1.0) * (h - 1) as f64) as usize,
-                        );
-                        p[py * w + px] > 0.5
-                    })
-                };
-                let seeds: Vec<(f64, f64)> = match area {
-                    Some(a) if points.iter().all(|p| !p.keep) => {
-                        vec![((a.x0 + a.x1) / 2.0, (a.y0 + a.y1) / 2.0)]
-                    }
-                    _ => points
-                        .iter()
-                        .filter(|p| p.keep)
-                        .map(|p| (p.x, p.y))
-                        .collect(),
-                };
-                // Which people: the one whose face is nearest each click on a person, so a
-                // click takes that person and not everyone touching them.
-                let faces = self.analysis.map(|a| a.faces.as_slice()).unwrap_or(&[]);
-                let mut picked: Vec<usize> = seeds
-                    .iter()
-                    .filter(|&&(x, y)| on_person(x, y))
-                    .filter_map(|&(x, y)| {
-                        let d = |f: &models::Face| {
-                            ((f.x + f.w / 2.0) as f64 - x)
-                                .hypot(((f.y + f.h / 2.0) as f64 - y) * 0.5)
-                        };
-                        (0..faces.len()).min_by(|&i, &j| d(&faces[i]).total_cmp(&d(&faces[j])))
-                    })
-                    .collect();
-                picked.sort_unstable();
-                picked.dedup();
-                let chosen = match &people {
-                    Some(all) if seeds.iter().any(|&(x, y)| on_person(x, y)) => {
-                        Some(if picked.is_empty() {
-                            all.clone()
-                        } else {
-                            let mut out = vec![0f32; w * h];
-                            for i in picked {
-                                let one = self.shape_plane(&Mask::new(Shape::Person {
-                                    person: Some(i),
-                                    parts: vec![PersonPart::Whole],
-                                }))?;
-                                out.iter_mut().zip(one).for_each(|(o, v)| *o = o.max(v));
-                            }
-                            out
-                        })
-                    }
-                    _ => None,
-                };
-                match chosen.as_ref() {
-                    Some(pp) => {
-                        let mixed: Vec<f32> = rgb
-                            .par_iter()
-                            .enumerate()
-                            .map(|(i, &c)| 0.05 * c + 0.95 * pp[i / 3])
-                            .collect();
-                        select::grow(&mixed, self.guide, w, h, points, *area)?
-                    }
-                    None => select::grow(rgb, self.guide, w, h, points, *area)?,
+            Shape::Select { points, area, like } => {
+                let here = self.select_plane(points, *area)?;
+                match like {
+                    Some(l) => self.find_like(l, here)?,
+                    None => here,
                 }
             }
             Shape::Words { text } => match owl::plan(text)? {
@@ -974,6 +1237,64 @@ pub fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     }
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+/// `guide` and `rgb` (w x h) box-averaged down to `edge` on the long side, as (w, h, guide,
+/// rgb); unchanged when already that small.
+fn shrink_planes(
+    w: usize,
+    h: usize,
+    guide: &[f32],
+    rgb: &[f32],
+    edge: usize,
+) -> (usize, usize, Vec<f32>, Vec<f32>) {
+    let f = (w.max(h) as f32 / edge as f32).max(1.0);
+    let (sw, sh) = (
+        ((w as f32 / f) as usize).max(1),
+        ((h as f32 / f) as usize).max(1),
+    );
+    let mut g = vec![0f32; sw * sh];
+    let mut c = vec![0f32; sw * sh * 3];
+    let mut n = vec![0f32; sw * sh];
+    for y in 0..h {
+        let sy = (y * sh / h).min(sh - 1);
+        for x in 0..w {
+            let k = sy * sw + (x * sw / w).min(sw - 1);
+            n[k] += 1.0;
+            g[k] += guide[y * w + x];
+            for i in 0..3 {
+                c[3 * k + i] += rgb[3 * (y * w + x) + i];
+            }
+        }
+    }
+    for k in 0..sw * sh {
+        let d = n[k].max(1.0);
+        g[k] /= d;
+        for i in 0..3 {
+            c[3 * k + i] /= d;
+        }
+    }
+    (sw, sh, g, c)
+}
+
+/// Two faces this alike (cosine of SFace vectors) are one person; strangers score about 0,
+/// one person 0.4 and above ([`crate::analyzers::identity`]).
+pub const SAME_FACE: f32 = 0.35;
+
+/// Face `f`'s identity vector read from `rgb` (w x h, 0..1); None when it is too small.
+pub fn face_vector(rgb: &[f32], w: usize, h: usize, f: &Face) -> Option<Vec<f32>> {
+    use crate::analyzers::identity;
+    if (f.w * w as f32).max(f.h * h as f32) < identity::MIN_FACE_PX {
+        return None;
+    }
+    let img = image::RgbImage::from_raw(
+        w as u32,
+        h as u32,
+        rgb.iter()
+            .map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
+            .collect(),
+    )?;
+    identity::embed(&img, f).ok()
 }
 
 #[cfg(test)]
@@ -1187,6 +1508,7 @@ mod tests {
 
         let brush = Mask {
             components: Vec::new(),
+            edge: Edge::default(),
             shape: Shape::Brush {
                 dots: vec![Dot {
                     x: 0.3,

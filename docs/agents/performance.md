@@ -60,7 +60,7 @@ What made the difference, biggest first:
 
 Greg (2026-11-09): moving the Color mixer Hue slider, the photo lagged behind. Every change re-rendered the full 1536 px edit view, one render at a time; with Clarity, Texture and Sharpening on, that render alone is 190 to 250 ms in the cloud (60 ms without them), so the photo updated two or three times a second.
 
-Now every change first renders a **Drag preview** at 768 px (`DRAG_PREVIEW_EDGE`, `useLiveRender` in `prototype/src/data/liveEdit.ts`), shrunk from the 1536 px image already in memory (`Demosaiced::downsized`, ~3 ms, no second RAW decode), and the full render replaces it 120 ms after the change rests (`SETTLE_MS`). The two run in separate lanes and a render older than what's on screen is dropped. Opening a Photo goes straight to the full render.
+Now every change first renders a **Drag preview** at 768 px (since 2026-12-31 at 1536 px when the machine keeps up, see below; `useLiveRender` in `prototype/src/data/liveEdit.ts`), shrunk from the 1536 px image already in memory (`Demosaiced::downsized`, ~3 ms, no second RAW decode), and the full render replaces it 120 ms after the change rests (`SETTLE_MS`). The two run in separate lanes and a render older than what's on screen is dropped. Opening a Photo goes straight to the full render.
 
 `just drag-latency` measures it: real pointer drags on the orange Hue slider in Chromium against `argus serve`, each frame timed from the pointer move that made its value to its pixels on screen, 5 drags x 2 sample RAWs per Recipe. Playwright only delivers ~12 to 20 moves a second on the 4-core cloud box, so frames/s is capped by the input rate there. Cloud, 2026-11-09, median of 10 drags (min to max of the per-drag medians):
 
@@ -96,6 +96,30 @@ Edit never drew more than 1536 px at Fit, while a full-screen window on a Retina
 
 The engine takes about 140 ms for the 3072 px frame, or 575 ms with Clarity, Texture and Sharpening (cloud, 4 cores). Not timed on the Mac.
 
+## What a slider step does twice, 2026-12-31
+
+The new rendering (0.1.43) made a step dearer, and Greg finds Lightroom smoother. Four things were done again on every step, and none needed to be:
+
+- A JPEG, PNG or HEIC was read from disk and shrunk again: 435 ms at 24 MP. `render::picture` keeps the last three, up to 3072 px. The key is the file's size, time and inode, as for a RAW.
+- The colour table (33 x 67 x 67 colours through the profile and the colour panels) was built again though exposure, tone and white balance don't change it. `develop::TABLES` keeps the last eight. A table is built from its key alone (`Made`), so it can't be out of date.
+- Reading the light (`signals::light`) and writing the JPEG ran on one core. The JPEG is now made in strips joined by restart markers, with the same pixels.
+- Clarity blurred each plane by turning the image on its side and back, and blurred its own guide twice. Clarity, Texture and Sharpening now share one plane of luma.
+
+One `render_photo` or `render_detail` call through `argus serve`, A7R V RAW, 4-core cloud box, median of 7, in ms ("look" is Greg's usual look plus Clarity, Texture and Sharpening):
+
+| | 768 px | 1536 px | 3072 px |
+|---|---|---|---|
+| Plain, Hue: before | 33 | 68 | 205 |
+| Plain, Hue: after | 26 | 46 | 128 |
+| Plain, Exposure: after | 17 | 33 | 97 |
+| Look, Hue: before | 59 | 189 | 602 |
+| Look, Hue: after | 52 | 120 | 387 |
+| Look, Exposure: after | 32 | 97 | 340 |
+| 24 MP JPEG, Exposure: before | 435 | 566 | not timed |
+| 24 MP JPEG, Exposure: after | 19 | 51 | 157 |
+
+The Drag preview is now as sharp as the view when the machine keeps up (`domain/dragEdge.ts`: the quickest of the last three renders under 33 ms), and then letting go has nothing left to wait for. The cloud box never keeps up, so its drags stay at 768 px. `just drag-latency` there, one RAW, 5 drags each: a frame's age went from 128 to 112 ms plain and 184 to 108 ms with the look, and letting go to sharp from about 250 to 173 ms and 630 to 188 ms. The harness now splits an age into waiting for the frame before, the engine, and the page's own decode and paint (25, 50 and 34 ms). With the limit lifted by hand, every drag after its first frame was drawn at 1536 px. Not timed on the Mac yet.
+
 ## Rules
 
 - Poll through `usePoll` or `whileShown`, never a bare `setInterval`: they pause while the window is hidden and skip unchanged answers.
@@ -103,7 +127,7 @@ The engine takes about 140 ms for the 3072 px frame, or 575 ms with Clarity, Tex
 - Grid-sized images use `size="tile"` on `PhotoView` (the 480 px thumbnail). Large views keep `thumb` or `full`.
 - No `backdrop-filter` or CSS `filter` on anything repeated per tile. An identity filter is left off the `<img>`.
 - A command a screen calls for a whole Shoot does one query, not one per Photo.
-- Anything that re-renders the Edit photo on every change goes through `useLiveRender`, so drags get the Drag preview; measure with `just drag-latency` before and after.
+- Anything that re-renders the Edit photo on every change goes through `useLiveRender`, so drags get the Drag preview; what a step makes that the slider doesn't change is kept in a `Recent` (`engine/src/recent.rs`); measure with `just drag-latency` before and after.
 - Grid tiles stay memoised: pass data props that keep their identity (no fresh objects or arrays per render) and route handlers through `act`.
 
 ## Not done yet, with what they'd buy

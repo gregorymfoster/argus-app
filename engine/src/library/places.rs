@@ -27,6 +27,7 @@ mod drive;
 
 pub use cloud::{CloudReport, CloudSummary, KeepOriginals, AUTO_BATCH};
 
+use crate::file_lock::FileLock;
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -48,36 +49,13 @@ const HISTORY: usize = 50;
 /// Database copies are dated at most once a day in the copy's `backups/`.
 const SNAPSHOT_EVERY: Duration = Duration::from_secs(20 * 3600);
 
-/// Another process can briefly inherit the file description while spawning.
-/// Explicitly release the writer lock on every exit instead of waiting for
-/// the final descriptor to close before a new backup can start.
-struct DriveWriter(std::fs::File);
-
-impl DriveWriter {
-    fn take(dir: &Path) -> Result<Self> {
-        std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
-        let path = dir.join("writer.lock");
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&path)
-            .map_err(|e| io(&path, e))?;
-        file.try_lock().map_err(|e| match e {
-            std::fs::TryLockError::WouldBlock => {
-                Error("Another backup is running for this Drive".into())
-            }
-            std::fs::TryLockError::Error(e) => io(&path, e),
-        })?;
-        Ok(Self(file))
-    }
-}
-
-impl Drop for DriveWriter {
-    fn drop(&mut self) {
-        let _ = self.0.unlock();
-    }
+/// One backup at a time writes to a Drive.
+fn drive_writer(dir: &Path) -> Result<FileLock> {
+    std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
+    let path = dir.join("writer.lock");
+    FileLock::try_take(&path)
+        .map_err(|e| io(&path, e))?
+        .ok_or_else(|| Error("Another backup is running for this Drive".into()))
 }
 
 /// What a Backup place copies.
@@ -917,7 +895,7 @@ impl Library {
         // An app run and a CLI run must never publish competing Drive manifests.
         let _writer = if place.google_drive.is_some() {
             let dir = drive::cache_dir(&self.root, id);
-            Some(DriveWriter::take(&dir)?)
+            Some(drive_writer(&dir)?)
         } else {
             None
         };
@@ -1418,19 +1396,6 @@ fn dev_of(_: &Path) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn backup_releases_the_writer_even_while_a_descriptor_is_shared() {
-        let dir = tempfile::tempdir().unwrap();
-        let owner = DriveWriter::take(dir.path()).unwrap();
-        let inherited = owner.0.try_clone().unwrap();
-        assert!(DriveWriter::take(dir.path()).is_err());
-        drop(owner);
-        let next = DriveWriter::take(dir.path()).unwrap();
-        drop(inherited);
-        assert!(DriveWriter::take(dir.path()).is_err());
-        drop(next);
-    }
 
     #[test]
     fn ranges_merge_and_find() {

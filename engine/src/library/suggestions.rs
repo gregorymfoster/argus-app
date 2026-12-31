@@ -396,7 +396,7 @@ impl Library {
                     "job_kind": job.as_ref().map(|j| &j.kind),
                     "job_args": job.as_ref().map(|j| &j.args),
                     "provider": provider, "model": model,
-                    "argus": env!("CARGO_PKG_VERSION"), "seconds": seconds,
+                    "argus": crate::VERSION, "seconds": seconds,
                 }),
             );
         }

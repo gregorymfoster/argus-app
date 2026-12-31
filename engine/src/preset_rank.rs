@@ -272,17 +272,8 @@ fn auto_target(lib: &Library, photo: &Photo, own: &Recipe) -> Result<image::RgbI
     let base = lib.with_look(photo, &crate::auto::cleared(own))?;
     let masks = render::masks_for(lib, photo, &base);
     let head = crate::auto::head_input(lib, photo);
-    let auto = crate::auto::auto_adjust_for(
-        |s| {
-            let r = Recipe {
-                global: base.global.plus(s),
-                ..base.clone()
-            };
-            render::render_photo(photo, &r, Some(crate::auto::MEASURE_EDGE), masks.clone())
-        },
-        photo.kind == "raw",
-        head.as_ref(),
-    )?;
+    let edge = Some(crate::auto::MEASURE_EDGE);
+    let auto = crate::auto::auto_adjust(&render::render_photo(photo, &base, edge, masks)?, &head);
     let target = lib.with_look(photo, &crate::auto::applied(own, &auto))?;
     let masks = render::masks_for(lib, photo, &target);
     let img = render::render_photo(photo, &target, Some(TILE as usize), masks)?;

@@ -1847,16 +1847,17 @@ fn a_stuck_shoot_look_frame_comes_back_failed_instead_of_hanging_the_call() {
     let recipe =
         argus_engine::recipe::Recipe::from_value(&lib.read_recipe(hero).unwrap().unwrap().recipe)
             .unwrap();
-    // A budget no RAW decode fits in stands in for a frame that hangs.
-    let stuck = argus_engine::shoot_look::preview_within(
-        &lib,
-        &h,
-        &recipe,
-        &[other],
-        Some(64),
-        std::time::Duration::from_millis(1),
-    )
-    .unwrap();
+    let stuck = with_stuck_original(&lib.photo(other).unwrap().unwrap(), || {
+        argus_engine::shoot_look::preview_within(
+            &lib,
+            &h,
+            &recipe,
+            &[other],
+            Some(64),
+            std::time::Duration::from_millis(50),
+        )
+        .unwrap()
+    });
     // Had it waited, the frame would have come back drawn: the error is the proof.
     let f = &stuck.frames[0];
     assert_eq!(f.photo_id, other);
@@ -1867,7 +1868,16 @@ fn a_stuck_shoot_look_frame_comes_back_failed_instead_of_hanging_the_call() {
         "{:?}",
         f.error
     );
-    let drawn = argus_engine::shoot_look::preview(&lib, &h, &recipe, &[other], Some(64)).unwrap();
+    // With all the time it needs, it is drawn.
+    let drawn = argus_engine::shoot_look::preview_within(
+        &lib,
+        &h,
+        &recipe,
+        &[other],
+        Some(64),
+        std::time::Duration::from_secs(600),
+    )
+    .unwrap();
     assert!(
         drawn.frames[0].error.is_none(),
         "{:?}",
@@ -1974,21 +1984,16 @@ fn apply_preview_draws_paste_and_auto_without_saving_and_never_hangs() {
         "the kept-out Photo went under the Look: {kept:?}"
     );
 
-    // A zero budget stands in for a Photo that hangs: no frame can be back before the
-    // first wait (1 ms wasn't enough on an M4 Max with the base already cached).
-    let t = std::time::Instant::now();
-    let stuck = argus_engine::apply_preview::preview_within(
-        &lib,
-        &argus_engine::apply_preview::Change::Auto,
-        &[other],
-        96,
-        std::time::Duration::ZERO,
-    )
-    .unwrap();
-    assert!(
-        t.elapsed().as_secs() < 5,
-        "the call waited on the stuck Photo"
-    );
+    let stuck = with_stuck_original(&lib.photo(other).unwrap().unwrap(), || {
+        argus_engine::apply_preview::preview_within(
+            &lib,
+            &argus_engine::apply_preview::Change::Auto,
+            &[other],
+            96,
+            std::time::Duration::from_millis(50),
+        )
+        .unwrap()
+    });
     assert!(
         stuck[0]
             .error
@@ -2178,6 +2183,25 @@ fn finish_queues_keywords_and_reports_no_backup_place() {
     );
 }
 
+/// `f` while `photo`'s original is a pipe nobody writes to, as on a drive that stopped
+/// answering: whatever reads it stands still until `f` is done, however fast or slow the
+/// machine. The real file is back before this returns, and the reader is let go.
+#[cfg(unix)]
+fn with_stuck_original<T>(photo: &argus_engine::library::Photo, f: impl FnOnce() -> T) -> T {
+    let path = Path::new(&photo.path);
+    let aside = path.with_extension("aside");
+    std::fs::rename(path, &aside).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(path).status();
+    assert!(made.unwrap().success());
+    let r = f();
+    // With a writer on the pipe a reader waiting to open it gets in, and reads the end of
+    // the file once the writer goes.
+    let writer = std::fs::File::options().read(true).write(true).open(path);
+    std::fs::rename(&aside, path).unwrap();
+    drop(writer.unwrap());
+    r
+}
+
 /// [`jobs::gate`] once no other test in this binary holds the model: Agent and cull tests
 /// running alongside hold `Interactive`/`Foreground`, which make every Queue wait, and
 /// under load (just land on Greg's busy Mac, 2026-11-07) that window caught these tests.
@@ -2320,7 +2344,7 @@ fn the_side_lane_works_while_the_main_lane_is_busy() {
         compute: Some(Compute::Full),
         lane,
     };
-    crate::must_finish(60, "two lanes at once", move || {
+    crate::must_finish("two lanes at once", move || {
         std::thread::scope(|s| {
             let main = s.spawn(|| {
                 jobs::Rounds::default()

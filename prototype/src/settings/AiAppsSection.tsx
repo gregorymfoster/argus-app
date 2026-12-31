@@ -7,11 +7,11 @@ import { ShieldCheck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import { toastFailure } from '@/lib/utils';
-import { connectAiApp, openAiApp, useAiApps, useRules, type AiAppStatus } from '../data/aiWork';
+import { connectAiApp, openAiApp, toFinish, useAiApps, useRules, type AiAppStatus } from '../data/aiWork';
 import { ago } from '../data/updates';
 import { Row } from './Row';
 
-const WHAT = { claude: 'Adds Argus to the Claude desktop app', chatgpt: 'Adds Argus to the ChatGPT desktop app and Codex' };
+const WHAT = { claude: 'Adds Argus to the Claude desktop app', chatgpt: 'Adds Argus to the ChatGPT desktop app, for its Codex and Work chats' };
 
 function App({ app }: { app: AiAppStatus }) {
   const [next, setNext] = useState<string | null>(null);
@@ -26,8 +26,11 @@ function App({ app }: { app: AiAppStatus }) {
       setBusy(false);
     }
   };
-  const seen = app.last_seen ? `Connected, last here ${ago(Date.parse(app.last_seen) / 1000)}` : 'Connected';
-  const note = next ?? (app.connected ? seen : app.installed ? WHAT[app.id] : `Install the ${app.name} desktop app first, then connect it here`);
+  const where = app.id === 'chatgpt' ? '. Works in Codex and Work chats' : '';
+  // It called, so whatever was left to do is done.
+  useEffect(() => setNext(null), [app.last_seen]);
+  const seen = app.connected && app.last_seen ? `Connected, last here ${ago(Date.parse(app.last_seen) / 1000)}${where}` : null;
+  const note = next ?? toFinish(app) ?? seen ?? (app.installed ? WHAT[app.id] : `Install the ${app.name} desktop app first, then connect it here`);
   return (
     <Row title={app.name} note={note}>
       {app.connected && (

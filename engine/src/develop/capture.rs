@@ -12,6 +12,7 @@
 //! lips, neon and leaves keep their edges. How much noise there is comes from the picture
 //! itself, so a clean ISO 100 frame hardly changes and no camera needs a table.
 
+use crate::effects::Kernel;
 use rayon::prelude::*;
 
 /// Sizes the colour differences are split into: speckle one pixel wide to blotches 32 wide.
@@ -454,7 +455,8 @@ impl Noise {
 
 /// Sharpen a linear camera image: brightness is pushed away from its surroundings about a
 /// pixel wide, as the eye counts it (a square root), all channels together so colours hold.
-pub fn crisp(rgb: &[f32], w: usize, h: usize) -> Vec<f32> {
+/// In place, a band of rows at a time: a full-size frame is 700 MB, and this was a second one.
+pub fn crisp(rgb: &mut [f32], w: usize, h: usize) {
     let mut light = vec![0.0f32; w * h];
     light
         .par_chunks_mut(w)
@@ -464,19 +466,27 @@ pub fn crisp(rgb: &[f32], w: usize, h: usize) -> Vec<f32> {
                 *l = split(p).0.max(0.0).sqrt();
             }
         });
-    let around = crate::effects::gauss(&light, w, h, WIDTH);
-    let mut out = vec![0.0f32; rgb.len()];
-    out.par_chunks_mut(w * 3)
-        .zip(rgb.par_chunks(w * 3))
-        .zip(light.par_chunks(w).zip(around.par_chunks(w)))
-        .for_each(|((out, px), (l, a))| {
-            let to = out.as_chunks_mut::<3>().0.iter_mut();
-            for ((o, p), (l, a)) in to.zip(px.as_chunks::<3>().0).zip(l.iter().zip(a)) {
-                let k = (1.0 + 2.0 * AMOUNT * (l - a) / (l + FADE)).clamp(0.25, 3.0);
-                *o = p.map(|v| v * k);
+    let kernel = Kernel::new(WIDTH);
+    let reach = kernel.reach();
+    rgb.par_chunks_mut(w * 3 * BAND).enumerate().for_each_init(
+        || (vec![0.0; (BAND + 2 * reach) * w], vec![0.0; w]),
+        |(along, around), (band, rows)| {
+            let top = band * BAND;
+            let line = |y: usize| &light[y * w..][..w];
+            for (i, out) in along.chunks_mut(w).enumerate() {
+                kernel.along(line((top + i).saturating_sub(reach).min(h - 1)), out);
             }
-        });
-    out
+            for (i, px) in rows.chunks_mut(w * 3).enumerate() {
+                let near = |d: isize| &along[(i + reach).strict_add_signed(d) * w..][..w];
+                kernel.across(near, around);
+                let light = line(top + i).iter().zip(&*around);
+                for (p, (l, a)) in px.as_chunks_mut::<3>().0.iter_mut().zip(light) {
+                    let k = (1.0 + 2.0 * AMOUNT * (l - a) / (l + FADE)).clamp(0.25, 3.0);
+                    *p = p.map(|v| v * k);
+                }
+            }
+        },
+    );
 }
 
 #[cfg(test)]
@@ -601,8 +611,8 @@ mod tests {
             true => [0.1, 0.2, 0.05],
             false => [0.2, 0.4, 0.1],
         };
-        let soft = scene(0.0, step);
-        let sharp = crisp(&soft, W, H);
+        let mut sharp = scene(0.0, step);
+        crisp(&mut sharp, W, H);
         let at = |x: usize| &sharp[(60 * W + x) * 3..][..3];
         for (x, green) in [(20, 0.2), (140, 0.4)] {
             assert!((at(x)[1] - green).abs() < 1e-4);
@@ -624,8 +634,8 @@ mod tests {
             for full in [false, true] {
                 let mut rgb = vec![0.3; w * h * 3];
                 quiet(&mut rgb, w, h, full);
-                let out = crisp(&rgb, w, h);
-                assert!(out.iter().all(|v| (v - 0.3).abs() < 1e-4), "{w} x {h}");
+                crisp(&mut rgb, w, h);
+                assert!(rgb.iter().all(|v| (v - 0.3).abs() < 1e-4), "{w} x {h}");
             }
         }
     }

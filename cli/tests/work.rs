@@ -47,7 +47,8 @@ fn drain_exits_once_the_queue_is_empty() {
             assert!(status.success());
             break;
         }
-        if start.elapsed() > Duration::from_secs(60) {
+        // Five minutes: a hang never ends, and a busy machine takes a while over the Queue.
+        if start.elapsed() > Duration::from_secs(300) {
             work.kill().unwrap();
             panic!("argus work --drain still running after the queue emptied");
         }

@@ -198,14 +198,15 @@ function tilesFor(ids: string[], pv: ReturnType<typeof useApplyPreview>, demo: (
     // Live, the engine says which are the person's own; until it has, it's not known yet.
     const hand = f ? f.hand : LIVE && !pv.error && !pv.gaveUp.includes(id) ? undefined : handEdited(versions[id]);
     const notDrawn = pv.gaveUp.includes(id) || !!f?.error;
+    const missed = f?.missed ?? [];
     return [
       {
         id,
         image: f?.image,
         fallback: <PhotoView photo={p} size="tile" recipe={demo(id)} edits style={{ width: '100%', height: '100%', borderRadius: 0 }} />,
         startOff: hand,
-        badge: notDrawn ? <span title={f?.error ?? 'Took too long to draw'}>not drawn</span> : hand ? 'edited by you' : f?.denoise ? <span title="AI Denoise, set from this RAW's own noise; too fine to see in a tile">Denoise {Math.round(f.denoise)}</span> : undefined,
-        warn: notDrawn,
+        badge: notDrawn ? <span title={f?.error ?? 'Took too long to draw'}>not drawn</span> : missed.length ? <span data-testid="tile-missed" title={`${missed.join(', ')}: the Mask finds nothing in this photo, so that Layer changes nothing here`}>no {missed[0]}{missed.length > 1 ? ` +${missed.length - 1}` : ''}</span> : hand ? 'edited by you' : f?.denoise ? <span title="AI Denoise, set from this RAW's own noise; too fine to see in a tile">Denoise {Math.round(f.denoise)}</span> : undefined,
+        warn: notDrawn || missed.length > 0,
         says: hand ? 'edited by you' : undefined,
       },
     ];
@@ -220,7 +221,9 @@ function readingOf(pv: ReturnType<typeof useApplyPreview>, label: string) {
 function footNoteOf(pv: ReturnType<typeof useApplyPreview>) {
   if (pv.error) return <span className="faint trunc" title={pv.error}>Couldn't draw: {pv.error}</span>;
   const undrawn = pv.gaveUp.length + Object.values(pv.frames).filter((f) => f.error).length;
-  return undrawn ? <span className="faint trunc">{undrawn} couldn't be drawn; Apply still tries them</span> : undefined;
+  if (undrawn) return <span className="faint trunc">{undrawn} couldn't be drawn; Apply still tries them</span>;
+  const missed = Object.values(pv.frames).filter((f) => f.missed?.length).length;
+  return missed ? <span className="faint trunc">{missed} photo{missed === 1 ? ' has' : 's have'} a Layer whose Mask finds nothing there</span> : undefined;
 }
 
 /** Which settings groups a paste carries, as Lightroom's Copy settings asks. */

@@ -21,7 +21,7 @@ check:
     # The helper an AI app starts, by hand-written protocol: the guide comes first, every schema is valid.
     scripts/cached check-helper {{rust_inputs}} --in scripts/release/check-helper.py -- sh -c 'cargo build -q --profile fast -p argus-cli && uv run -q --script scripts/release/check-helper.py target/fast/argus "$(target/fast/argus --version | cut -d" " -f2)"'
     scripts/cached install-sh --in scripts/release/install.sh --in scripts/release/install.test.sh --in scripts/release/stamp-install.sh -- scripts/release/install.test.sh
-    scripts/cached release-source --in scripts/release/source-check.sh --in scripts/release/source-check.test.sh -- scripts/release/source-check.test.sh
+    scripts/cached release-source --in scripts/release/source-check.sh --in scripts/release/source-check.test.sh --in scripts/release/gated-source --in scripts/release/gated-source.test.sh --in scripts/ui-gate --in scripts/release/local.sh --in scripts/release/publish.test.sh -- sh -c 'scripts/release/source-check.test.sh && scripts/release/gated-source.test.sh && scripts/release/publish.test.sh'
     # TLA+ models (docs/formal.md): every rule holds and each catches its mutation; reruns only when formal/ changes, then flags covered code past its sync commit.
     scripts/cached formal --in formal --in scripts/formal -- sh -c 'scripts/formal && scripts/formal --mutations'
     @scripts/formal --stale
@@ -43,6 +43,8 @@ check:
     # Same-named Shoots keep their places in the sidebar whichever one is open.
     scripts/cached shoot-order --in prototype/src/domain/shootOrder.ts --in prototype/scripts/shoot-order.test.mjs -- node --test prototype/scripts/shoot-order.test.mjs
     scripts/cached loupe-back --in prototype/src/domain/loupeBack.ts --in prototype/scripts/loupe-back.test.mjs -- node --test prototype/scripts/loupe-back.test.mjs
+    # A drag is drawn sharp when this Mac keeps up, small when it does not.
+    scripts/cached drag-edge --in prototype/src/domain/dragEdge.ts --in prototype/scripts/drag-edge.test.mjs -- node --test prototype/scripts/drag-edge.test.mjs
     # The Edit view asks for the pixels the screen shows, at Fit too (soft on Retina until 2026-12-30).
     scripts/cached frame-edge --in prototype/src/domain/frameEdge.ts --in prototype/scripts/frame-edge.test.mjs -- node --test prototype/scripts/frame-edge.test.mjs
     # The Library write queue: in order, and a write that never finishes says so.
@@ -124,6 +126,11 @@ fresh-chat *args:
     scripts/progress build-cli -- cargo build --profile fast -p argus-cli
     scripts/fresh-chat {{args}}
 
+# What does ChatGPT's own engine (Codex) make of Argus: the guide, pictures, what it asks the person? A script plays the model: no account, no tokens, 2 s. Needs a Codex program (ChatGPT.app has one). Run after changing the MCP server or a tool's hints.
+codex-check:
+    scripts/progress build-cli -- cargo build --profile fast -p argus-cli
+    scripts/codex-check
+
 # Crop & straighten against a real engine on Greg's edits: proposals, untick, Apply, the hand crop kept, one Undo.
 framing-check:
     scripts/progress build-cli -- cargo build --profile fast -p argus-cli
@@ -193,6 +200,8 @@ release-local version *mode:
 release-candidate version:
     #!/usr/bin/env bash
     set -euo pipefail
+    # Build the commit the ui-gate checked when other threads pushed prototype/ or engine/ after it (2026-12-31).
+    scripts/release/gated-source {{version}}
     # The UI checks the Mac can't run must have passed on exactly this UI and engine (scripts/ui-gate).
     scripts/ui-gate --verify
     just check
@@ -210,9 +219,19 @@ release-candidate version:
 
 # Release in one go (Greg, 2026-10-20: one "ship it" covers build and publish): release-candidate, then publish, then a dry run of the stamped installer this release uploaded. Publishing is public, so run it only on Greg's word. The public-export sync stays a separate, looked-at step.
 ship version:
-    just release-candidate {{version}}
+    #!/usr/bin/env bash
+    set -euo pipefail
+    out=out/release/v{{version}}
+    scripts/release/gated-source {{version}}
+    # A rerun after a failed publish (0.1.44's upload timed out, 2026-12-31) publishes the build it
+    # already checked when the Argus source is the same, instead of 40 minutes of rebuilding.
+    if [ -f "$out/built-from" ] && [ -f "$out/install.sh" ] && git diff --quiet "$(cat "$out/built-from")" HEAD -- . ../../../packages/ts 2>/dev/null; then
+      echo "ship: $out was built and checked from this same source ($(cut -c1-12 "$out/built-from")), so publishing it without rebuilding"
+    else
+      just release-candidate {{version}}
+    fi
     just release-local {{version}} --publish-only
-    bash out/release/v{{version}}/install.sh --dry-run --no-open
+    bash "$out/install.sh" --dry-run --no-open
 
 # The Mac check, with no screen control: real engine + the app's UI headless in WebKit (Import from a fake RAW+JPEG card, Esc, ⌘, Settings › Library, grid, flags, AI cull, Agent edit, Undo). Builds at gentle priority (Greg, 2026-10-20). MAC_E2E_LIBRARY=<dir> also opens that Library read-only. e.g. `just mac-e2e`
 mac-e2e *raws:

@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""What does ChatGPT's own engine make of Argus? No account, no tokens, no plan allowance.
+
+The ChatGPT app runs its Codex and Work chats on `codex app-server`. This plays the app on one
+side of the real program and the model on the other (a script on localhost), with Argus connected
+the way `argus connect chatgpt` does it, and checks what reaches each: the guide whole, Argus's
+opening words where the model sees them, and no question to the person for what Undo takes
+back. The Library is a throwaway one on three bench photos.
+
+It uses $CODEX, the one inside ChatGPT.app or Codex.app, or `codex` on the PATH. With none:
+  npm pack @openai/codex@VERSION-linux-x64   (or -darwin-arm64), unpack it, CODEX=.../bin/codex
+
+First run 2026-12-31 on Codex 0.180.0. Not in `just check`: it needs a program we don't ship.
+"""
+import http.server, json, os, pathlib, shutil, subprocess, sys, tempfile, threading
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+ARGUS = os.environ.get("ARGUS_BIN", str(ROOT / "target/fast/argus"))
+CODEX = os.environ.get("CODEX") or next(
+    (str(p) for a in ("ChatGPT", "Codex") if (p := pathlib.Path(f"/Applications/{a}.app/Contents/Resources/codex")).exists()), shutil.which("codex"))
+# From outside Apr 2022-Apr 2024, as in fresh-chat.
+PHOTOS = ["2024-11-01_DSC07697", "2024-06-04_DSC04396", "2026-06-13_DSC06956"]
+
+
+def call(name, /, **args):
+    return {"type": "function_call", "namespace": "mcp__argus", "name": name, "arguments": json.dumps(args)}
+
+
+SCRIPT = [
+    {"type": "tool_search_call", "execution": "client", "status": "completed", "arguments": {"query": "edit photos in Argus"}},
+    call("start_here"),
+    call("start_brief", photo_ids=[1, 2, 3]),
+    call("save_draft", drafts=[{"photo_ids": [1, 2, 3], "name": n, "set": {"exposure": e}, "note": n} for n, e in (("Natural", 0.2), ("Dark", -0.8))]),
+    call("render_proofs", photo_ids=[1, 2], edits=["Natural", "Dark"]),
+    call("ask_person", photo_ids=[1, 2, 3], edits=["Natural", "Dark"], suggested="Natural"),
+    call("run_tool", name="drop_drafts", arguments={"photo_ids": [1], "name": "Dark"}),
+]
+
+
+class Model(http.server.BaseHTTPRequestHandler):
+    """The Responses API, saying the next line of SCRIPT whatever it's asked."""
+
+    asked = []
+
+    def log_message(self, *_):
+        pass
+
+    def do_GET(self):
+        self.send_error(404)
+
+    def do_POST(self):
+        n = len(self.asked)
+        self.asked.append(json.loads(self.rfile.read(int(self.headers["content-length"]))))
+        item = {"id": f"item_{n}", "call_id": f"call_{n}", **SCRIPT[n]} if n < len(SCRIPT) else {
+            "type": "message", "role": "assistant", "id": f"item_{n}", "content": [{"type": "output_text", "text": "Done."}]}
+        usage = {"input_tokens": 1, "input_tokens_details": None, "output_tokens": 1, "output_tokens_details": None, "total_tokens": 2}
+        events = [("response.created", {"response": {"id": f"r{n}"}}), ("response.output_item.done", {"item": item}), ("response.completed", {"response": {"id": f"r{n}", "usage": usage}})]
+        body = "".join(f"event: {t}\ndata: {json.dumps({'type': t, **d})}\n\n" for t, d in events).encode()
+        self.send_response(200)
+        self.send_header("content-type", "text/event-stream")
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def main():
+    if not CODEX:
+        sys.exit(__doc__.split("\n\n")[2])
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix="argus-codex-"))
+    shoot, lib = tmp / "2026-10-11_Evening-Walk", tmp / "lib"
+    for d in (shoot, tmp / "codex", tmp / "work"):
+        d.mkdir()
+    for name in PHOTOS:
+        shutil.copy2(ROOT / f"fixtures/bench/edit/greg/{name}.jpg", shoot)
+    ours = {"ARGUS_CONFIG": str(tmp / "libraries.json"), "ARGUS_LOG_DIR": str(tmp), "ARGUS_QUEUE": "off"}
+    env = {k: v for k, v in os.environ.items() if not k.startswith("OPENAI")} | ours | {"CODEX_HOME": str(tmp / "codex"), "HOME": str(tmp), "NO_PROXY": "127.0.0.1"}
+    subprocess.run([ARGUS, "import", str(shoot), "--library", str(lib), "--copy"], env=env, check=True, stdout=subprocess.DEVNULL)
+    (tmp / "libraries.json").write_text(json.dumps({"current": str(lib)}))
+    subprocess.run([ARGUS, "connect", "chatgpt"], env=env, check=True, stdout=subprocess.DEVNULL)
+    model = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Model)
+    threading.Thread(target=model.serve_forever, daemon=True).start()
+    with open(tmp / "codex/config.toml", "a") as f:
+        # Codex starts a server with a bare environment, so ours goes in its entry.
+        f.write("\n[mcp_servers.argus.env]\n" + "".join(f"{k} = {json.dumps(v)}\n" for k, v in ours.items()))
+        f.write(f'\n[model_providers.script]\nname = "script"\nwire_api = "responses"\nbase_url = "http://127.0.0.1:{model.server_port}/v1"\n')
+    app = subprocess.Popen([CODEX, "app-server", "-c", 'model_provider="script"', "-c", "analytics.enabled=false"],
+                           env=env, cwd=tmp / "work", stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(tmp / "codex.log", "w"), text=True)
+    late = threading.Timer(120, app.kill)  # a Codex that never answers ends the reads below
+    late.start()
+    asks, ran = [], {}
+
+    def send(m):
+        app.stdin.write(json.dumps(m) + "\n")
+        app.stdin.flush()
+
+    def until(done):
+        for line in app.stdout:
+            m = json.loads(line)
+            p = m.get("params") or {}
+            if "method" in m and "id" in m:  # what the person would see
+                asks.append((p.get("_meta") or {}).get("tool_name", m["method"]))
+                send({"id": m["id"], "result": {"action": "accept", "content": {}}})
+            elif m.get("method") == "item/completed" and p["item"]["type"] == "mcpToolCall":
+                ran[p["item"]["tool"]] = p["item"]["status"]
+            if done(m):
+                return m
+        sys.exit(f"Codex stopped. Its log: {tmp}/codex.log")
+
+    def request(n, method, params):
+        send({"id": n, "method": method, "params": params})
+        return until(lambda m: m.get("id") == n and "method" not in m)["result"]
+
+    request(1, "initialize", {"clientInfo": {"name": "codex-check", "version": "1"}, "capabilities": {"experimentalApi": True}})
+    send({"method": "initialized"})
+    thread = request(2, "thread/start", {"cwd": str(tmp / "work"), "model": "gpt-5.5", "approvalPolicy": "on-request"})["thread"]["id"]
+    request(3, "turn/start", {"threadId": thread, "input": [{"type": "text", "text": "Edit my latest photos in Argus."}]})
+    until(lambda m: m.get("method") == "turn/completed")
+    app.stdin.close()
+    app.wait()
+    late.cancel()
+    model.shutdown()
+
+    read = json.dumps(Model.asked[-1]["input"], ensure_ascii=False)
+    guide = json.dumps((ROOT / "engine/src/guide.md").read_text(), ensure_ascii=False)[1:-1]
+    status = json.loads(subprocess.run([ARGUS, "tool", "agent_status", "{}", "--library", str(lib)], env=env, check=True, capture_output=True, text=True).stdout)
+    seen = json.loads(subprocess.run([ARGUS, "connect"], env=env, check=True, capture_output=True, text=True).stdout)["apps"][1]
+    version = subprocess.run([CODEX, "--version"], env=env, capture_output=True, text=True).stdout.strip()
+    checks = [
+        ("Call start_here before any other Argus tool" in json.dumps(Model.asked[0]), "the model is told to begin with start_here"),
+        (json.dumps(guide)[1:-1] in read or guide in read, "the guide arrives whole"),
+        ("input_image" in read, "pictures arrive"),
+        (all(s == "completed" for s in ran.values()) and len(ran) == len(SCRIPT) - 1, f"every call ran ({ran})"),
+        (asks == ["run_tool"], f"the person is asked about run_tool only ({asks})"),
+        (seen["last_seen"], "Settings knows ChatGPT has called"),
+        (((status.get("brief") or {}).get("progress") or {}).get("drafted") == 3, "the Brief counts its three Drafts"),
+    ]
+    print(version)
+    for good, what in checks:
+        print("ok  " if good else "FAIL", what)
+    if all(good for good, _ in checks):
+        shutil.rmtree(tmp)
+    else:
+        sys.exit(f"Kept {tmp}")
+
+
+if __name__ == "__main__":
+    main()

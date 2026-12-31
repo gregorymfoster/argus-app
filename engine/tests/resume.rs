@@ -718,7 +718,7 @@ fn argus_import_is_a_run_and_queues_what_follows_like_the_apps() {
 #[cfg(unix)]
 #[test]
 fn a_card_that_stops_mid_import_leaves_the_library_writable() {
-    crate::must_finish(60, "an Import with a stuck Card", || {
+    crate::must_finish("an Import with a stuck Card", || {
         let tmp = tempfile::tempdir().unwrap();
         let card = tmp.path().join("card");
         for n in [0, 1, 3] {

@@ -11,12 +11,13 @@ Greg finds Lightroom's colour, Auto and smoothness better (2026-12-30). With his
 `engine/src/develop` renders a RAW the way Lightroom's published model describes, with every number fitted to Greg's own pairs of RAW and finished edit (`bench/raw_profile.py`, written to `profile.json`):
 
 - **White balance is physics.** Temp and Tint move the light along and across the Planckian locus and become gains through the camera's own colour matrix. No table per camera, so a camera the fit never saw works too.
+- **One camera is fitted, the A7R V.** Any other is first turned into it: its own two matrices (daylight and tungsten, mixed by the light as the DNG specification does) say what the A7R V would have recorded there. That beats a matrix fitted on a camera's own few photos.
 - **Brightness once per pixel.** Highlights and Shadows act by a pixel's surroundings (a guided filter on a 192-pixel copy of the whole frame), then one curve holds the profile's contrast and the tone sliders. The curve bends a little to how bright the photo was as shot.
 - **Colour from one table.** At its new brightness a colour goes through one 3D table that holds the profile's colours and every colour panel of the Recipe. A colour that nears the brightest the screen can show in its hue is held back there, darker and paler, so a red bulb stays red instead of clipping to orange.
 - **A rendered picture (JPEG) uses the same steps** with the profile undone first, so no edits leaves it as it was and a slider feels the same on both.
 
 - **Colour noise goes and sharpness comes back before the sliders.** Lightroom starts every RAW at Color noise 25 and Sharpening 40 and Greg leaves both alone (19 of 20 edits), so both are part of the rendering (`develop/capture.rs`), once per image. Argus's own Detail sliders still start at 0 and add to that.
-- **Lens corrections start off**, as in his Lightroom (1,937 of 1,942 edits since 2023). They lift the corners by about 5 L*, so a corrected picture can't match his.
+- **Lens corrections start off**, as in his Lightroom (1,937 of 1,942 edits since 2023). They lift the corners by about 5 L*, so a corrected picture can't match his. The exception is a DNG whose maker wrote corrections into it (a Leica Q's lens is designed around them): those always run, as in Lightroom, and so does the file's BaselineExposure (`engine/src/dng.rs`).
 
 Every photo moves to it at once, the ones edited before the switch too. Their old slider values can't stay: on the new rendering Auto's old values land 15.2 from his edits and about 9.5 L* too dark. So a background job writes each edited photo a new Version. One only Auto had touched gets the new Auto. The others get sliders fitted so the photo keeps the look it had (2.9 dE away on 40 photos, 5.3 at worst; about 13 with the old values).
 

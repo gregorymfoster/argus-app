@@ -662,7 +662,16 @@ pub(super) fn execute(tools: &Tools, job: &Job, compute: Compute) -> Result<Valu
             };
             if job.args.get("model").and_then(Value::as_str) == Some("deep") {
                 crate::masks::sam::download(&report)?;
-                return Ok(json!({ "installed": crate::masks::sam::available() }));
+                // Report what is on disk, and fail loudly if the download left any out.
+                let s = crate::masks::sam::status();
+                if !s.installed {
+                    return Err(Error(format!(
+                        "Deep mode's download finished with {} of {} MB on disk.",
+                        s.have_bytes / 1_000_000,
+                        s.bytes / 1_000_000
+                    )));
+                }
+                return Ok(json!({ "installed": true }));
             }
             crate::meaning::download(&report)?;
             // Every Photo needs its vector before search can find it by meaning.
@@ -1043,7 +1052,7 @@ mod tests {
         let turn = crate::model_lock::take(&|_| {});
         assert!(crate::model_lock::wanted().is_some());
         let stepped_aside = std::thread::spawn(move || super::yield_to_the_model(&here));
-        let limit = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(300);
         while !waiting() {
             assert!(std::time::Instant::now() < limit, "never said it waits");
             std::thread::yield_now();

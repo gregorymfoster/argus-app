@@ -109,3 +109,45 @@ where
         .map(|(i, r)| r.unwrap_or_else(|| gave_up(i, why.clone())))
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    /// One Photo never finishes: the others come back, and it comes back given up on. It is
+    /// the last, so one worker (a one-core machine) gets through the others too.
+    #[test]
+    fn a_stuck_photo_is_given_up_on_and_the_rest_come_back() {
+        let dir = tempfile::tempdir().unwrap();
+        Library::open(dir.path()).unwrap();
+        let (release, held) = mpsc::channel::<()>();
+        let held = Mutex::new(held);
+        let items = (0..3)
+            .map(|n| Item {
+                photo_id: n,
+                file: format!("{n}.ARW"),
+                data: (),
+            })
+            .collect();
+        let got = par_within(
+            dir.path(),
+            "Test",
+            items,
+            // Long enough that the other two are back first, on a machine far too busy.
+            Duration::from_secs(5),
+            move |_, id, ()| {
+                if id == 2 {
+                    let _ = held.lock().unwrap().recv();
+                }
+                Ok(id)
+            },
+            |i, why| Err((i, why)),
+        );
+        drop(release);
+        assert_eq!((&got[0], &got[1]), (&Ok(0), &Ok(1)));
+        let (i, why) = got[2].clone().unwrap_err();
+        assert_eq!(i, 2);
+        assert!(why.contains("left as it is"), "{why}");
+    }
+}

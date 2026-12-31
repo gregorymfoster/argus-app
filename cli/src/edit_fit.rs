@@ -8,8 +8,8 @@
 //!
 //! - `features`: cheap facts about the unedited render (engine::edit_head::features, at
 //!   Auto's measuring size) and the camera's as-shot white balance and model;
-//! - `head`: the offset from Auto the shipped Edit head predicts (engine::edit_head);
-//! - `auto`: what Auto sets (engine::auto, as the app runs it);
+//! - `auto`: what Auto sets with the shipped Edit head (engine::auto), reading the scene when
+//!   the job asks for it;
 //! - `fit` (with `"fit": true`): the global Basic sliders that bring the render closest to
 //!   the person's edit, by coordinate descent from Auto (the "oracle" a heuristic tries to
 //!   predict);
@@ -27,9 +27,13 @@
 //! - `scores`: dE76 to the edit for each named Recipe in the job (flat `{"exposure": 0.3}`
 //!   settings, as `argus edit` takes them), rendered to `save_dir` when given.
 //!
+//! A case can also be a finished picture, such as the camera's own JPEG (`"raw": "x.jpg"`): its
+//! edit starts from that.
+//!
 //! dE matches `bench/score.py` `distance()` at rot 0: centre-crop to the edit's aspect,
 //! resize to its size, average 8 x 8 blocks, CIELAB dE76.
 
+use argus_engine::edit_head::Head;
 use argus_engine::fit::{blocks, nearest, slot, BLOCK, SLIDERS};
 use argus_engine::recipe::{Adjust, Recipe};
 use argus_engine::{decode, pipeline::Look, Demosaiced, RgbImage};
@@ -38,6 +42,7 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 /// The Look renders start from: Look::DEFAULT, or with `ARGUS_LOOK=ev,knee,lift,contrast,sat`
 /// a research variant (lab notebook N12) so a bench can ask how another default Look fits.
@@ -110,6 +115,52 @@ struct Case {
     id: String,
     raw: PathBuf,
     target: PathBuf,
+}
+
+/// What a case's edit starts from.
+enum Original {
+    Raw(Box<argus_engine::RawPhoto>),
+    Picture(image::RgbImage),
+}
+
+/// An [`Original`] at one size, ready to render.
+enum Shot {
+    Raw(Demosaiced),
+    Picture(RgbImage),
+}
+
+impl Original {
+    fn open(path: &std::path::Path, base: &Recipe) -> Result<Original, String> {
+        let ext = path.extension().and_then(|x| x.to_str()).unwrap_or("");
+        if matches!(ext.to_lowercase().as_str(), "jpg" | "jpeg" | "png") {
+            let img = image::open(path).map_err(|x| x.to_string())?;
+            return Ok(Original::Picture(img.to_rgb8()));
+        }
+        let raw = decode(path).map_err(|x| x.to_string())?;
+        Ok(Original::Raw(Box::new(raw.made_for(base))))
+    }
+
+    /// None for a RAW smaller than `edge`.
+    fn at(&self, edge: usize) -> Option<Shot> {
+        match self {
+            Original::Raw(raw) => Demosaiced::new(raw, edge).map(Shot::Raw),
+            Original::Picture(img) => {
+                let small = image::DynamicImage::ImageRgb8(img.clone());
+                let e = (edge as u32).min(img.width().max(img.height()));
+                let small = small.resize(e, e, image::imageops::FilterType::Triangle);
+                Some(Shot::Picture(from_image(small.into_rgb8())))
+            }
+        }
+    }
+}
+
+impl Shot {
+    fn finish(&self, r: &Recipe, analysis: Option<&argus_engine::masks::Analysis>) -> RgbImage {
+        match self {
+            Shot::Raw(d) => d.finish(look(), r, analysis),
+            Shot::Picture(img) => argus_engine::develop_rgb8_with(img, r, analysis),
+        }
+    }
 }
 
 fn get(a: &Adjust, k: &str) -> f64 {
@@ -252,44 +303,51 @@ fn run_case(job: &Job, c: &Case) -> Result<Value, String> {
         global: job.base.clone(),
         ..Recipe::default()
     };
-    let raw = decode(&c.raw).map_err(|x| e(&x))?.made_for(&base);
+    let from = Original::open(&c.raw, &base).map_err(|x| e(&x))?;
+    let raw = match &from {
+        Original::Raw(raw) => Some(raw),
+        Original::Picture(_) => None,
+    };
     let edge = target.w.max(target.h);
-    let d = Demosaiced::new(&raw, edge).ok_or_else(|| e(&"RAW smaller than the edit"))?;
-    let small = Demosaiced::new(&raw, argus_engine::auto::MEASURE_EDGE).unwrap();
-    let render = |d: &Demosaiced, a: &Adjust| {
+    let d = from
+        .at(edge)
+        .ok_or_else(|| e(&"RAW smaller than the edit"))?;
+    let small = from.at(argus_engine::auto::MEASURE_EDGE).unwrap();
+    let render = |d: &Shot, a: &Adjust| {
         let r = Recipe {
             global: base.global.plus(a),
             ..base.clone()
         };
-        d.finish(look(), &r, None)
+        d.finish(&r, None)
     };
-    // Plain Auto, without the Edit head: the head is what's learned on top of it.
-    let plain = argus_engine::auto::Params {
-        edit_head: false,
-        ..argus_engine::auto::Params::current().map_err(|x| e(&x))?
-    };
-    let auto = argus_engine::auto::auto_adjust_with(|a| Ok(render(&small, a)), true, &plain)
-        .map_err(|x| e(&x))?;
     let none_small = render(&small, &Adjust::default());
     let analysis = if job.scene || job.fit_local {
         Some(argus_engine::masks::Analysis::of(&none_small).map_err(|x| e(&x))?)
     } else {
         None
     };
+    let head = match raw {
+        Some(_) => Head::shipped(),
+        None => Head::jpeg(),
+    };
+    let input = argus_engine::auto::HeadInput {
+        head: Arc::new(head.clone()),
+        analysis: analysis.clone().map(Arc::new),
+    };
+    let auto = argus_engine::auto::auto_adjust(&none_small, &input);
     let mut out = json!({
         "id": c.id,
-        "camera": format!("{} {}", raw.make, raw.model),
+        "camera": raw.map(|r| format!("{} {}", r.make, r.model)),
         "exposure": std::fs::read(&c.raw)
             .map(|b| argus_engine::library::exposure_of(&b))
             .ok(),
-        "as_shot_wb": raw.wb,
+        "as_shot_wb": raw.map(|r| r.wb),
         // At Auto's measuring size, as the Edit head reads them in the app.
         "features": Map::from_iter(
-            argus_engine::edit_head::features(&render(&small, &Adjust::default()))
+            argus_engine::edit_head::features(&none_small)
                 .into_iter()
                 .map(|(k, v)| (k, json!((v * 1000.0).round() / 1000.0)))
         ),
-        "head": adjust_json(&argus_engine::edit_head::offset(&none_small, &auto, analysis.as_ref())),
         "auto": adjust_json(&auto),
     });
     if job.embed {
@@ -390,7 +448,7 @@ fn run_case(job: &Job, c: &Case) -> Result<Value, String> {
             }
             // The whole frame plus faces and sky on their own: a face is a small share of
             // the frame, so the whole-frame dE alone barely sees a face tweak.
-            let img = d.finish(look(), &r, Some(a));
+            let img = d.finish(&r, Some(a));
             let mut s = distance(&img, &target)[0];
             for w in regions.iter().flatten() {
                 s += weighted_distance(&img, &target, Some(w))[0];
@@ -428,7 +486,7 @@ fn run_case(job: &Job, c: &Case) -> Result<Value, String> {
     }
     if let Some(rs) = job.recipes.get(&c.id) {
         let big = match (job.save_dir.is_some(), job.save_edge) {
-            (true, Some(e)) if e > edge => Demosaiced::new(&raw, e),
+            (true, Some(e)) if e > edge => from.at(e),
             _ => None,
         };
         let mut scores = Map::new();
@@ -443,7 +501,7 @@ fn run_case(job: &Job, c: &Case) -> Result<Value, String> {
                 }
                 .map_err(|x| e(&x))?;
             }
-            let mut img = d.finish(look(), &r, analysis.as_ref());
+            let mut img = d.finish(&r, analysis.as_ref());
             // Post-crop Vignette and Grain, as render_photo adds them.
             argus_engine::effects::post_crop(&mut img, &r.render_adjust());
             scores.insert(name.clone(), json!(rnd(distance(&img, &target))));
@@ -461,7 +519,7 @@ fn run_case(job: &Job, c: &Case) -> Result<Value, String> {
             if let (Some(dir), true) = (&job.save_dir, wanted) {
                 let img = match &big {
                     Some(b) => {
-                        let mut big = b.finish(look(), &r, analysis.as_ref());
+                        let mut big = b.finish(&r, analysis.as_ref());
                         argus_engine::effects::post_crop(&mut big, &r.render_adjust());
                         big
                     }

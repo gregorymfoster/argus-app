@@ -324,6 +324,22 @@ mod inspection {
         assert!(t.call("inspect_export", request).is_err());
     }
 
+    /// The Apply popover flags a Photo where a carried Layer's Mask finds nothing, by
+    /// name, and leaves Layers that land (and hidden ones) alone.
+    #[test]
+    fn preview_names_layers_whose_mask_finds_nothing() {
+        let (_dir, t) = library();
+        let layer = |id: &str, mask: serde_json::Value, hidden: bool| json!({"id": id, "name": id, "mask": mask, "adjust": {"exposure": 0.5}, "hidden": hidden});
+        let recipe = json!({"local": [
+            layer("Glow", json!({"kind":"radial","x":0.5,"y":0.5,"rx":0.3,"ry":0.3}), false),
+            layer("Nothing", json!({"kind":"brush","dots":[]}), false),
+            layer("Off", json!({"kind":"brush","dots":[]}), true),
+        ]});
+        let args = json!({"photo_ids":[1],"long_edge":96,"change":{"kind":"recipes","recipes":{"1":recipe}}});
+        let (info, _) = preview(&t, "apply_preview", args);
+        assert_eq!(info["frames"][0]["missed"], json!(["Nothing"]));
+    }
+
     #[test]
     fn preview_batch_separates_images_and_preserves_app_contract() {
         let (_dir, t) = library();

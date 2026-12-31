@@ -7,6 +7,8 @@
 //! change in gain between any two of them is right to 3% (`bench/raw_profile.py wb`), so
 //! every camera gets this and none needs a table.
 
+use crate::pipeline::{invert33, SRGB_TO_XYZ};
+
 /// A light: how warm (in mireds, a million over the Kelvin: equal steps look equal) and how
 /// far off the black-body colours (Tint, + is magenta).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -53,6 +55,12 @@ impl White {
             (m[0] * w[0] + m[1] * w[1] + m[2] * w[2]).max(1e-3)
         });
         [n[1] / n[0], 1.0, n[1] / n[2]]
+    }
+
+    /// The light a rendered picture is balanced for, and the screen as its camera.
+    pub fn of_screen() -> (Self, [[f32; 3]; 3]) {
+        let screen = invert33(&SRGB_TO_XYZ);
+        (White::of_gains([1.0; 3], &screen), screen)
     }
 
     /// The light a camera balanced for: the White whose gains are the as-shot ones (Newton on

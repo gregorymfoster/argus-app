@@ -155,7 +155,6 @@ fn reveal_and_suggest_name_work_on_a_shoot_through_commands() {
     assert_eq!(r["shown"], false);
     let r = dispatch(&tools, "reveal", json!({ "photo_id": photo.id })).unwrap();
     assert_eq!(r["path"], photo.path.as_str());
-    std::env::remove_var("ARGUS_NO_REVEAL");
 
     // Not the Ollama provider, so it falls back to the Shoot's own date without a model.
     let r = dispatch(
@@ -589,7 +588,9 @@ fn merging_real_sized_shoots_with_the_same_name_is_quick() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("Library");
     let mut lib = Library::open(&root).unwrap();
+    let t0 = std::time::Instant::now();
     let a = import_n(&mut lib, dir.path(), "2026-11-27_Afternoon", 0, 280);
+    let imported = t0.elapsed();
     let b = import_n(&mut lib, dir.path(), "2026-11-27_Afternoon", 1000, 4);
     let n = ids(&lib, a).len() + ids(&lib, b).len();
     drop(lib);
@@ -602,7 +603,12 @@ fn merging_real_sized_shoots_with_the_same_name_is_quick() {
     );
     let took = t0.elapsed();
     assert_eq!(r["photos"].as_u64().unwrap() as usize, n, "{r}");
-    assert!(took.as_secs_f64() < 2.0, "merging {n} Photos took {took:?}");
+    // Measured against the Import just before, so a busy machine slows both.
+    eprintln!("imported in {imported:?}, merged in {took:?}");
+    assert!(
+        took < imported,
+        "merging {n} Photos took {took:?}, importing them {imported:?}"
+    );
     let lib = Library::open(&root).unwrap();
     assert_eq!(lib.shoots().unwrap().len(), 1);
     assert!(lib.missing_originals().unwrap().is_empty());

@@ -2,7 +2,7 @@
 //! generated JPEGs, list, flag, and write Recipes. RAW import is covered by
 //! `import_fixture_raws` when fixtures/raw has ARWs.
 
-use argus_engine::library::{Author, ImportOptions, Library, PhotoFilter, Verdict};
+use argus_engine::library::{Author, ImportOptions, ImportReport, Library, PhotoFilter, Verdict};
 use std::path::{Path, PathBuf};
 
 fn write_jpeg(path: &Path, w: u16, h: u16, seed: u8) {
@@ -75,6 +75,17 @@ fn import_dedupes_builds_previews_and_never_touches_originals() {
     assert_eq!(
         (again.imported, again.duplicates, again.shoot_id),
         (0, 4, None)
+    );
+    // It says where they are, each Photo once.
+    let there = |r: &ImportReport| -> Vec<_> {
+        r.already_in
+            .iter()
+            .map(|s| (s.shoot_id, s.photos))
+            .collect()
+    };
+    assert_eq!(
+        (there(&r), there(&again)),
+        (vec![], vec![(r.shoot_id.unwrap(), 3)])
     );
     assert_eq!(lib.shoots().unwrap().len(), 1);
     assert_eq!(lib.shoots().unwrap()[0].photos, 3);

@@ -1,7 +1,7 @@
 // The demo's job in an AI app: `?ai=choose|check|working|start|unread|paused|done`, for the
 // prototype and the scripted shots. Nothing here runs with a Library open.
 
-import type { AiAppStatus, AiWork, Offer, Rules, Step } from './aiWork';
+import type { AiAppStatus, AppId, AiWork, Offer, Rules, Step } from './aiWork';
 import type { Photo } from '../domain/types';
 import { PHOTOS } from './shoot';
 
@@ -17,6 +17,13 @@ export function demoApps(): AiAppStatus[] {
     { id: 'claude', name: 'Claude', installed: true, connected: !NO_APPS, last_seen: NO_APPS ? null : '2026-12-30T22:42:00Z' },
     { id: 'chatgpt', name: 'ChatGPT', installed: true, connected: false, last_seen: null },
   ]);
+}
+
+/** Connecting, as `Places::connect` in engine/src/ai_apps.rs does it. */
+export function demoConnect(app: AppId): string {
+  if (app === 'claude') return 'Press Install in Claude.';
+  demoApps()[1].connected = true;
+  return 'Quit ChatGPT and open it again. Argus works in its Codex and Work chats, not in a plain one.';
 }
 
 /** Sliders that stand in for each demo style (PhotoView draws them). */

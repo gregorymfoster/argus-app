@@ -132,7 +132,7 @@ The JPEG Argus shows for a Photo in the grid and loupe, kept in the Library's `p
 _Avoid_: Thumbnail (except the Import dialog's quick look at files not imported yet), proxy, cache
 
 **Drag preview**:
-What the Edit screen shows while a slider (or a Mask handle, a crop, a wheel) is still moving: the Recipe rendered at 768 px from the image already in memory, about four times cheaper than the full 1536 px render, which replaces it 120 ms after the change rests. Lightroom does the same (Greg, 2026-11-09: "make the photo react in more realtime, even if only a proxy"). It is a render of the real Recipe, not an approximation (`DRAG_PREVIEW_EDGE` in `data/liveEdit.ts`). At rest on a Retina screen a sharper render, up to 3072 px, follows the 1536 px one (`domain/frameEdge.ts`).
+What the Edit screen shows while a slider (or a Mask handle, a crop, a wheel) is still moving: the Recipe rendered from the image already in memory, at the full 1536 px when this Mac draws that in time for 30 updates a second, and at 768 px otherwise. A 768 px one gives way to the full render 120 ms after the change rests. Lightroom does the same (Greg, 2026-11-09: "make the photo react in more realtime, even if only a proxy"). It is a render of the real Recipe, not an approximation (`domain/dragEdge.ts`). At rest on a Retina screen a sharper render, up to 3072 px, follows the 1536 px one (`domain/frameEdge.ts`).
 _Avoid_: proxy, draft (in UI copy and docs)
 
 **Export**:
@@ -307,7 +307,7 @@ How the person usually finishes a take they kept, learned from the Usage log: th
 _Avoid_: Preset, taste model, personal Look
 
 **Edit head**:
-How the person finishes their own edits, as a step on top of Auto: a small regression from cheap facts about the unedited Photo (brightness, clipping, colour cast) and its scene (how bright the faces, people and sky sit, and whether the light is behind them, from the Mask models), plus Auto's own sliders, to the offset their finished edits have from Auto. Shipped trained on Greg's finished bench edits (`bench/raw_auto.py`); each Library then learns its own on top of it from the RAWs the person exports, counting only edits finished on today's rendering (`learn_edit_head`). It moves the Basic sliders of a RAW only, and is part of Auto by default since 2026-10-22 (a variant can turn it off with `auto.edit_head`; `engine::edit_head`). The Style profile is its constant cousin, learned from kept takes.
+What Auto sets, learned from how the person finishes their own edits: a small regression from cheap facts about the unedited Photo (brightness, clipping, colour cast) and its scene (how bright the faces, people and sky sit, and whether the light is behind them, from the Mask models) to the Basic sliders (`engine::edit_head`). Two ship, both trained on Greg's edits: one for RAWs (`bench/raw_auto.py`) and one for Photos the camera already developed, such as JPEGs (`bench/jpeg_auto.py`). Each Library then learns its own on top of the RAW one from the RAWs the person exports, counting only edits finished on today's rendering (`learn_edit_head`). The Style profile is its constant cousin, learned from kept takes.
 _Avoid_: Edit model, style model, auto style
 
 **Review round**:
@@ -374,7 +374,7 @@ One circle of Lightroom's Heal or Clone tool: pixels copied over a small blemish
 _Avoid_: Healing brush, patch, object removal
 
 **Retouch**:
-Natural people fixes that never move a pixel: skin smoothing, brighter eyes, whiter teeth and light on faces.
+Natural people fixes that never move a pixel: skin smoothing, **Even tone** (blotchy colour in skin evened out, light and texture kept), brighter eyes, whiter teeth and light on faces.
 _Avoid_: Beautify, filter, face tune
 
 **Analysis**:
@@ -390,7 +390,7 @@ Lightroom's Lens Blur: a fake shallow depth of field. A depth model (Depth Anyth
 _Avoid_: Portrait mode, bokeh filter, background blur (that's a Mask with negative Sharpness)
 
 **Auto**:
-Lightroom's Auto button: Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Temp, Tint and Vibrance set from a Photo's own light by a fast, deterministic measurement (no model). It replaces only those sliders and keeps the rest of the Recipe. It also adds the **Quick fixes** (the Edit panel's one-click Enhance sky, Brighten faces, Even skin and Lift shadows) that the Photo clearly needs, each at a gentle Amount (30 to 70%) read off the Photo as Auto left it: Brighten faces for faces sitting in shadow, Even skin for a face close enough for skin to show, Lift shadows for near-black shadows in a bright enough frame (Greg, 2026-11-02). Auto never adds Enhance sky: on Greg's bench edits it took skies away from how he edits them. They show as ticked chips with their Amount, one click takes one off, and a fix already on stays at its Amount (`engine::quick_fixes`).
+Lightroom's Auto button: Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Temp, Tint and Vibrance set from what a small render of the unedited Photo shows, by the **Edit head** (deterministic, no language model). White balance stays as shot; the white balance menu's own Auto moves a cast a third of the way to grey. It replaces only those sliders and keeps the rest of the Recipe. It also adds the **Quick fixes** (the Edit panel's one-click Enhance sky, Brighten faces, Even skin and Lift shadows) that the Photo clearly needs, each at a gentle Amount (30 to 70%) read off the Photo as Auto left it: Brighten faces for faces sitting in shadow, Even skin for a face close enough for skin to show, Lift shadows for near-black shadows in a bright enough frame (Greg, 2026-11-02). Auto never adds Enhance sky: on Greg's bench edits it took skies away from how he edits them. They show as ticked chips with their Amount, one click takes one off, and a fix already on stays at its Amount (`engine::quick_fixes`).
 _Avoid_: Auto-enhance, magic fix
 
 **Settings group**:
@@ -398,7 +398,7 @@ One of the groups Copy, Paste and Sync settings move between Photos, as in Light
 _Avoid_: Category, section
 
 **Profile**:
-How Argus turns a RAW's light into a picture before any slider moves, and what each Light and Color slider then does: camera colour, contrast curve and colours, fitted to Greg's own Lightroom edits (`engine/src/develop/profile.json`, ADR 0023). One for every Photo; it isn't something a person picks. Off until Greg has judged it.
+How Argus turns a RAW's light into a picture before any slider moves, and what each Light and Color slider then does: camera colour, contrast curve and colours, fitted to Greg's own Lightroom edits (`engine/src/develop/profile.json`, ADR 0023). One for every Photo; it isn't something a person picks. It is fitted on the A7R V, and every other camera is turned into that one first.
 _Avoid_: Look (that's a creative style), camera profile
 
 **Process**:
@@ -406,7 +406,7 @@ Which rendering a Recipe's values were made for (`global.process`). None means t
 _Avoid_: Process version, engine version
 
 **Lens corrections**:
-Distortion, vignetting and chromatic aberration fixes taken from the lens data the camera writes into each RAW (Sony ARWs today; `engine/src/lens.rs`), in place of Lightroom's lens profiles. The Recipe's `lensCorrections` is Off (the default, as in Greg's Lightroom), As camera (what the camera did to its own JPEG) or On.
+Distortion, vignetting and chromatic aberration fixes taken from the lens data the camera writes into each RAW (Sony ARWs; `engine/src/lens.rs`), in place of Lightroom's lens profiles. The Recipe's `lensCorrections` is Off (the default, as in Greg's Lightroom), As camera (what the camera did to its own JPEG) or On. A DNG whose maker built corrections in, such as a Leica Q's, always gets those (`engine/src/dng.rs`), as in Lightroom.
 _Avoid_: Lens profile (we have no profile database)
 
 **Preset**:

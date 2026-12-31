@@ -42,6 +42,128 @@ pub struct Area {
     pub y1: f64,
 }
 
+/// What a click selected on the Photo it was made on, so the selection finds the same
+/// thing on another Photo it is carried to, where the clicked spot may hold something else.
+/// Set when a Layer is carried (Paste, Sync, match_layer); a Mask made here has none.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Like {
+    /// Mean colour under the selection, 0..1 sRGB.
+    pub rgb: [f32; 3],
+    /// Share of the frame it covered.
+    pub area: f32,
+    /// Its centre, 0..1 of the frame.
+    pub x: f32,
+    pub y: f32,
+    /// Its colours as shares of a coarse hue and saturation grid (6 x 6, each channel's
+    /// share of the pixel's mean), plus one share for near-black, in percent. A person is
+    /// shirt and trousers and skin; the mix finds them however much of each shows.
+    pub colours: Vec<u8>,
+    /// It was a person: on another Photo only a person can be it, and only a person
+    /// clicked on a thing can be that thing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub person: bool,
+    /// For a person, who: their face's identity vector (SFace, unit length), when the face
+    /// was big enough to read. People change pose and light between frames; faces match.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub who: Option<Vec<f32>>,
+}
+
+const BINS: usize = 6;
+
+impl Like {
+    /// The selection `plane` (w x h, 0..1) over `rgb`; None when it covers nothing.
+    pub fn of(plane: &[f32], rgb: &[f32], w: usize) -> Option<Like> {
+        let (mut sum, mut c, mut sx, mut sy) = (0f64, [0f64; 3], 0f64, 0f64);
+        let mut hist = [0f64; BINS * BINS + 1];
+        for (k, &v) in plane.iter().enumerate() {
+            if v <= 0.01 {
+                continue;
+            }
+            let p = &rgb[3 * k..3 * k + 3];
+            let v = f64::from(v);
+            sum += v;
+            for (i, ci) in c.iter_mut().enumerate() {
+                *ci += v * f64::from(p[i]);
+            }
+            sx += v * ((k % w) as f64 + 0.5);
+            sy += v * ((k / w) as f64 + 0.5);
+            hist[bin(p)] += v;
+        }
+        let h = plane.len() / w.max(1);
+        if sum < 1e-3 * plane.len() as f64 {
+            return None;
+        }
+        Some(Like {
+            rgb: c.map(|v| (v / sum) as f32),
+            area: (sum / plane.len() as f64) as f32,
+            x: (sx / sum / w as f64) as f32,
+            y: (sy / sum / h as f64) as f32,
+            colours: hist
+                .iter()
+                .map(|v| (100.0 * v / sum).round() as u8)
+                .collect(),
+            person: false,
+            who: None,
+        })
+    }
+
+    /// How unlike `other` is, 0 for the same; over 1 is something else. Colour counts most
+    /// (how much of their colour mix they share), size next (a person three times the size
+    /// is still the person), place least (people move between frames).
+    pub fn distance(&self, other: &Like) -> f32 {
+        // Each share spreads a little to its neighbouring bins, so light that tips a shirt
+        // over a bin edge doesn't make it another shirt.
+        let soft = |c: &[u8]| -> Vec<f32> {
+            let at = |i: isize, j: isize| {
+                (0..BINS as isize).contains(&i) && (0..BINS as isize).contains(&j)
+            };
+            let mut out = vec![0f32; c.len()];
+            for i in 0..BINS as isize {
+                for j in 0..BINS as isize {
+                    let v = f32::from(
+                        c.get((i * BINS as isize + j) as usize)
+                            .copied()
+                            .unwrap_or(0),
+                    );
+                    let near: Vec<(isize, isize)> = [(-1, 0), (1, 0), (0, -1), (0, 1)]
+                        .into_iter()
+                        .map(|(a, b)| (i + a, j + b))
+                        .filter(|&(a, b)| at(a, b))
+                        .collect();
+                    let k = 0.5 / near.len().max(1) as f32;
+                    out[(i * BINS as isize + j) as usize] +=
+                        if near.is_empty() { v } else { 0.5 * v };
+                    for (a, b) in near {
+                        out[(a * BINS as isize + b) as usize] += k * v;
+                    }
+                }
+            }
+            if let (Some(o), Some(&d)) = (out.last_mut(), c.get(BINS * BINS)) {
+                *o = f32::from(d);
+            }
+            out
+        };
+        let (a, b) = (soft(&self.colours), soft(&other.colours));
+        let shared: f32 = a.iter().zip(&b).map(|(x, y)| x.min(*y)).sum();
+        let colour = (100.0 - shared) / 50.0;
+        let size = (self.area.max(1e-4) / other.area.max(1e-4)).ln().abs() / 3f32.ln();
+        let place = (self.x - other.x).hypot(self.y - other.y) / 0.6;
+        colour.max(size) + 0.25 * place
+    }
+}
+
+/// A pixel's bin in [`Like::colours`]: near-black last, else red and blue shares of the mean.
+fn bin(p: &[f32]) -> usize {
+    let m = (p[0] + p[1] + p[2]) / 3.0;
+    if m < 0.08 {
+        return BINS * BINS;
+    }
+    let at = |share: f32| {
+        ((((share - 1.0) / 0.6).clamp(-1.0, 0.999) + 1.0) / 2.0 * BINS as f32) as usize
+    };
+    at(p[0] / m) * BINS + at(p[2] / m)
+}
+
 /// Long edge the stand-in grows its region at; the guided filter brings it to full size.
 const GROW_EDGE: usize = 256;
 /// How much crossing a colour edge costs against moving one pixel on flat colour.

@@ -2,18 +2,20 @@
 // photoshop wise, but all in a deep mode"). The Recipe's `local` list read as a Photoshop
 // layer stack: top of the list is the last thing applied. Each Layer keeps its selection
 // as a prompt, not pixels, so the stack still re-resolves on every Photo of a Shoot.
-import { MousePointerClick, Sun, ChevronDown, Eye, EyeOff, Folder, Layers2 as LayersIcon, SlidersHorizontal, Bandage } from 'lucide-react';
+import { MousePointerClick, Sun, ChevronDown, Eye, EyeOff, Folder, Layers2 as LayersIcon, SlidersHorizontal, Bandage, Users } from 'lucide-react';
 import type { LocalAdjust, Recipe } from '../domain/types';
 import { BLENDS } from '../domain/layers';
 import { useRef, useState } from 'react';
 import { recipeOf, useLibrary } from '../store/library';
-import { checkWords, matchLayer, type Matched } from '../data/liveEdit';
+import { checkWords, matchLayer, peopleOf, type Matched } from '../data/liveEdit';
 import { errorText } from '../data/errors';
 import { ProgressBar } from './Progress';
 import { Button } from '@/components/ui/button';
 import { useHotkeys } from './hotkeys';
 import { MASK_COLORS } from './PhotoView';
 import { AI_KINDS, kindIcon } from './MaskingPanel';
+import { PHOTO_BY_ID } from '../data/shoot';
+import { toast } from 'sonner';
 import { Kbd } from './kit';
 import { useDeepModels } from '../data/models';
 import { openSettings } from '../settings/Settings';
@@ -97,6 +99,27 @@ export function LayersPanel({ photoId, recipe, sel, onSel, onOpen, onBrush, othe
     set([...local, burn, dodge], 'Added Dodge & Burn');
     onSel(dodge.id);
     onBrush();
+  };
+
+  // A Layer per person, each cut from whoever stands beside them, in one "People" group:
+  // dim a background person, warm the couple, leave the rest.
+  const [finding, setFinding] = useState(false);
+  const eachPerson = async () => {
+    const p = PHOTO_BY_ID[photoId];
+    if (!p) return;
+    setFinding(true);
+    try {
+      const people = await peopleOf(p);
+      if (!people.length) return void toast('Found no people in this photo.');
+      const t = Date.now();
+      const made = people.map((_, i): LocalAdjust => ({ id: `person${i + 1}-${t}`, name: `Person ${i + 1}`, mask: { kind: 'person', person: i, parts: ['whole'] }, adjust: {}, group: 'People', source: 'you' }));
+      set([...local, ...made], `Added ${made.length === 1 ? 'a Layer' : `${made.length} Layers`} for people`);
+      onSel(made[0].id);
+    } catch (e) {
+      toast(`Couldn't find people: ${errorText(e)}`);
+    } finally {
+      setFinding(false);
+    }
   };
   // Match layer: carry the selected Layer to the rest of the Shoot, fitted per Photo so it
   // lands the same (engine `match_layer`). One Photo at a time, so the bar knows how far it is;
@@ -222,6 +245,11 @@ export function LayersPanel({ photoId, recipe, sel, onSel, onOpen, onBrush, othe
           <span className="layer-eye" />
           <Sun size={13} className="faint" />
           <span className="grow trunc">Add Dodge &amp; Burn</span>
+        </button>
+        <button className="layer-row layer-add" onClick={eachPerson} disabled={finding || local.some((l) => l.group === 'People')} data-testid="layer-each-person">
+          <span className="layer-eye" />
+          <Users size={13} className="faint" />
+          <span className="grow trunc">{finding ? 'Finding people…' : 'A Layer per person'}</span>
         </button>
         <div className="layer-sep" />
         <button className="layer-row" onClick={() => onOpen('heal')} data-testid="layer-retouch">

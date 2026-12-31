@@ -89,9 +89,9 @@ Saving the same name again refines it. \
 e.g. {\"drafts\": [{\"photo_ids\": [7, 9], \"name\": \"Editorial\", \"set\": {\"contrast\": 12}, \"local\": [{\"id\": \"face\", \"mask\": {\"kind\": \"faces\"}, \"adjust\": {\"exposure\": 0.3}}]}]}, \
 then {\"photo_ids\": [9], \"name\": \"Editorial\", \"set\": {\"local.face.exposure\": 0.15}}.";
 
-const INSPECT_DOC: &str = "See what one edit did to one Photo: a board (before and after, faces at 100%, each suspicious spot) and measurements: \
-findings (seams at Mask edges, halos, smoothed-over skin, lifted noise, new clipping; each with its panel and local_id), faces and local adjustments before and after (CIELAB light and chroma, clipped percent, detail_kept 0..1). \
-Findings are places to look, not verdicts, and none doesn't mean a Mask chose the right thing, so read the board.";
+const INSPECT_DOC: &str = "See what an edit did to a Photo: a board (before and after, faces at 100%, each suspicious spot) and measurements: \
+findings (seams at Mask edges, halos, smoothed-over skin, lifted noise, new clipping; each with panel and local_id), faces and local adjustments before and after (CIELAB light and chroma, clipped percent, detail_kept 0..1). \
+Findings are places to look, not verdicts. None can still mean a wrong Mask, so read the board.";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -272,6 +272,7 @@ impl Tools {
         // one bad entry should leave them all as they were.
         let mut ready: Vec<(PhotoId, &DraftEdit, DraftStart, Recipe, String)> = Vec::new();
         for d in &a.drafts {
+            settings::read_heads(lib, &d.photo_ids, &d.set);
             for &id in &d.photo_ids {
                 let photo = lib.find_photo(id)?;
                 let was = lib.draft(id, &d.name).ok();
@@ -303,9 +304,7 @@ impl Tools {
                 for c in &d.spots {
                     put_spot(lib, &photo, &mut r, c).map_err(at)?;
                 }
-                for (path, v) in &d.set {
-                    r.set_value(path, v, d.relative).map_err(at)?;
-                }
+                settings::put(lib, &photo, &mut r, &d.set, d.relative).map_err(at)?;
                 r.global = r.global.clamped();
                 let note = d
                     .note

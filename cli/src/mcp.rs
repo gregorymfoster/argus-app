@@ -4,7 +4,9 @@
 //! to stderr.
 
 use crate::catalog;
-use argus_engine::ai_apps::Places;
+use crate::slow::Slow;
+use argus_engine::ai_apps::{AiApp, Places};
+use argus_engine::board;
 use argus_engine::tools::{Part, Tools};
 use base64::Engine as _;
 use rmcp::model::{
@@ -14,12 +16,13 @@ use rmcp::model::{
 };
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt};
+use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
-/// What an AI app reads on connecting. Claude's own app drops it and Codex reads the first
-/// 512 characters, so it only leads to `start_here`, which every app gets
+/// What an AI app reads on connecting. Claude's own app drops it and Codex shows its model
+/// about the first 250 characters, so it only leads to `start_here`, which every app gets
 /// (`engine/src/guide.md`).
 const INSTRUCTIONS: &str = "Argus is the person's photo Library on this Mac: cull, edit, retouch and export their photos with these tools. \
 Call start_here before any other Argus tool. It returns the whole guide to working here, the job they handed you, their rules, their newest Shoots and the styles they chose before. Follow it: they need no skill or prompt of their own. \
@@ -31,11 +34,47 @@ const _: () = assert!(INSTRUCTIONS.len() < 1000);
 /// guide: Claude's app keeps one helper for all of them.
 const NEW_CHAT_AFTER: Duration = Duration::from_secs(20 * 60);
 
+/// How long a call may keep the AI waiting before it hears that the work goes on: well inside
+/// what every app allows, and often enough to tell the person how far it is. A test sets
+/// ARGUS_CALL_SECONDS.
+fn patience() -> Duration {
+    let set = std::env::var("ARGUS_CALL_SECONDS").ok();
+    Duration::from_secs_f64(set.and_then(|s| s.parse().ok()).unwrap_or(100.0))
+}
+
 struct Server {
     /// The Library to stay on, or None to follow the one the app has open.
     pinned: Option<PathBuf>,
     open: Mutex<Option<Open>>,
     compact: bool,
+    slow: Slow<argus_engine::Result<Vec<Part>>>,
+    program: Program,
+}
+
+/// The program file this helper runs from. AI apps keep a helper for as long as they're open,
+/// so after Argus updates they go on with the old tools and the old guide.
+struct Program {
+    file: PathBuf,
+    written: Option<SystemTime>,
+}
+
+impl Program {
+    fn this() -> Self {
+        let file = std::env::current_exe().unwrap_or_default();
+        Program {
+            written: Self::written(&file),
+            file,
+        }
+    }
+
+    fn written(file: &Path) -> Option<SystemTime> {
+        file.metadata().and_then(|m| m.modified()).ok()
+    }
+
+    /// Whether another version has taken its place since.
+    fn replaced(&self) -> bool {
+        Self::written(&self.file).is_some_and(|now| Some(now) != self.written)
+    }
 }
 
 /// The Library the client has been told about, and when it last called.
@@ -54,7 +93,9 @@ impl Server {
             None => argus_engine::libraries::open_in_app()?,
         };
         let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
-        if call != "start_here" {
+        if call == "start_here" {
+            Places::of_this_mac().saw(client);
+        } else {
             return match &mut *open {
                 Some(o) if o.tools.library() != now => refuse(format!(
                     "The person opened another Library in Argus: {}. Photo and Shoot ids from {} don't apply there. Call start_here, then find the Photos again.",
@@ -79,6 +120,54 @@ impl Server {
     }
 }
 
+/// The name the client gives. Codex and ChatGPT speak the 2026-07-28 protocol, which has no
+/// handshake: the name comes with each request.
+fn caller(context: &RequestContext<RoleServer>) -> String {
+    context.client_info().map(|i| i.name).unwrap_or_default()
+}
+
+/// What a client goes by when it decides whether to ask the person before a call. ChatGPT asks
+/// about each write that is destructive or reaches outside, and takes an unsaid one as yes, so
+/// a Draft or a saved edit says it is neither: it stays in the Library and Undo takes it back.
+fn hints(tool: &str, read_only: bool) -> ToolAnnotations {
+    let lasting = tool.starts_with("remove_")
+        || tool.starts_with("delete_")
+        || matches!(
+            tool,
+            "clear_cache"
+                | "compress_originals"
+                | "free_up_space"
+                | "merge_shoots"
+                | "relink_originals"
+                | "set_keep_originals"
+                | "undo_batch"
+        );
+    // Files, other apps, other services, and `run_tool`, which can call any of them.
+    let outside = matches!(
+        tool,
+        "add_backup_place"
+            | "add_to_apple_photos"
+            | "deep_models"
+            | "download_originals"
+            | "export_photos"
+            | "finish_shoot"
+            | "meaning_model"
+            | "reconcile_delivery"
+            | "run_backup"
+            | "run_export"
+            | "run_tool"
+            | "send_to_photos"
+            | "update_backup_place"
+    );
+    let hints = ToolAnnotations::new()
+        .read_only(read_only)
+        .destructive(!read_only && (lasting || outside));
+    if read_only {
+        return hints;
+    }
+    hints.open_world(outside)
+}
+
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
@@ -89,38 +178,19 @@ impl ServerHandler for Server {
     async fn list_tools(
         &self,
         _request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
+        // The first thing every client asks.
+        Places::of_this_mac().saw(&caller(&context));
         let tools = catalog::list(self.compact)
             .into_iter()
             .map(|s| {
                 let schema = match s.input_schema {
-                    serde_json::Value::Object(m) => m,
+                    Value::Object(m) => m,
                     _ => unreachable!("tool schemas are objects"),
                 };
-                Tool::new(s.name, s.description, Arc::new(schema)).with_annotations(
-                    ToolAnnotations::new().read_only(s.read_only).destructive(
-                        !s.read_only
-                            && (s.name.starts_with("remove_")
-                                || s.name.starts_with("delete_")
-                                || matches!(
-                                    s.name,
-                                    "run_export"
-                                        | "run_tool"
-                                        | "reconcile_delivery"
-                                        | "free_up_space"
-                                        | "clear_cache"
-                                        | "set_keep_originals"
-                                        | "compress_originals"
-                                        | "merge_shoots"
-                                        | "relink_originals"
-                                        | "undo_batch"
-                                        | "export_photos"
-                                        | "add_to_apple_photos"
-                                        | "send_to_photos"
-                                )),
-                    ),
-                )
+                Tool::new(s.name, s.description, Arc::new(schema))
+                    .with_annotations(hints(s.name, s.read_only))
             })
             .collect();
         Ok(ListToolsResult {
@@ -135,46 +205,159 @@ impl ServerHandler for Server {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let name = request.name.to_string();
-        let client = context
-            .peer
-            .peer_info()
-            .map(|i| i.client_info.name.clone())
-            .unwrap_or_default();
+        let client = caller(&context);
         let tools = match self.tools(&name, &client) {
             Ok(tools) => tools,
             Err(e) => return Ok(CallToolResult::error(vec![ContentBlock::text(e.0)]).into()),
         };
-        let args = request
-            .arguments
-            .map(serde_json::Value::Object)
-            .unwrap_or_default();
+        // A client may leave them out for a tool that needs none.
+        let args = Value::Object(request.arguments.unwrap_or_default());
         let compact = self.compact;
+        let reads = reads(&client);
+        let (tool, given) = asked_for(&name, &args);
+        let tool = tool.to_string();
+        let read_only = catalog::describe(&tool).is_ok_and(|s| s["readOnly"] == true);
+        let asked = format!("{}\n{tool}\n{given}", tools.library().display());
         // Tools hit SQLite and decode images: keep them off the async workers.
-        let out = tokio::task::spawn_blocking(move || {
+        let called = tool.clone();
+        let slow = self.slow.run(asked, patience(), move || {
             let out = catalog::call(&tools, compact, &name, args);
-            if name == "ask_person" && out.is_ok() {
+            if called == "ask_person" && out.is_ok() {
                 argus_engine::ai_apps::show_argus(&client);
             }
             out
-        })
-        .await
-        .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+        });
+        let Some(out) = slow.await else {
+            return Ok(
+                CallToolResult::success(vec![ContentBlock::text(working(&tool, compact))]).into(),
+            );
+        };
+        let out = out.map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
         Ok(match out {
-            Ok(parts) => CallToolResult::success(parts.into_iter().map(content).collect()),
+            Ok(mut parts) => {
+                if let ("start_here", true, Some(Part::Json(v))) =
+                    (&*tool, self.program.replaced(), parts.first_mut())
+                {
+                    v["argus_was_updated"] = "Argus was updated after your app started, so these are its old tools. Before you begin, ask the person to quit your app and open it again.".into();
+                }
+                reply(parts, read_only, reads)
+            }
             Err(e) => CallToolResult::error(vec![ContentBlock::text(e.to_string())]),
         }
         .into())
     }
 }
 
-fn content(part: Part) -> ContentBlock {
-    match part {
-        Part::Json(v) => ContentBlock::text(v.to_string()),
-        Part::Jpeg(bytes) => ContentBlock::image(
-            base64::engine::general_purpose::STANDARD.encode(bytes),
-            "image/jpeg",
-        ),
+/// The tool a call is for and what it's given, whichever way it's called. So `read_tool` waits
+/// for a write that is still running, and ChatGPT, which asks the person before every
+/// run_export, doesn't ask again for each wait.
+fn asked_for<'a>(name: &'a str, args: &'a Value) -> (&'a str, &'a Value) {
+    match (name, args["name"].as_str()) {
+        ("read_tool" | "run_tool", Some(tool)) => (tool, &args["arguments"]),
+        _ => (name, args),
     }
+}
+
+/// What the AI reads when a call to `tool` outlasts [`patience`].
+fn working(tool: &str, compact: bool) -> String {
+    let again = if compact {
+        format!("call read_tool with name {tool} and the same arguments")
+    } else {
+        "make the same call again".into()
+    };
+    let running: Vec<_> = argus_engine::progress::snapshot()
+        .into_iter()
+        .map(|t| json!({ "what": t.label, "done": t.done, "of": t.total, "seconds": t.elapsed_s.round(), "seconds_left": t.eta_s.map(f64::round) }))
+        .collect();
+    json!({
+        "still_working": true,
+        "running": running,
+        "next": format!("Nothing is wrong and the work goes on. Tell the person how far it is, then {again} to wait for its answer."),
+    })
+    .to_string()
+}
+
+/// How many characters of one answer the AI in `client` gets to read. ChatGPT shows its model
+/// about 48,000 and drops the middle of a longer one (Codex 0.180.0), so Photos would go
+/// missing from a list and nobody would know. Claude's apps stop at about 150,000.
+fn reads(client: &str) -> usize {
+    match AiApp::of_client(client) {
+        Some(AiApp::Chatgpt) => 45_000,
+        _ => 140_000,
+    }
+}
+
+/// One answer, as the app will take it: its pictures fit together, and words the AI would only
+/// see part of become a sentence that says so.
+fn reply(mut parts: Vec<Part>, read_only: bool, reads: usize) -> CallToolResult {
+    let length = |parts: &[Part]| -> usize {
+        let of = |p: &Part| match p {
+            Part::Json(v) => v.to_string().len(),
+            Part::Jpeg(_) => 0,
+        };
+        parts.iter().map(of).sum()
+    };
+    if length(&parts) > reads {
+        for part in &mut parts {
+            if let Part::Json(v) = part {
+                fold_strokes(v);
+            }
+        }
+    }
+    let long = length(&parts);
+    if long <= reads {
+        let pictures = parts.iter_mut().filter_map(|p| match p {
+            Part::Jpeg(bytes) => Some(std::mem::take(bytes)),
+            Part::Json(_) => None,
+        });
+        return match board::fit_answer(pictures.collect()) {
+            Ok(fitted) => {
+                let mut fitted = fitted.into_iter();
+                let blocks = parts.into_iter().filter_map(|p| match p {
+                    Part::Json(v) => Some(ContentBlock::text(v.to_string())),
+                    Part::Jpeg(_) => fitted.next().map(picture),
+                });
+                CallToolResult::success(blocks.collect())
+            }
+            Err(e) => CallToolResult::error(vec![ContentBlock::text(format!(
+                "{e}. Ask for fewer Photos at a time."
+            ))]),
+        };
+    }
+    let less = "Ask for less at a time: fewer photo_ids, one Shoot, or limit and offset where the tool has them.";
+    if read_only {
+        return CallToolResult::error(vec![ContentBlock::text(format!(
+            "This answer is {long} characters and you would only be shown part of it. {less}"
+        ))]);
+    }
+    CallToolResult::success(vec![ContentBlock::text(format!(
+        "Done. The answer is {long} characters and you would only be shown part of it, so read back what you need. {less}"
+    ))])
+}
+
+/// Put a count in place of every brush stroke. A painted Mask can hold thousands of dots, which
+/// no AI reads and which would push out the rest of the edit. A count isn't a stroke, so a
+/// Recipe sent back with one is refused instead of losing the person's painting.
+fn fold_strokes(v: &mut Value) {
+    match v {
+        Value::Object(fields) => {
+            for (name, value) in fields {
+                match value.as_array().map(Vec::len) {
+                    Some(n) if name == "dots" => *value = format!("{n} dots, left out").into(),
+                    _ => fold_strokes(value),
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(fold_strokes),
+        _ => {}
+    }
+}
+
+fn picture(jpeg: Vec<u8>) -> ContentBlock {
+    ContentBlock::image(
+        base64::engine::general_purpose::STANDARD.encode(jpeg),
+        "image/jpeg",
+    )
 }
 
 pub fn run(library: Option<&Path>, compact: bool) -> Result<(), Box<dyn std::error::Error>> {
@@ -193,6 +376,8 @@ pub fn run(library: Option<&Path>, compact: bool) -> Result<(), Box<dyn std::err
         pinned: library.map(Path::to_path_buf),
         open: Mutex::default(),
         compact,
+        slow: Slow::default(),
+        program: Program::this(),
     };
     // Reviewing a selection should not start unrelated queued deliveries or imports.
     // The window runs the Queue. Headless clients may explicitly opt in.
@@ -208,9 +393,6 @@ pub fn run(library: Option<&Path>, compact: bool) -> Result<(), Box<dyn std::err
         .build()?
         .block_on(async {
             let running = server.serve(rmcp::transport::stdio()).await?;
-            if let Some(client) = running.peer().peer_info() {
-                Places::of_this_mac().saw(&client.client_info.name);
-            }
             running.waiting().await?;
             Ok(())
         })

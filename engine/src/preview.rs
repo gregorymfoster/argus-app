@@ -292,6 +292,18 @@ mod tests {
         assert_eq!(tiff_orientation(&tiff(true, Some(8))[..12]), None);
     }
 
+    fn cpu_ms() -> i64 {
+        // SAFETY: a zeroed timespec is valid, and the call only writes to it.
+        unsafe {
+            let mut t: libc::timespec = std::mem::zeroed();
+            assert_eq!(
+                libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t),
+                0
+            );
+            t.tv_sec as i64 * 1000 + t.tv_nsec as i64 / 1_000_000
+        }
+    }
+
     #[test]
     fn a_damaged_subifd_count_stops_at_the_end_of_the_file() {
         // IFD0 at 8 with one SubIFDs entry claiming u32::MAX offsets at 26.
@@ -302,9 +314,11 @@ mod tests {
         b.extend_from_slice(&u32::MAX.to_le_bytes());
         b.extend_from_slice(&26u32.to_le_bytes());
         b.extend_from_slice(&0u32.to_le_bytes());
-        let t = std::time::Instant::now();
+        // This thread's own work, not the clock: a busy machine can leave it waiting.
+        let start = cpu_ms();
         assert!(embedded_jpegs(&b).is_empty());
         assert_eq!(tiff_default_crop_size(&b), None);
-        assert!(t.elapsed().as_millis() < 500, "{:?}", t.elapsed());
+        let took = cpu_ms() - start;
+        assert!(took < 500, "{took} ms");
     }
 }

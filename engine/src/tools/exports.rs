@@ -591,7 +591,6 @@ fn inputs(info: &Value, settings: &str) -> String {
         map.remove("sequence");
     }
     let relevant = json!([
-        env!("CARGO_PKG_VERSION"),
         export::RENDER_VERSION,
         crate::denoise::VERSION,
         settings,

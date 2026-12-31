@@ -27,6 +27,14 @@ await shot('ai-check', `${DEMO}&ai=check#/ask`, {
 });
 await shot('ai-working', `${DEMO}&ai=working#/cull`, { act: open('status-ai') });
 await shot('ai-done', `${DEMO}&ai=done#/cull`, { act: open('status-ai') });
+await shot('ai-settings-connect', `${DEMO}&apps=none#/cull`, {
+  act: async (p) => {
+    await p.keyboard.press('ControlOrMeta+,');
+    await p.getByRole('button', { name: 'AI apps' }).click();
+    await p.getByTestId('ai-app-connect-chatgpt').click();
+    await p.waitForTimeout(400);
+  },
+});
 await shot('ai-settings', `${DEMO}#/cull`, {
   act: async (p) => {
     await p.keyboard.press('ControlOrMeta+,');
@@ -100,7 +108,10 @@ await check('smoke-ai-hand', async () => {
   await p.getByText('Press Return in Claude to start').waitFor();
   await p.getByTestId('hand-to-ai').click();
   await p.getByRole('radio', { name: 'ChatGPT' }).click();
-  await start.getByText('Connect ChatGPT').waitFor();
+  await start.getByText('Connect ChatGPT').click();
+  // ChatGPT finds Argus only once it has started again, so the panel keeps saying so.
+  await start.getByText('Open ChatGPT').waitFor();
+  await p.getByTestId('hand-next').getByText('Quit ChatGPT and open it again').waitFor();
   await ctx.close();
 });
 

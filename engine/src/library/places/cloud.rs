@@ -89,28 +89,11 @@ struct Row {
 
 /// The per-Library lock around the two critical steps, held only for a rename or an unlink
 /// and two small writes, never across a download or a Drive call.
-struct Held(std::fs::File);
-
-impl Held {
-    fn take(root: &Path) -> Result<Held> {
-        let dir = root.join("cache");
-        std::fs::create_dir_all(&dir).map_err(|e| io(&dir, e))?;
-        let path = dir.join(LOCK);
-        let f = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&path)
-            .map_err(|e| io(&path, e))?;
-        f.lock().map_err(|e| io(&path, e))?;
-        Ok(Held(f))
-    }
-}
-
-impl Drop for Held {
-    fn drop(&mut self) {
-        let _ = self.0.unlock();
-    }
+fn hold(root: &Path) -> Result<FileLock> {
+    let dir = root.join("cache");
+    std::fs::create_dir_all(&dir).map_err(|e| io(&dir, e))?;
+    let path = dir.join(LOCK);
+    FileLock::wait(&path).map_err(|e| io(&path, e))
 }
 
 impl Library {
@@ -338,7 +321,7 @@ impl Library {
                     continue;
                 }
             }
-            let _held = Held::take(&self.root)?;
+            let _held = hold(&self.root)?;
             if automatic
                 && (self.keep_originals()? != keep
                     || self.busy_originals()?.contains(&id)
@@ -399,7 +382,7 @@ impl Library {
                 Some(_) if path.exists() => {
                     // Both: a download or a free stopped halfway. The file is the original
                     // (renamed in only once checked, or never removed): the row goes.
-                    let _held = Held::take(&self.root)?;
+                    let _held = hold(&self.root)?;
                     if path.exists() {
                         match verify_local(&path, &hash, bytes) {
                             Ok(()) => {
@@ -460,7 +443,7 @@ impl Library {
                         "the copy in Google Drive doesn't match this Photo ({n} bytes); nothing changed. Check the backup in Settings › Storage and backup"
                     )));
                 }
-                let _held = Held::take(&self.root)?;
+                let _held = hold(&self.root)?;
                 match part.persist_noclobber(&path) {
                     Ok(_) => (),
                     Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {

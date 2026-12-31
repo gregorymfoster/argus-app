@@ -38,7 +38,7 @@ const RELEASE: &str =
 /// The files and their hashes, as the release lists them. Kept here, not in
 /// `engine/models/manifest.json`: that folder is Git LFS, which cloud sessions can't push.
 /// Both are Apache-2.0 (onnx-community/sam2.1-hiera-small-ONNX, weights stored float16).
-pub fn files() -> Vec<crate::meaning::ModelFile> {
+fn sam_files() -> Vec<crate::meaning::ModelFile> {
     let f = |file: &str, bytes, sha256: &str| crate::meaning::ModelFile {
         file: file.into(),
         bytes,
@@ -59,21 +59,29 @@ pub fn files() -> Vec<crate::meaning::ModelFile> {
 }
 
 /// Everything Deep mode downloads: SAM, and OWLv2 for select by words ([`super::owl`]).
-fn deep_files() -> Vec<crate::meaning::ModelFile> {
-    let mut f = files();
+/// Every file Deep mode's selection needs: SAM and OWLv2. The one list that both the
+/// download and the status read, so one can't fetch less than the other counts (0.1.43
+/// fetched SAM only and select-by-words never turned on).
+pub fn files() -> Vec<crate::meaning::ModelFile> {
+    let mut f = sam_files();
     f.extend(super::owl::files());
     f
 }
 
 /// Deep mode's downloaded models and how much is on disk.
 pub fn status() -> crate::meaning::Status {
-    crate::meaning::status_of(&deep_files(), available() && super::owl::available())
+    crate::meaning::status_of(&files(), available() && super::owl::available())
 }
 
 /// Fetch SAM and OWLv2 into the models folder (resumes, checks each sha256), as `meaning` does.
 pub fn download(progress: &dyn Fn(u64, u64)) -> Result<()> {
     let base = std::env::var("ARGUS_MODEL_URL").unwrap_or_else(|_| RELEASE.into());
-    crate::meaning::download_to(&crate::meaning::dir(), &base, &files(), progress)
+    download_into(&crate::meaning::dir(), &base, progress)
+}
+
+/// `download` into `dir` from `base`, for tests.
+pub fn download_into(dir: &std::path::Path, base: &str, progress: &dyn Fn(u64, u64)) -> Result<()> {
+    crate::meaning::download_to(dir, base, &files(), progress)
 }
 
 /// The encoder's three outputs for one Photo.

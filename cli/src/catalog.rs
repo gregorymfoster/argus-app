@@ -26,21 +26,6 @@ const CORE: &[&str] = &[
     "undo_batch",
 ];
 
-pub fn names(query: &str) -> Vec<&'static str> {
-    let q = query.to_lowercase();
-    let mut matches = Vec::new();
-    let mut related = Vec::new();
-    for spec in agent::specs() {
-        if spec.name.contains(&q) {
-            matches.push(spec.name);
-        } else if spec.description.to_lowercase().contains(&q) {
-            related.push(spec.name);
-        }
-    }
-    matches.extend(related);
-    matches
-}
-
 pub fn describe(name: &str) -> Result<Value> {
     let s = agent::specs()
         .into_iter()
@@ -78,7 +63,7 @@ pub fn list(compact: bool) -> Vec<ToolSpec> {
     }
     specs.push(ToolSpec {
         name:"find_tools",read_only:true,
-        description:"Search all tool names with query, or pass an exact name for full instructions, input schema and readOnly. Includes import_folder, masks, Looks and settings.",
+        description:"Search all tools. query: the job in plain words, or an exact name for its instructions, schema and readOnly. Includes import_folder, masks and settings.",
         input_schema:json!({"type":"object","properties":{"query":{"type":"string"},"name":{"type":"string"}}}),
     });
     let schema = json!({"type":"object","required":["name","arguments"],"properties":{"name":{"type":"string"},"arguments":{"type":"object"}}});
@@ -108,9 +93,12 @@ pub fn call(tools: &Tools, compact: bool, name: &str, mut args: Value) -> Result
                 query: Option<String>,
             }
             let a: Search = serde_json::from_value(args).map_err(|e| Error(e.to_string()))?;
+            let query = a.query.unwrap_or_default();
+            // A tool's exact name is asked for either way.
             let v = match a.name {
                 Some(name) => describe(&name)?,
-                None => json!(names(a.query.as_deref().unwrap_or(""))),
+                None => describe(query.trim())
+                    .unwrap_or_else(|_| crate::find::answer(&query, &agent::specs())),
             };
             Ok(vec![Part::Json(v)])
         }

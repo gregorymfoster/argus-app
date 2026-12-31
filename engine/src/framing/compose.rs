@@ -182,6 +182,48 @@ pub fn people_box(plane: &[f32], n: usize) -> Option<Rect> {
     })
 }
 
+/// `crop` moved as little as it takes to hold the main faces, with room for hair and a hat above
+/// them. Its size stays; when they stand too far apart for it, it holds the biggest one.
+pub fn hold_heads(crop: Rect, faces: Vec<Rect>) -> Rect {
+    let subject = Subject {
+        faces,
+        people: None,
+    };
+    let mut heads: Vec<Rect> = subject
+        .main_faces()
+        .into_iter()
+        .map(|f| Rect {
+            x: f.x - f.w * 0.5,
+            y: f.y - f.h * 0.8,
+            w: f.w * 2.0,
+            h: f.h * 2.2,
+        })
+        .collect();
+    heads.sort_by(|a, b| b.w.total_cmp(&a.w));
+    let Some(all) = heads.iter().copied().reduce(Rect::union) else {
+        return crop;
+    };
+    let hold = if all.w <= crop.w && all.h <= crop.h {
+        all
+    } else {
+        heads[0]
+    };
+    // A face bigger than the crop sits in its middle.
+    let side = |at: f64, size: f64, from: f64, long: f64| {
+        let moved = if long > size {
+            from + (long - size) / 2.0
+        } else {
+            at.clamp(from + long - size, from)
+        };
+        moved.clamp(0.0, 1.0 - size)
+    };
+    Rect {
+        x: side(crop.x, crop.w, hold.x, hold.w),
+        y: side(crop.y, crop.h, hold.y, hold.h),
+        ..crop
+    }
+}
+
 /// The crop for a frame with `subject` in it, at the frame's own shape, or None when the
 /// people already fill it, aren't there, or the crop would trim too little to matter.
 pub fn propose(subject: &Subject, rules: &Rules) -> Option<Rect> {
@@ -290,6 +332,25 @@ mod tests {
         if let Some(c) = propose(&s, &Rules::default()) {
             assert!(c.contains(&s.keep().unwrap()), "{c:?}");
         }
+    }
+
+    #[test]
+    fn a_crop_moves_just_enough_to_hold_the_heads() {
+        let square = Rect {
+            x: 0.0,
+            y: 1.0 / 6.0,
+            w: 1.0,
+            h: 2.0 / 3.0,
+        };
+        // A face near the top of a standing portrait: up, so its hat fits.
+        let up = hold_heads(square, vec![face(0.5, 0.18, 0.1)]);
+        assert!(up.y < 0.13 && up.y > 0.0 && up.h == square.h, "{up:?}");
+        // A face well inside, or none at all: where it was.
+        assert_eq!(hold_heads(square, vec![face(0.5, 0.45, 0.1)]), square);
+        assert_eq!(hold_heads(square, Vec::new()), square);
+        // Faces from top to bottom: the bigger one, and never past the frame.
+        let one = hold_heads(square, vec![face(0.3, 0.1, 0.1), face(0.7, 0.9, 0.15)]);
+        assert!((one.y - 1.0 / 3.0).abs() < 1e-9, "{one:?}");
     }
 
     #[test]

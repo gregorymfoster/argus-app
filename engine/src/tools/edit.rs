@@ -24,8 +24,8 @@ pub(super) fn specs() -> Vec<ToolSpec> {
             description: EDIT_RECIPE_DOC,
             input_schema: json!({ "type": "object", "required": ["photo_ids", "set"], "properties": {
                 "photo_ids": ids, "expected":{"type":"object","description":"Pass revisions from review_selection to reject intervening changes, including retries."},
-                "set": { "type": "object", "additionalProperties": { "type": ["number", "array"] },
-                    "description": "Setting path -> value, e.g. {\"exposure\": 0.3, \"temp\": -10, \"hsl.blue.sat\": -20, \"clarity\": 15}; a list only for curve.<rgb|red|green|blue> and pointColor" },
+                "set": { "type": "object", "additionalProperties": { "type": ["number", "array", "string", "object"] },
+                    "description": "Setting path -> value, e.g. {\"exposure\": 0.3, \"temp\": -10, \"hsl.blue.sat\": -20, \"crop.aspect\": \"4:5\"}; a list only for curve.<rgb|red|green|blue> and pointColor" },
                 "relative": { "type": "boolean", "description": "Add to the current values instead of replacing them (default false)" } } }),
             read_only: false,
         },
@@ -108,17 +108,20 @@ impl Tools {
                 let revisions = lib.revisions(&a.photo_ids)?;
                 one(json!({ "batch_id": batch, "revisions": revisions, "versions": versions }))
             }),
-            "propose_edits"=>lib.atomic(|lib|{
+            "propose_edits"=>{
                 let a:ProposeEdits=parse(args)?;
+                for edit in &a.edits {
+                    settings::read_heads(&lib,&[edit.photo_id],&edit.set);
+                }
+                lib.atomic(|lib|{
                 let ids:Vec<_>=a.edits.iter().map(|e|e.photo_id).collect();
                 lib.check_revisions(&ids,Some(&a.expected))?;
                 let mut edits=Vec::new();
                 for edit in a.edits {
                     if edit.set.is_empty(){return Err(Error("set at least one setting per Photo".into()));}
+                    let photo=lib.find_photo(edit.photo_id)?;
                     let mut recipe=lib.current_recipe(edit.photo_id)?;
-                    for (path,value) in edit.set {
-                        recipe.set_value(&path,&value,edit.relative)?;
-                    }
+                    settings::put(lib,&photo,&mut recipe,&edit.set,edit.relative)?;
                     edits.push((edit.photo_id,recipe.to_value(),edit.note));
                 }
                 if !a.apply {
@@ -129,20 +132,20 @@ impl Tools {
                     lib.write_recipe(id,&recipe,Author::Ai,Some(batch))?;
                 }
                 one(json!({"applied":true,"batch_id":batch,"photo_ids":ids,"revisions":lib.revisions(&ids)?}))
-            }),
-            "edit_recipe" => lib.atomic(|lib| {
+            })},
+            "edit_recipe" => {
                 let a: EditRecipe = parse(args)?;
+                settings::read_heads(&lib, &a.photo_ids, &a.set);
+                lib.atomic(|lib| {
                 lib.check_revisions(&a.photo_ids, a.expected.as_ref())?;
                 if a.set.is_empty() {
                     return Err(Error("set at least one setting".into()));
                 }
                 let mut next = Vec::new();
                 for &id in &a.photo_ids {
-                    lib.find_photo(id)?;
+                    let photo = lib.find_photo(id)?;
                     let mut r = lib.current_recipe(id)?;
-                    for (path, v) in &a.set {
-                        r.set_value(path, v, a.relative)?;
-                    }
+                    settings::put(lib, &photo, &mut r, &a.set, a.relative)?;
                     next.push((id, r));
                 }
                 let batch = batch_or(lib, batch, "edit_recipe")?;
@@ -165,7 +168,8 @@ impl Tools {
                 }
                 let revisions = lib.revisions(&a.photo_ids)?;
                 one(json!({ "batch_id": batch, "revisions": revisions, "photos": out }))
-            }),
+            })
+            }
             "render_photo" => render_parts(&lib, parse(args)?, MAX_PREVIEW_EDGE),
             other => Err(unknown_tool(other)),
         }
@@ -191,14 +195,14 @@ grain 0..100 with grainSize 0..100 (default 25) and grainRoughness 0..100 (defau
 DETAIL: sharpen 0..150 (Lightroom applies 40 to RAWs), sharpenRadius 0.5..3 px (default 1), sharpenDetail 0..100 (default 25), sharpenMasking 0..100 (higher = edges only); \
 noise 0..100 luminance noise reduction with noiseDetail (default 50) and noiseContrast; colorNoise 0..100 with colorNoiseDetail and colorNoiseSmoothness (default 50). Detail shows at full size more than in a small render. \
 denoise 0..100 is AI Denoise (RAW only, like Lightroom's Denoise; 0 = off, 50 is a good start for high-ISO indoor and night shots, higher looks smoother and waxier): far cleaner than noise, which it replaces. Auto Denoise already sets it on noisy RAWs from the noise measured in the file (none on clean frames, about 60 at ISO 12800 indoors, at most 70), so leave it unless the person asks or you want it smoother or crisper. The first time it runs the model over the whole frame as a background job (minutes); renders show it once that finishes. \
-OPTICS: lensCorrections \"off\" (default), \"on\" (distortion, vignetting and chromatic aberration, from the lens data Sony writes into each ARW) or \"camera\" (only the corrections the camera made to its own JPEG); removeCA 1 removes lateral chromatic aberration; defringePurple, defringeGreen 0..20 take colour out of fringes at strong edges; distortion -100..100 (+ straightens barrel); lensVignette -100..100 (+ brightens dark lens corners) with lensVignetteMidpoint (default 50). \
+OPTICS: lensCorrections \"off\" (default), \"on\" (distortion, vignetting and chromatic aberration, from the lens data Sony writes into each ARW; a DNG that brings its own corrections, such as a Leica Q's, always uses them) or \"camera\" (only the corrections the camera made to its own JPEG); removeCA 1 removes lateral chromatic aberration; defringePurple, defringeGreen 0..20 take colour out of fringes at strong edges; distortion -100..100 (+ straightens barrel); lensVignette -100..100 (+ brightens dark lens corners) with lensVignetteMidpoint (default 50). \
 CALIBRATION: calibration.shadowsTint -100..100 (+ magenta); calibration.<red|green|blue>.<hue|sat> -100..100 shift the camera primaries (blue sat +30 is a popular richer-colour trick). \
 LENS BLUR (Lightroom's, from a depth model; nothing is generated): lensBlur.amount 0..100 (0 = off; 40-60 reads as a fast prime, 100 is very shallow), lensBlur.boost 0..100 (default 50, how much out-of-focus highlights bloom), lensBlur.bokeh \"circle\" | \"bubble\" | \"blade\" | \"ring\", lensBlur.focus [from, to] on depth 0 (farthest) .. 100 (nearest), or null to focus on the subject (the default); lensBlur.focusBrush and lensBlur.blurBrush take brush dots [{x, y, r}] to keep areas sharp or blur them. view_depth shows the depth map, the focal range and the range around a point. \
-RETOUCH: skin (natural smoothing of every person's skin), eyes (brighter, crisper eyes) and teeth (whiter teeth), 0..100, found by local models. \
+RETOUCH: skin (natural smoothing of every person's skin), evenTone (evens blotchy colour and redness in skin, keeps light and texture), eyes (brighter, crisper eyes) and teeth (whiter teeth), 0..100, found by local models. \
 correction.exposure (stops) and correction.wbK (Kelvin) for the per-Photo baseline under a Look, and correction.face (stops of light on faces). \
 crop.turns rotates (Lightroom's Rotate Left / Right) in quarter turns clockwise, 0..3, before the rest; \
 crop.angle straightens in degrees (-45..45, + turns clockwise); crop.x, crop.y, crop.w, crop.h crop as fractions 0..1 of the \
-rotated, straightened frame (never shows empty corners). To rotate several Photos use rotate_photos. \
+rotated, straightened frame (never shows empty corners). crop.aspect \"1:1\", \"4:5\" or \"16:9\" (width:height) takes the largest crop of that shape inside the x, y, w, h you pass with it, or inside the whole Photo, centred but holding the faces in it: look at the result. To rotate several Photos use rotate_photos. \
 For changes to one region (the sky, a face, a drawn area) use add_mask. Check the result with render_photo.";
 
 #[derive(Deserialize)]

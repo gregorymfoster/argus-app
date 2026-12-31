@@ -1182,6 +1182,10 @@ fn open_photos_edits_only_the_chosen_files_and_reuses_versions_across_shoots() {
     .unwrap();
     let both = open(json!([src]));
     assert_eq!(both["photo_ids"].as_array().unwrap().len(), 2);
+    let above = open(json!([dir.path()]));
+    assert_eq!(above["photo_ids"], json!([]));
+    let why = above["failed"][0]["error"].as_str().unwrap();
+    assert!(why.contains("no photos directly in this folder"), "{why}");
     assert_eq!(list().as_array().unwrap().len(), 2);
     let again = open(json!([a, a]));
     assert_eq!(again["photo_ids"], first["photo_ids"]);

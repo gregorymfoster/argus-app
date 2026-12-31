@@ -192,6 +192,7 @@ fn develop_photo(
             // AI Denoise: blend the denoised base in once it exists (crate::denoise).
             let amount = crate::denoise::amount(recipe);
             let base = base.filter(|_| amount > 0.0);
+            let look = &crate::pipeline::Look::DEFAULT;
             match long_edge
                 .map(|e| demosaiced(path, e, recipe))
                 .transpose()?
@@ -201,77 +202,77 @@ fn develop_photo(
                     let d = match base {
                         Some(Base::File(b)) => {
                             let den = denoised(&b, d.width, d.height)?;
-                            Arc::new(blended(&d, &den.rgb, amount)?)
+                            blended((*d).clone(), &den.rgb, amount)?
                         }
                         Some(Base::Held(h)) => {
                             let den = h.fit(d.width, d.height)?;
-                            Arc::new(blended(&d, &den, amount)?)
+                            blended((*d).clone(), &den, amount)?
                         }
-                        None => d,
+                        None => {
+                            return Ok(d.finish_in(look, recipe, analysis.as_deref(), primaries))
+                        }
                     };
-                    Ok(d.finish_in(
-                        &crate::pipeline::Look::DEFAULT,
-                        recipe,
-                        analysis.as_deref(),
-                        primaries,
-                    ))
+                    Ok(d.finish_once(look, recipe, analysis.as_deref(), primaries))
                 }
                 None => match base {
                     Some(b) => {
                         let raw = decode(path)?.made_for(recipe);
-                        let (w, h) = raw.crop_size();
-                        let mosaic = crate::pipeline::normalize_white_balance(&raw);
-                        let mut rgb = crate::pipeline::demosaic_bilinear(&mosaic, w, h, raw.cfa);
-                        raw.process.quiet(&mut rgb, w, h, true);
-                        let d = Demosaiced {
-                            width: w,
-                            height: h,
-                            rgb,
-                            camera: raw.camera(),
-                            thumb: Arc::new(crate::develop::thumb_of_raw(&raw)),
-                            window: crate::develop::WHOLE,
-                            orientation: raw.orientation,
-                            scale: 1.0,
-                            lens: crate::lens::Lens::new(raw.lens.clone()),
-                        };
+                        let d = Demosaiced::full(&raw);
                         drop(raw);
                         let den = match b {
-                            Base::File(f) => crate::denoise::base_for(&f, w, h)?,
-                            Base::Held(held) => held.fit(w, h)?,
+                            Base::File(f) => crate::denoise::base_for(&f, d.width, d.height)?,
+                            Base::Held(held) => held.fit(d.width, d.height)?,
                         };
-                        let d = blended(&d, &den, amount)?;
-                        Ok(d.finish_in(
-                            &crate::pipeline::Look::DEFAULT,
-                            recipe,
-                            analysis.as_deref(),
-                            primaries,
-                        ))
+                        let d = blended(d, &den, amount)?;
+                        drop(den);
+                        Ok(d.finish_once(look, recipe, analysis.as_deref(), primaries))
                     }
                     None => full_size(path, recipe, analysis, primaries),
                 },
             }
         }
         "jpeg" | "png" | "heic" | "tiff" => {
-            let mut img = read_rgb_upright(path)?;
-            let full = img.width().max(img.height()) as f32;
-            if let Some(e) = long_edge.map(|e| e as u32) {
-                if img.width().max(img.height()) > e {
-                    img = img.resize(e, e, image::imageops::FilterType::Triangle);
-                }
-            }
-            let rgb = img.to_rgb8();
-            let src = RgbImage {
-                width: rgb.width() as usize,
-                height: rgb.height() as usize,
-                data: rgb.into_raw(),
+            let src = match long_edge {
+                Some(e) => picture(path, e)?,
+                None => Arc::new(read_picture(path, None)?),
             };
-            let scale = src.width.max(src.height) as f32 / full;
-            let mut out = develop_rgb8_scaled(&src, recipe, analysis.as_deref(), scale);
+            let mut out = develop_rgb8_scaled(&src.0, recipe, analysis.as_deref(), src.1);
             primaries.from_srgb8(&mut out.data);
             Ok(out)
         }
         other => Err(Error(format!("can't render a {other} Photo yet"))),
     }
+}
+
+/// A picture that isn't a RAW, upright, and its pixels per pixel of the original.
+type Picture = (RgbImage, f32);
+
+fn read_picture(path: &Path, long_edge: Option<usize>) -> Result<Picture> {
+    let mut img = read_rgb_upright(path)?;
+    let full = img.width().max(img.height()) as f32;
+    if let Some(e) = long_edge.map(|e| e as u32).filter(|&e| full > e as f32) {
+        img = img.resize(e, e, image::imageops::FilterType::Triangle);
+    }
+    let rgb = img.to_rgb8();
+    let src = RgbImage {
+        width: rgb.width() as usize,
+        height: rgb.height() as usize,
+        data: rgb.into_raw(),
+    };
+    let scale = src.width.max(src.height) as f32 / full;
+    Ok((src, scale))
+}
+
+/// [`read_picture`] at `long_edge`, or as it was read lately: a 24 MP JPEG takes half a second to
+/// read and shrink, and every slider step starts from it. The sizes Edit draws at Fit.
+fn picture(path: &Path, long_edge: usize) -> Result<Arc<Picture>> {
+    static PICTURES: crate::recent::Recent<Key, Picture> = crate::recent::Recent::new(3);
+    if long_edge > 3072 {
+        return Ok(Arc::new(read_picture(path, Some(long_edge))?));
+    }
+    PICTURES.get_or(Key::of(path, long_edge, Source::Picture)?, |_| {
+        read_picture(path, Some(long_edge))
+    })
 }
 
 /// Where a render's denoised base comes from.
@@ -298,7 +299,7 @@ fn full_size(
 }
 
 /// `d` with the denoised base `den` (same size) blended over it at `amount`.
-fn blended(d: &Demosaiced, den: &[f32], amount: f32) -> Result<Demosaiced> {
+fn blended(mut d: Demosaiced, den: &[f32], amount: f32) -> Result<Demosaiced> {
     if den.len() != d.rgb.len() {
         return Err(Error(format!(
             "denoised base is {} values, the image {}",
@@ -306,19 +307,8 @@ fn blended(d: &Demosaiced, den: &[f32], amount: f32) -> Result<Demosaiced> {
             d.rgb.len()
         )));
     }
-    let mut rgb = d.rgb.clone();
-    crate::denoise::blend_detail(&mut rgb, den, d.width, amount);
-    Ok(Demosaiced {
-        rgb,
-        width: d.width,
-        height: d.height,
-        camera: d.camera.clone(),
-        thumb: d.thumb.clone(),
-        window: d.window,
-        orientation: d.orientation,
-        scale: d.scale,
-        lens: d.lens.fresh(),
-    })
+    crate::denoise::blend_detail(&mut d.rgb, den, d.width, amount);
+    Ok(d)
 }
 
 /// Which RAW (or denoised base) at which size: the file's length, inode and modified time
@@ -342,6 +332,27 @@ enum Source {
     Raw(Process),
     /// A denoised base. Reading one moves its modified time, so the cache must not key on it.
     Base,
+    /// A picture that is already rendered, such as a JPEG.
+    Picture,
+}
+
+impl Key {
+    fn of(path: &Path, long_edge: usize, source: Source) -> Result<Self> {
+        use std::os::unix::fs::MetadataExt;
+        let meta =
+            std::fs::metadata(path).map_err(|e| Error(format!("{}: {e}", path.display())))?;
+        Ok(Key {
+            path: path.to_path_buf(),
+            len: meta.len(),
+            inode: meta.ino(),
+            modified: match source {
+                Source::Raw(_) | Source::Picture => meta.modified().ok(),
+                Source::Base => None,
+            },
+            long_edge,
+            source,
+        })
+    }
 }
 
 /// Recent RAWs taken through stages 1-3, newest first. Decoding a 61 MP RAW costs ~0.2 s
@@ -411,19 +422,7 @@ fn cached(
     source: Source,
     make: impl FnOnce() -> Result<Option<Demosaiced>>,
 ) -> Result<Option<Arc<Demosaiced>>> {
-    use std::os::unix::fs::MetadataExt;
-    let meta = std::fs::metadata(path).map_err(|e| Error(format!("{}: {e}", path.display())))?;
-    let key = Key {
-        path: path.to_path_buf(),
-        len: meta.len(),
-        inode: meta.ino(),
-        modified: match source {
-            Source::Raw(_) => meta.modified().ok(),
-            Source::Base => None,
-        },
-        long_edge,
-        source,
-    };
+    let key = Key::of(path, long_edge, source)?;
     {
         let mut cache = DEMOSAICED.lock().unwrap();
         if let Some(i) = cache.iter().position(|(k, _)| *k == key) {
@@ -499,18 +498,60 @@ fn provisional_denoise_reuses_only_the_current_view_without_inflating_a_cold_fil
     assert!(warm_denoised(&file).unwrap().is_none());
 }
 
-/// Encode as JPEG (4:2:0, as cameras do).
+/// Encode as JPEG (4:2:0, as cameras do), in strips on every core. JPEG's restart markers are
+/// made for this: a decoder starts afresh at each, so the strips join into one file whose
+/// pixels are the same as encoding it whole.
 pub fn encode_jpeg(img: &RgbImage, quality: u8) -> Result<Vec<u8>> {
-    let mut out = Vec::new();
-    let mut enc = jpeg_encoder::Encoder::new(&mut out, quality);
-    enc.set_sampling_factor(jpeg_encoder::SamplingFactor::F_2_2);
-    enc.encode(
-        &img.data,
-        img.width as u16,
-        img.height as u16,
-        jpeg_encoder::ColorType::Rgb,
-    )
-    .map_err(|e| Error(format!("jpeg encode: {e}")))?;
+    use rayon::prelude::*;
+    const BLOCK: usize = 16;
+    const BLOCK_ROWS: usize = 8;
+    let blocks = (img.width.div_ceil(BLOCK) * BLOCK_ROWS) as u16;
+    let encode = |rgb: &[u8]| {
+        let mut out = Vec::new();
+        let mut enc = jpeg_encoder::Encoder::new(&mut out, quality);
+        enc.set_sampling_factor(jpeg_encoder::SamplingFactor::F_2_2);
+        enc.set_restart_interval(blocks);
+        let rows = rgb.len() / (img.width * 3);
+        enc.encode(
+            rgb,
+            img.width as u16,
+            rows as u16,
+            jpeg_encoder::ColorType::Rgb,
+        )
+        .map_err(|e| Error(format!("jpeg encode: {e}")))?;
+        Ok(out)
+    };
+    let strips: Vec<Vec<u8>> = img
+        .data
+        .par_chunks((img.width * 3 * BLOCK * BLOCK_ROWS).max(1))
+        .map(encode)
+        .collect::<Result<_>>()?;
+    let mut out = Vec::with_capacity(strips.iter().map(Vec::len).sum());
+    for (i, strip) in strips.iter().enumerate() {
+        // Segments (marker, length, body) up to the scan's own, then its data up to the end marker.
+        let mut at = 2;
+        loop {
+            let (marker, len) = (
+                strip[at + 1],
+                u16::from_be_bytes([strip[at + 2], strip[at + 3]]),
+            );
+            if i == 0 && marker == 0xC0 {
+                out.extend_from_slice(&strip[out.len()..at + 5]);
+                out.extend_from_slice(&(img.height as u16).to_be_bytes());
+            }
+            at += 2 + len as usize;
+            if marker == 0xDA {
+                break;
+            }
+        }
+        if i == 0 {
+            out.extend_from_slice(&strip[out.len()..at]);
+        } else {
+            out.extend_from_slice(&[0xFF, 0xD0 + ((i - 1) % 8) as u8]);
+        }
+        out.extend_from_slice(&strip[at..strip.len() - 2]);
+    }
+    out.extend_from_slice(&[0xFF, 0xD9]);
     Ok(out)
 }
 
@@ -573,5 +614,59 @@ pub(crate) fn draw_number(img: &mut image::RgbImage, x: u32, y: u32, n: usize) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn noise(width: usize, height: usize) -> RgbImage {
+        let data = (0..width * height * 3)
+            .map(|i| ((i * 7919) % 251) as u8 / 2 + (i / 3 % width * 100 / width) as u8)
+            .collect();
+        RgbImage {
+            width,
+            height,
+            data,
+        }
+    }
+
+    /// Strips joined by restart markers show the same pixels as one encoded whole, at sizes that
+    /// end inside a block, a strip and the eighth marker.
+    #[test]
+    fn a_jpeg_made_in_strips_is_the_same_picture() {
+        for (w, h) in [(1, 1), (17, 9), (64, 128), (50, 129), (33, 1300)] {
+            let img = noise(w, h);
+            let mut whole = Vec::new();
+            let mut enc = jpeg_encoder::Encoder::new(&mut whole, 85);
+            enc.set_sampling_factor(jpeg_encoder::SamplingFactor::F_2_2);
+            enc.encode(&img.data, w as u16, h as u16, jpeg_encoder::ColorType::Rgb)
+                .unwrap();
+            let read = |jpeg: &[u8]| image::load_from_memory(jpeg).unwrap().to_rgb8();
+            let strips = read(&encode_jpeg(&img, 85).unwrap());
+            assert_eq!(strips.dimensions(), (w as u32, h as u32));
+            assert!(strips == read(&whole), "{w} x {h}");
+        }
+    }
+
+    /// Every slider step on a JPEG used to read the whole file again (435 ms at 24 MP, found
+    /// 2026-12-31). The bytes are swapped for junk behind the same size and time, so a second
+    /// read would fail; a new time is a new picture.
+    #[test]
+    fn slider_steps_read_a_jpeg_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.jpg");
+        std::fs::write(&path, encode_jpeg(&noise(300, 200), 90).unwrap()).unwrap();
+        let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        let meta = file.metadata().unwrap();
+        let first = picture(&path, 120).unwrap();
+        assert_eq!((first.0.width, first.0.height), (120, 80));
+        std::fs::write(&path, vec![0; meta.len() as usize]).unwrap();
+        file.set_modified(meta.modified().unwrap()).unwrap();
+        assert!(Arc::ptr_eq(&first, &picture(&path, 120).unwrap()));
+        file.set_modified(std::time::SystemTime::UNIX_EPOCH)
+            .unwrap();
+        assert!(picture(&path, 120).is_err());
     }
 }

@@ -13,7 +13,7 @@
 //! preview as in a full-size export.
 
 use crate::color::smooth;
-use crate::masks::refine::{box_blur, guided_filter, resize};
+use crate::masks::refine::{box_blur, each, guided_filter, resize};
 use crate::pipeline::{srgb_decode, srgb_encode, to8, LUMA};
 use crate::recipe::Adjust;
 use crate::RgbImage;
@@ -119,68 +119,65 @@ pub fn apply(img: &mut Vec<f32>, w: usize, h: usize, a: &Adjust, scale: f32) {
         let contrast = (a.more("noiseContrast") / 100.0) as f32;
         let r = ((2.5 * scale).round() as usize).max(1);
         let eps = (0.0004 + 0.012 * k * k) * (1.4 - detail);
-        on_luma(img, w, h, |l| {
+        on_luma(img, w, |l| {
             let smooth = guided_filter(l, l, w, h, r, eps);
-            l.iter()
-                .zip(&smooth)
-                .map(|(&v, &s)| s + (v - s) * (1.0 - k * (1.0 - 0.6 * contrast)))
-                .collect()
+            each(w, [l, &smooth], |[v, s]| {
+                s + (v - s) * (1.0 - k * (1.0 - 0.6 * contrast))
+            })
         });
     }
     let dehaze = a.more("dehaze");
     if dehaze != 0.0 {
         dehaze_image(img, w, h, (dehaze / 100.0) as f32);
     }
-    let clarity = a.more("clarity");
-    if clarity != 0.0 {
-        let k = (clarity / 100.0) as f32;
-        on_luma(img, w, h, |l| {
-            let base = low_pass(l, w, h, 1.0 / 40.0, true);
-            l.iter()
-                .zip(&base)
-                .map(|(&v, &b)| {
-                    // Midtones most, as in Lightroom; strong positive Clarity is capped
-                    // per pixel so edges don't ring.
-                    let m = (4.0 * v * (1.0 - v)).clamp(0.25, 1.0);
-                    let d = (v - b) * if k > 0.0 { 1.2 * k } else { 0.9 * k };
-                    v + (d * m).clamp(-0.25, 0.25)
-                })
-                .collect()
-        });
+    // These three only change how light a pixel is, so one follows the other on luma alone.
+    let (k, texture) = (part(a, "clarity"), part(a, "texture"));
+    let sharpen = part(a, "sharpen").max(0.0) * 1.2;
+    if (k, texture, sharpen) == (0.0, 0.0, 0.0) {
+        return;
     }
-    let texture = a.more("texture");
-    if texture != 0.0 {
-        let k = (texture / 100.0) as f32;
-        on_luma(img, w, h, |l| {
-            let base = low_pass(l, w, h, 1.0 / 400.0, false);
-            l.iter()
-                .zip(&base)
-                .map(|(&v, &b)| v + (v - b) * if k > 0.0 { 1.5 * k } else { 0.9 * k })
-                .collect()
-        });
-    }
-    let sharpen = a.more("sharpen");
-    if sharpen > 0.0 {
-        let k = (sharpen / 100.0) as f32 * 1.2;
-        let sigma = (a.more("sharpenRadius") as f32 * scale).max(0.5);
-        let detail = (a.more("sharpenDetail") / 100.0) as f32;
-        let masking = (a.more("sharpenMasking") / 100.0) as f32;
-        on_luma(img, w, h, |l| {
-            let blur = gauss(l, w, h, sigma);
-            let edges = (masking > 0.0).then(|| edge_mask(&blur, w, h, masking));
-            l.par_iter()
-                .zip(&blur)
-                .enumerate()
-                .map(|(i, (&v, &b))| {
-                    let d = v - b;
-                    // Low Detail damps big differences (halos), high Detail keeps them.
-                    let d = d / (1.0 + d.abs() * (1.0 - detail) * 25.0);
-                    let m = edges.as_ref().map_or(1.0, |e| e[i]);
-                    v + k * d * m
-                })
-                .collect()
-        });
-    }
+    on_luma(img, w, |l| {
+        let mut l = std::borrow::Cow::Borrowed(l);
+        if k != 0.0 {
+            let base = low_pass(&l, w, h, 1.0 / 40.0, true);
+            l = each(w, [&l, &base], |[v, b]| {
+                // Midtones most, as in Lightroom; strong positive Clarity is capped per
+                // pixel so edges don't ring.
+                let m = (4.0 * v * (1.0 - v)).clamp(0.25, 1.0);
+                let d = (v - b) * if k > 0.0 { 1.2 * k } else { 0.9 * k };
+                v + (d * m).clamp(-0.25, 0.25)
+            })
+            .into();
+        }
+        if texture != 0.0 {
+            let base = low_pass(&l, w, h, 1.0 / 400.0, false);
+            let k = texture * if texture > 0.0 { 1.5 } else { 0.9 };
+            l = each(w, [&l, &base], |[v, b]| v + (v - b) * k).into();
+        }
+        if sharpen > 0.0 {
+            let blur = gauss(&l, w, h, (a.more("sharpenRadius") as f32 * scale).max(0.5));
+            let detail = part(a, "sharpenDetail");
+            // Low Detail damps big differences (halos), high Detail keeps them.
+            let more = |v: f32, b: f32| {
+                let d = v - b;
+                sharpen * d / (1.0 + d.abs() * (1.0 - detail) * 25.0)
+            };
+            let masking = part(a, "sharpenMasking");
+            l = if masking > 0.0 {
+                let edges = edge_mask(&blur, w, h, masking);
+                each(w, [&l, &blur, &edges], |[v, b, m]| v + more(v, b) * m)
+            } else {
+                each(w, [&l, &blur], |[v, b]| v + more(v, b))
+            }
+            .into();
+        }
+        l.into_owned()
+    });
+}
+
+/// A slider that runs to 100, as 0..1.
+fn part(a: &Adjust, slider: &str) -> f32 {
+    (a.more(slider) / 100.0) as f32
 }
 
 /// True when [`post_crop`] has work.
@@ -299,19 +296,22 @@ fn hash(x: i32, y: i32) -> f32 {
 }
 
 /// Run `f` on the image's luma and move every channel by the change, so colour stays.
-fn on_luma(img: &mut [f32], w: usize, h: usize, f: impl FnOnce(&[f32]) -> Vec<f32>) {
-    let l: Vec<f32> = img
-        .par_chunks(3)
-        .map(|p| LUMA[0] * p[0] + LUMA[1] * p[1] + LUMA[2] * p[2])
-        .collect();
-    debug_assert_eq!(l.len(), w * h);
-    let out = f(&l);
-    img.par_chunks_mut(3)
-        .zip(l.par_iter().zip(&out))
-        .for_each(|(p, (&before, &after))| {
-            let d = after - before;
-            for v in p {
-                *v += d;
+fn on_luma(img: &mut [f32], w: usize, f: impl FnOnce(&[f32]) -> Vec<f32>) {
+    let mut was = vec![0f32; img.len() / 3];
+    was.par_chunks_mut(w)
+        .zip(img.par_chunks(w * 3))
+        .for_each(|(l, px)| {
+            for (l, p) in l.iter_mut().zip(px.as_chunks::<3>().0) {
+                *l = LUMA[0] * p[0] + LUMA[1] * p[1] + LUMA[2] * p[2];
+            }
+        });
+    let now = f(&was);
+    img.par_chunks_mut(w * 3)
+        .zip(was.par_chunks(w).zip(now.par_chunks(w)))
+        .for_each(|(px, (was, now))| {
+            let light = was.iter().zip(now);
+            for (p, (was, now)) in px.as_chunks_mut::<3>().0.iter_mut().zip(light) {
+                *p = p.map(|v| v + (now - was));
             }
         });
 }
@@ -351,36 +351,72 @@ pub fn gauss(src: &[f32], w: usize, h: usize, sigma: f32) -> Vec<f32> {
         let r = ((sigma * sigma * 4.0 + 1.0).sqrt() / 2.0).round().max(1.0) as usize;
         return box_blur(&box_blur(&box_blur(src, w, h, r), w, h, r), w, h, r);
     }
-    let rad = (sigma * 3.0).ceil() as isize;
-    let mut k: Vec<f32> = (-rad..=rad)
-        .map(|i| (-(i * i) as f32 / (2.0 * sigma * sigma)).exp())
-        .collect();
-    let s: f32 = k.iter().sum();
-    k.iter_mut().for_each(|v| *v /= s);
+    let k = Kernel::new(sigma);
     let mut tmp = vec![0f32; w * h];
-    tmp.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
-        let line = &src[y * w..(y + 1) * w];
-        for (x, o) in row.iter_mut().enumerate() {
-            let mut acc = 0.0;
-            for (j, &kv) in k.iter().enumerate() {
-                let p = (x as isize + j as isize - rad).clamp(0, w as isize - 1) as usize;
-                acc += line[p] * kv;
-            }
-            *o = acc;
-        }
-    });
+    tmp.par_chunks_mut(w)
+        .zip(src.par_chunks(w))
+        .for_each(|(row, line)| k.along(line, row));
     let mut out = vec![0f32; w * h];
     out.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
-        for (x, o) in row.iter_mut().enumerate() {
-            let mut acc = 0.0;
-            for (j, &kv) in k.iter().enumerate() {
-                let p = (y as isize + j as isize - rad).clamp(0, h as isize - 1) as usize;
-                acc += tmp[p * w + x] * kv;
-            }
-            *o = acc;
-        }
+        k.across(
+            |dy| &tmp[(y as isize + dy).clamp(0, h as isize - 1) as usize * w..][..w],
+            row,
+        )
     });
     out
+}
+
+/// A narrow Gaussian, a row at a time: [`Kernel::along`] each row, then [`Kernel::across`]
+/// the rows that gives. Edges repeat.
+pub(crate) struct Kernel(Vec<f32>);
+
+impl Kernel {
+    pub fn new(sigma: f32) -> Self {
+        let reach = (sigma * 3.0).ceil() as isize;
+        let k: Vec<f32> = (-reach..=reach)
+            .map(|i| (-(i * i) as f32 / (2.0 * sigma * sigma)).exp())
+            .collect();
+        let sum: f32 = k.iter().sum();
+        Kernel(k.into_iter().map(|v| v / sum).collect())
+    }
+
+    /// How many pixels it sees either side.
+    pub fn reach(&self) -> usize {
+        self.0.len() / 2
+    }
+
+    /// Each weight with how far off its pixel is.
+    fn weights(&self) -> impl Iterator<Item = (isize, f32)> + '_ {
+        (-(self.reach() as isize)..).zip(self.0.iter().copied())
+    }
+
+    pub fn along(&self, line: &[f32], out: &mut [f32]) {
+        out.fill(0.0);
+        let last = line.len() - 1;
+        for (d, k) in self.weights() {
+            let off = d.unsigned_abs().min(last + 1);
+            let (edge, from, to) = match d < 0 {
+                true => (line[0], &line[..last + 1 - off], off),
+                false => (line[last], &line[off..], 0),
+            };
+            let inside = to..to + from.len();
+            for (o, v) in out[inside.clone()].iter_mut().zip(from) {
+                *o += v * k;
+            }
+            out[..inside.start].iter_mut().for_each(|o| *o += edge * k);
+            out[inside.end..].iter_mut().for_each(|o| *o += edge * k);
+        }
+    }
+
+    /// `row(d)` is the row `d` below this one.
+    pub fn across<'a>(&self, row: impl Fn(isize) -> &'a [f32], out: &mut [f32]) {
+        out.fill(0.0);
+        for (d, k) in self.weights() {
+            for (o, v) in out.iter_mut().zip(row(d)) {
+                *o += v * k;
+            }
+        }
+    }
 }
 
 /// 0..1 per pixel: 1 on edges, 0 on flat areas, the threshold rising with `masking`

@@ -20,6 +20,7 @@ pub mod apply_preview;
 pub mod auto;
 pub mod board;
 pub mod bursts;
+pub mod carry;
 pub mod color;
 pub mod commands;
 pub mod compute;
@@ -34,11 +35,13 @@ pub mod denoise;
 mod detail;
 pub mod develop;
 pub mod disk_compression;
+mod dng;
 pub mod edit_check;
 pub mod edit_head;
 pub mod effects;
 pub mod exemplars;
 pub mod export;
+mod file_lock;
 pub mod fill;
 pub mod fit;
 pub mod framing;
@@ -76,6 +79,7 @@ pub mod progress;
 pub mod providers;
 pub mod quick_fixes;
 pub mod rawcheck;
+mod recent;
 pub mod recipe;
 pub mod render;
 pub mod shoot_look;
@@ -102,6 +106,7 @@ pub const VERSION: &str = match option_env!("ARGUS_RELEASE_VERSION") {
     None => concat!(env!("CARGO_PKG_VERSION"), "-dev"),
 };
 
+use std::borrow::Cow;
 use std::path::Path;
 
 pub use preview::{
@@ -209,6 +214,10 @@ pub struct RawPhoto {
     pub wb: [f32; 3],
     /// Camera matrix: XYZ(D65-ish) -> camera RGB (3x3).
     pub xyz_to_cam: [[f32; 3]; 3],
+    /// The same for tungsten light, if known.
+    pub tungsten: Option<[[f32; 3]; 3]>,
+    /// Stops the file says its camera counts on (a DNG's BaselineExposure).
+    pub exposure: Option<f32>,
     pub orientation: Orientation,
     /// The lens corrections the camera wrote into the file ([`lens`]), if any.
     pub lens: Option<std::sync::Arc<lens::Profile>>,
@@ -231,9 +240,10 @@ impl RawPhoto {
     /// What turns this RAW's numbers into colours.
     pub fn camera(&self) -> develop::Camera {
         develop::Camera {
-            model: self.model.clone(),
             wb: self.wb,
             xyz_to_cam: self.xyz_to_cam,
+            tungsten: self.tungsten,
+            exposure: self.exposure,
         }
     }
 }
@@ -314,7 +324,9 @@ pub fn raw_size(path: &Path, data: &[u8]) -> Result<(usize, usize, Orientation)>
 /// Decode a RAW file with rawler.
 pub fn decode(path: &Path) -> Result<RawPhoto> {
     rawcheck::check(path)?;
-    let mut img = rawler::decode_file(path).map_err(|e| {
+    let file = rawler::rawsource::RawSource::new(path)
+        .map_err(|e| Error(format!("read {}: {e}", path.display())))?;
+    let mut img = rawler::decode(&file, &Default::default()).map_err(|e| {
         // An empty file or one that only ends in .ARW: rawler's "No decoder found, model ''"
         // says nothing to a person.
         if e.to_string().contains("No decoder found") {
@@ -367,10 +379,11 @@ pub fn decode(path: &Path) -> Result<RawPhoto> {
     .find_map(|i| img.color_matrix.get(i))
     .or_else(|| img.color_matrix.values().next())
     .filter(|m| m.len() >= 9);
+    let rows = |m: &Vec<f32>| std::array::from_fn(|i| std::array::from_fn(|j| m[i * 3 + j]));
+    let tungsten = img.color_matrix.get(&Illuminant::A);
+    let tungsten = tungsten.filter(|m| m.len() >= 9).map(rows);
     if let Some(m) = flat {
-        for (i, row) in xyz_to_cam.iter_mut().enumerate() {
-            row.copy_from_slice(&m[i * 3..i * 3 + 3]);
-        }
+        xyz_to_cam = rows(m);
     } else {
         for (i, row) in xyz_to_cam.iter_mut().enumerate() {
             row.copy_from_slice(&img.xyz_to_cam[i]);
@@ -395,10 +408,11 @@ pub fn decode(path: &Path) -> Result<RawPhoto> {
     if xyz_to_cam.iter().flatten().all(|v| *v == 0.0) {
         return Err(Error("Argus doesn't know this camera's colours yet".into()));
     }
-    let wb = if img.wb_coeffs[0].is_nan() || img.wb_coeffs[0] <= 0.0 {
-        [1.0, 1.0, 1.0]
+    let [r, g, b, _] = img.wb_coeffs;
+    let wb = if [r, g, b].iter().all(|v| v.is_finite() && *v > 0.0) {
+        [r, g, b]
     } else {
-        [img.wb_coeffs[0], img.wb_coeffs[1], img.wb_coeffs[2]]
+        [1.0, 1.0, 1.0]
     };
     use rawler::Orientation as O;
     // rawler 0.8 reports Normal for every Sony ARW; the file's own TIFF tag is authoritative.
@@ -411,6 +425,7 @@ pub fn decode(path: &Path) -> Result<RawPhoto> {
             _ => Orientation::Normal,
         },
     };
+    let asks = dng::asks(&file);
     Ok(RawPhoto {
         make: img.clean_make.clone(),
         model: img.clean_model.clone(),
@@ -423,8 +438,13 @@ pub fn decode(path: &Path) -> Result<RawPhoto> {
         white: img.whitelevel.as_bayer_array(),
         wb,
         xyz_to_cam,
+        tungsten,
         orientation,
-        lens: lens::read(path).map(std::sync::Arc::new),
+        exposure: asks.exposure,
+        lens: asks
+            .lens
+            .or_else(|| lens::read(path))
+            .map(std::sync::Arc::new),
         process: develop::Process::New,
     })
 }
@@ -437,7 +457,7 @@ pub fn develop(raw: &RawPhoto, opts: &DevelopOptions) -> RgbImage {
     use pipeline::*;
     use rayon::prelude::*;
     if let Some(d) = opts.long_edge.and_then(|t| Demosaiced::new(raw, t)) {
-        return d.finish_in(
+        return d.finish_once(
             &opts.look,
             &opts.recipe,
             opts.analysis.as_deref(),
@@ -448,20 +468,7 @@ pub fn develop(raw: &RawPhoto, opts: &DevelopOptions) -> RgbImage {
     let adjust = opts.recipe.render_adjust();
     if opts.recipe.needs_masks() || effects::active(&adjust) || raw.process.is_new() {
         // Masks and neighbourhood effects need the whole image at once.
-        let mut rgb = demosaic_bilinear(&normalize_white_balance(raw), cw, ch, raw.cfa);
-        raw.process.quiet(&mut rgb, cw, ch, true);
-        let d = Demosaiced {
-            width: cw,
-            height: ch,
-            rgb,
-            camera: raw.camera(),
-            thumb: std::sync::Arc::new(develop::thumb_of_raw(raw)),
-            window: develop::WHOLE,
-            orientation: raw.orientation,
-            scale: 1.0,
-            lens: lens::Lens::new(raw.lens.clone()),
-        };
-        return d.finish_in(
+        return Demosaiced::full(raw).finish_once(
             &opts.look,
             &opts.recipe,
             opts.analysis.as_deref(),
@@ -517,6 +524,7 @@ pub fn develop(raw: &RawPhoto, opts: &DevelopOptions) -> RgbImage {
 /// demosaiced and resized, not yet coloured or toned. A Recipe only touches the later
 /// stages, so [`Demosaiced::finish`] can re-render an edit without decoding the RAW again
 /// (the Edit screen's sliders; see [`render::render_photo`]).
+#[derive(Clone)]
 pub struct Demosaiced {
     pub width: usize,
     pub height: usize,
@@ -567,6 +575,25 @@ impl Demosaiced {
         })
     }
 
+    /// Stages 1-3 at full size.
+    pub fn full(raw: &RawPhoto) -> Self {
+        use pipeline::*;
+        let (width, height) = raw.crop_size();
+        let mut rgb = demosaic_bilinear(&normalize_white_balance(raw), width, height, raw.cfa);
+        raw.process.quiet(&mut rgb, width, height, true);
+        Self {
+            width,
+            height,
+            rgb,
+            camera: raw.camera(),
+            thumb: std::sync::Arc::new(develop::thumb_of_raw(raw)),
+            window: develop::WHOLE,
+            orientation: raw.orientation,
+            scale: 1.0,
+            lens: lens::Lens::new(raw.lens.clone()),
+        }
+    }
+
     /// This image at a smaller long edge (area-averaged), or None when it is no bigger. The
     /// Edit screen's drag previews come from the cached 1536 px image this way instead of a
     /// second RAW decode.
@@ -585,7 +612,7 @@ impl Demosaiced {
             thumb: self.thumb.clone(),
             window: self.window,
             orientation: self.orientation,
-            lens: self.lens.fresh(),
+            lens: self.lens.clone(),
         })
     }
 
@@ -610,13 +637,40 @@ impl Demosaiced {
         analysis: Option<&masks::Analysis>,
         primaries: pipeline::Primaries,
     ) -> RgbImage {
-        use pipeline::*;
-        let adjust = recipe.render_adjust();
         // Lens corrections first, on the frame as the sensor saw it.
+        let (w, h) = (self.width, self.height);
         let corrected = self
             .lens
-            .corrected(&self.rgb, self.width, self.height, &adjust);
-        let base: &[f32] = corrected.as_deref().map_or(&self.rgb, |v| v);
+            .corrected(&self.rgb, w, h, &recipe.render_adjust());
+        let base = corrected.as_deref().unwrap_or(&self.rgb);
+        self.draw(base.into(), look, recipe, analysis, primaries)
+    }
+
+    /// [`Demosaiced::finish_in`] for an image drawn once, which is worked on in place: a
+    /// 61 MP Export peaks at 1.2 GB (1.6 on macOS) where a copy at each step took 2 to 3.
+    pub fn finish_once(
+        mut self,
+        look: &pipeline::Look,
+        recipe: &recipe::Recipe,
+        analysis: Option<&masks::Analysis>,
+        primaries: pipeline::Primaries,
+    ) -> RgbImage {
+        let (rgb, w, h) = (std::mem::take(&mut self.rgb), self.width, self.height);
+        let base = self.lens.correct_once(rgb, w, h, &recipe.render_adjust());
+        self.draw(base.into(), look, recipe, analysis, primaries)
+    }
+
+    /// Stages 4-8 on `base`, this image's corrected pixels.
+    fn draw(
+        &self,
+        base: Cow<[f32]>,
+        look: &pipeline::Look,
+        recipe: &recipe::Recipe,
+        analysis: Option<&masks::Analysis>,
+        primaries: pipeline::Primaries,
+    ) -> RgbImage {
+        use pipeline::*;
+        let adjust = recipe.render_adjust();
         let scene = develop::Scene {
             camera: Some(self.camera.clone()),
             thumb: self.lens.corrected_thumb(&self.thumb, &adjust),
@@ -624,7 +678,7 @@ impl Demosaiced {
         };
         if recipe.needs_masks() {
             let (rgb, w, h) =
-                orient_pixels(base.to_vec(), self.width, self.height, self.orientation);
+                orient_pixels(base.into_owned(), self.width, self.height, self.orientation);
             let scene = scene.oriented(self.orientation);
             let render = local::Render {
                 scene: &scene,
@@ -652,7 +706,7 @@ impl Demosaiced {
 /// Stages 4-7 over a whole image, then the neighbourhood effects ([`effects::apply`]) when
 /// the Recipe has any, to 8-bit. `scale` is pixels per pixel of the original.
 fn finish_pixels(
-    rgb: &[f32],
+    rgb: Cow<[f32]>,
     w: usize,
     h: usize,
     fin: &develop::Engine,
@@ -661,11 +715,20 @@ fn finish_pixels(
 ) -> Vec<u8> {
     use rayon::prelude::*;
     if !effects::active(adjust) {
-        return fin.image8(rgb, w, h);
+        return fin.image8(&rgb, w, h);
     }
-    let mut enc = fin.image(rgb, w, h);
+    let mut enc = rgb.into_owned();
+    fin.image(&mut enc, w, h);
     effects::apply(&mut enc, w, h, adjust, scale);
-    enc.into_par_iter().map(pipeline::to8).collect()
+    let mut out = vec![0u8; enc.len()];
+    out.par_chunks_mut(w * 3)
+        .zip(enc.par_chunks(w * 3))
+        .for_each(|(o, v)| {
+            o.iter_mut()
+                .zip(v)
+                .for_each(|(o, v)| *o = pipeline::to8(*v))
+        });
+    out
 }
 
 /// Linear sRGB f32 image (before exposure, tone and saturation), oriented upright.
@@ -774,7 +837,7 @@ pub(crate) fn develop_rgb8_in(
     RgbImage {
         width: img.width,
         height: img.height,
-        data: finish_pixels(&lin, img.width, img.height, &fin, &adjust, scale),
+        data: finish_pixels(lin.into(), img.width, img.height, &fin, &adjust, scale),
     }
 }
 

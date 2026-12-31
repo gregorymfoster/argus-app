@@ -46,67 +46,100 @@ pub fn box_blur(src: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
     if r == 0 {
         return src.to_vec();
     }
-    let mut tmp = vec![0f32; w * h];
-    tmp.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
-        blur_line(&src[y * w..(y + 1) * w], row, r);
-    });
-    // Vertical pass on the transpose keeps memory access sequential.
-    let t = transpose(&tmp, w, h);
-    let mut tv = vec![0f32; w * h];
-    tv.par_chunks_mut(h).enumerate().for_each(|(x, col)| {
-        blur_line(&t[x * h..(x + 1) * h], col, r);
-    });
-    transpose(&tv, h, w)
-}
-
-fn blur_line(src: &[f32], out: &mut [f32], r: usize) {
-    let n = src.len();
-    let mut prefix = Vec::with_capacity(n + 1);
-    let mut acc = 0f64;
-    prefix.push(0f64);
-    for &v in src {
-        acc += v as f64;
-        prefix.push(acc);
-    }
-    for (i, o) in out.iter_mut().enumerate() {
-        let a = i.saturating_sub(r);
-        let b = (i + r + 1).min(n);
-        *o = ((prefix[b] - prefix[a]) / (b - a) as f64) as f32;
-    }
-}
-
-fn transpose(src: &[f32], w: usize, h: usize) -> Vec<f32> {
+    let mut across = vec![0f32; w * h];
+    across
+        .par_chunks_mut(w)
+        .zip(src.par_chunks(w))
+        .for_each_init(Vec::new, |prefix, (out, row)| {
+            blur_line(row, out, r, prefix)
+        });
+    // Down the image a whole row at a time, which a CPU does several pixels at once.
+    let row = |y: usize| &across[y * w..][..w];
+    let strip = (4 * r).max(32);
     let mut out = vec![0f32; w * h];
-    out.par_chunks_mut(h).enumerate().for_each(|(x, col)| {
-        for (y, o) in col.iter_mut().enumerate() {
-            *o = src[y * w + x];
-        }
-    });
+    out.par_chunks_mut(w * strip)
+        .enumerate()
+        .for_each(|(i, rows)| {
+            let top = i * strip;
+            let mut sum = vec![0f64; w];
+            for y in top.saturating_sub(r)..(top + r).min(h) {
+                add(&mut sum, row(y), 1.0);
+            }
+            for (y, out) in (top..).zip(rows.chunks_mut(w)) {
+                if y + r < h {
+                    add(&mut sum, row(y + r), 1.0);
+                }
+                if y > top && y > r {
+                    add(&mut sum, row(y - r - 1), -1.0);
+                }
+                let size = ((y + r + 1).min(h) - y.saturating_sub(r)) as f64;
+                for (o, s) in out.iter_mut().zip(&sum) {
+                    *o = (s / size) as f32;
+                }
+            }
+        });
     out
+}
+
+fn add(sum: &mut [f64], row: &[f32], sign: f64) {
+    for (s, v) in sum.iter_mut().zip(row) {
+        *s += *v as f64 * sign;
+    }
+}
+
+fn blur_line(src: &[f32], out: &mut [f32], r: usize, prefix: &mut Vec<f64>) {
+    let n = src.len();
+    prefix.clear();
+    prefix.push(0.0);
+    prefix.extend(src.iter().scan(0f64, |acc, &v| {
+        *acc += v as f64;
+        Some(*acc)
+    }));
+    let mean = |a: usize, b: usize| ((prefix[b] - prefix[a]) / (b - a) as f64) as f32;
+    // Most of a line has its whole box inside.
+    let whole = r.min(n)..n.saturating_sub(r).max(r.min(n));
+    let size = (2 * r + 1) as f64;
+    let ends = prefix.get(2 * r + 1..).unwrap_or(&[]);
+    for ((o, a), b) in out[whole.clone()].iter_mut().zip(prefix.iter()).zip(ends) {
+        *o = ((b - a) / size) as f32;
+    }
+    for i in (0..whole.start).chain(whole.end..n) {
+        out[i] = mean(i.saturating_sub(r), (i + r + 1).min(n));
+    }
 }
 
 /// He et al.'s guided filter: smooths `p` while snapping its edges to the edges of
 /// `guide` (both w x h). `eps` sets how strong a guide edge must be to be kept.
 pub fn guided_filter(guide: &[f32], p: &[f32], w: usize, h: usize, r: usize, eps: f32) -> Vec<f32> {
-    let mul = |a: &[f32], b: &[f32]| a.par_iter().zip(b).map(|(x, y)| x * y).collect::<Vec<_>>();
-    let mean_i = box_blur(guide, w, h, r);
-    let mean_p = box_blur(p, w, h, r);
-    let corr_ii = box_blur(&mul(guide, guide), w, h, r);
-    let corr_ip = box_blur(&mul(guide, p), w, h, r);
-    let (a, b): (Vec<f32>, Vec<f32>) = (0..w * h)
-        .into_par_iter()
-        .map(|i| {
-            let var = corr_ii[i] - mean_i[i] * mean_i[i];
-            let cov = corr_ip[i] - mean_i[i] * mean_p[i];
-            let a = cov / (var + eps);
-            (a, mean_p[i] - a * mean_i[i])
-        })
-        .unzip();
-    let (ma, mb) = (box_blur(&a, w, h, r), box_blur(&b, w, h, r));
-    (0..w * h)
-        .into_par_iter()
-        .map(|i| ma[i] * guide[i] + mb[i])
-        .collect()
+    let blur = |v: &[f32]| box_blur(v, w, h, r);
+    let mul = |a: &[f32], b: &[f32]| blur(&each(w, [a, b], |[x, y]| x * y));
+    let (mean_i, corr_ii) = (blur(guide), mul(guide, guide));
+    // An image that guides itself (Clarity, Noise reduction) has the other two already.
+    let other = (!std::ptr::eq(guide, p)).then(|| (blur(p), mul(guide, p)));
+    let (mean_p, corr_ip) = other.as_ref().map_or((&mean_i, &corr_ii), |(m, c)| (m, c));
+    let slope = each(w, [&mean_i, &corr_ii, mean_p, corr_ip], |[i, ii, p, ip]| {
+        (ip - i * p) / (ii - i * i + eps)
+    });
+    let offset = each(w, [&slope, &mean_i, mean_p], |[a, i, p]| p - a * i);
+    each(w, [&blur(&slope), guide, &blur(&offset)], |[a, i, b]| {
+        a * i + b
+    })
+}
+
+/// `f` of each pixel's values in several planes, a row at a time on every core.
+pub(crate) fn each<const N: usize>(
+    w: usize,
+    planes: [&[f32]; N],
+    f: impl Fn([f32; N]) -> f32 + Sync,
+) -> Vec<f32> {
+    let mut out = vec![0f32; planes[0].len()];
+    out.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+        let rows = planes.map(|p| &p[y * w..][..row.len()]);
+        for (x, o) in row.iter_mut().enumerate() {
+            *o = f(rows.map(|r| r[x]));
+        }
+    });
+    out
 }
 
 /// Largest edge refinement runs at; bigger renders refine at this size and upsample, which
@@ -161,6 +194,38 @@ mod tests {
             .collect();
         let b = box_blur(&step, w, h, 1);
         assert!((b[3] - 1.0 / 3.0).abs() < 1e-6 && (b[4] - 2.0 / 3.0).abs() < 1e-6);
+    }
+
+    /// Against a plain sum, with boxes smaller and larger than the image and than a strip.
+    #[test]
+    fn box_blur_is_the_mean_of_the_box() {
+        let (w, h) = (90, 70);
+        let src: Vec<f32> = (0..w * h).map(|i| (i * 7919 % 1000) as f32 / 1e3).collect();
+        for r in [1, 4, 20, 40, 69, 200] {
+            let b = box_blur(&src, w, h, r);
+            for (x, y) in [(0, 0), (89, 69), (45, 31), (45, 32), (3, 64), (70, 5)] {
+                let (xs, ys) = (box_range(x, r, w), box_range(y, r, h));
+                let n = (xs.len() * ys.len()) as f64;
+                let sum: f64 = ys
+                    .flat_map(|y| xs.clone().map(move |x| (x, y)))
+                    .map(|(x, y)| src[y * w + x] as f64)
+                    .sum();
+                let off = (b[y * w + x] as f64 - sum / n).abs();
+                assert!(off < 1e-6, "r {r} at {x}, {y}: off by {off}");
+            }
+        }
+    }
+
+    fn box_range(at: usize, r: usize, n: usize) -> std::ops::Range<usize> {
+        at.saturating_sub(r)..(at + r + 1).min(n)
+    }
+
+    #[test]
+    fn an_image_that_guides_itself_takes_the_short_way_to_the_same_result() {
+        let (w, h) = (40, 30);
+        let l: Vec<f32> = (0..w * h).map(|i| (i * 7919 % 1000) as f32 / 1e3).collect();
+        let long = guided_filter(&l, &l.clone(), w, h, 3, 0.02);
+        assert_eq!(guided_filter(&l, &l, w, h, 3, 0.02), long);
     }
 
     #[test]

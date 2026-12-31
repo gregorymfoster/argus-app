@@ -2,10 +2,9 @@
 //! `profile.json`. Its functions are written once here and once there; the engine test
 //! `develop::matches_the_fit` holds them together.
 
-use super::{lab, Camera};
-use crate::pipeline::invert33;
+use super::{lab, white::White, Camera};
+use crate::pipeline::{invert33, mul33};
 use serde::Deserialize;
-use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 /// Luminance of linear ProPhoto (its D50 Y row).
@@ -23,8 +22,7 @@ type ByHue = [[f32; 9]; 3];
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Profile {
-    /// Fitted cameras by model; any other uses its own XYZ matrix.
-    cameras: BTreeMap<String, Fitted>,
+    camera: Fitted,
     /// L* at evenly spaced stops from `curve_from` to `curve_to`.
     curve: Vec<f32>,
     curve_from: f32,
@@ -87,17 +85,51 @@ impl Range {
     }
 }
 
+/// The camera the profile was fitted on (Greg's A7R V), and what turns its numbers into colours.
 #[derive(Debug, Clone, Deserialize)]
 struct Fitted {
+    /// Its own matrices, as in [`Camera`].
+    xyz_to_cam: [[f32; 3]; 3],
+    tungsten: [[f32; 3]; 3],
     /// White-balanced camera RGB to linear ProPhoto.
     matrix: [[f32; 3]; 3],
     /// Added per unit of ln(red gain / blue gain) past `warmth_zero`: the camera sees colours
     /// differently under tungsten and daylight.
     warmth: [[f32; 3]; 3],
     warmth_zero: f32,
-    /// Stops this camera's files need to match the others.
+    /// Stops its files need.
     exposure: f32,
 }
+
+/// A camera's XYZ matrix in this light: the DNG specification's mix of its daylight (D65) and
+/// tungsten (illuminant A) matrices, in mireds.
+fn mixed(
+    daylight: &[[f32; 3]; 3],
+    tungsten: Option<&[[f32; 3]; 3]>,
+    light: White,
+) -> [[f32; 3]; 3] {
+    let t = ((light.mired - 153.75) / (350.14 - 153.75)).clamp(0.0, 1.0);
+    let lamp = tungsten.unwrap_or(daylight);
+    std::array::from_fn(|i| {
+        std::array::from_fn(|j| daylight[i][j] + (lamp[i][j] - daylight[i][j]) * t)
+    })
+}
+
+/// `m` with each row summing to 1, so grey stays grey.
+fn grey_to_grey(m: [[f32; 3]; 3]) -> [[f32; 3]; 3] {
+    m.map(|row| {
+        let s: f32 = row.iter().sum();
+        if s.abs() > 1e-6 {
+            row.map(|v| v / s)
+        } else {
+            row
+        }
+    })
+}
+
+/// BaselineExposure of the fitted camera as its curve has it: from shadows to highlights the
+/// fitted curve is the DNG SDK's default one moved by 0.13 to 0.22 stops, 0.2 at most points.
+const BASELINE: f32 = 0.2;
 
 fn sigmoid(v: f32) -> f32 {
     1.0 / (1.0 + (-v).exp())
@@ -118,31 +150,33 @@ impl Profile {
     }
 
     /// White-balanced camera RGB to linear ProPhoto, grey to grey, for a camera whose total
-    /// gains (as shot and the Recipe's) are `gains`.
+    /// gains (as shot and the Recipe's) are `gains`: first to what the fitted camera would
+    /// have seen in the same light, by both cameras' own matrices, then as that camera's.
+    ///
+    /// Fitted colours carry over: Greg's settings on 8 A7R II RAWs land 6.0 from his pictures
+    /// this way, 6.5 with a matrix fitted on those few, 8.1 with the camera's daylight matrix
+    /// alone (docs/research/lightroom-gap.md).
     pub fn camera_matrix(&self, camera: &Camera, gains: [f32; 3]) -> [[f32; 3]; 3] {
-        let mut m = match self.cameras.get(&camera.model) {
-            Some(c) => {
-                let w = (gains[0] / gains[2]).max(1e-3).ln() - c.warmth_zero;
-                std::array::from_fn(|i| {
-                    std::array::from_fn(|j| c.matrix[i][j] + c.warmth[i][j] * w)
-                })
-            }
-            None => {
-                let cam_to_xyz = invert33(&camera.xyz_to_cam);
-                crate::pipeline::mul33(&invert33(&lab::PROPHOTO_TO_XYZ), &cam_to_xyz)
-            }
-        };
-        for row in m.iter_mut() {
-            let s: f32 = row.iter().sum();
-            if s.abs() > 1e-6 {
-                *row = row.map(|v| v / s);
-            }
-        }
-        m
+        let c = &self.camera;
+        let light = White::of_gains(gains, &camera.xyz_to_cam);
+        let as_fitted = light.gains(&c.xyz_to_cam);
+        let w = (as_fitted[0] / as_fitted[2]).ln() - c.warmth_zero;
+        let fitted = grey_to_grey(std::array::from_fn(|i| {
+            std::array::from_fn(|j| c.matrix[i][j] + c.warmth[i][j] * w)
+        }));
+        // A camera with a daylight matrix alone is compared by daylight matrices.
+        let lamp = camera.tungsten.is_some().then_some(&c.tungsten);
+        let from = invert33(&mixed(&camera.xyz_to_cam, camera.tungsten.as_ref(), light));
+        let seen = mul33(&mixed(&c.xyz_to_cam, lamp, light), &from);
+        let same =
+            std::array::from_fn(|i| std::array::from_fn(|j| seen[i][j] * as_fitted[i] / gains[j]));
+        grey_to_grey(mul33(&fitted, &same))
     }
 
-    pub fn camera_exposure(&self, camera: &Camera) -> f32 {
-        self.cameras.get(&camera.model).map_or(0.0, |c| c.exposure)
+    /// Stops a RAW needs before any slider. A file that says so gets its own number, counted
+    /// from the fitted camera's.
+    pub fn exposure(&self, camera: &Camera) -> f32 {
+        self.camera.exposure + camera.exposure.map_or(0.0, |stops| stops - BASELINE)
     }
 
     /// Lightness (0..1 of L*) the profile gives a brightness in stops, no slider set.

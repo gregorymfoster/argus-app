@@ -69,12 +69,12 @@ const LIGHTS: &[(&str, f32, f32)] = &[
 
 /// How a Photo's Temp and Tint move its colours.
 pub enum Balance {
-    /// A RAW: the sliders move the light the camera balanced for ([`crate::develop`]).
+    /// The sliders move the light the picture was balanced for ([`crate::develop`]).
     Light {
         as_shot: White,
         xyz_to_cam: [[f32; 3]; 3],
     },
-    /// A JPEG: a flat push on the channels ([`crate::pipeline::wb_gains`]).
+    /// The rendering before today's: a flat push on the channels ([`crate::pipeline::wb_gains`]).
     Flat,
 }
 
@@ -86,8 +86,17 @@ impl Balance {
         }
     }
 
+    /// A picture that is already rendered, such as a JPEG: balanced for the screen's white.
+    pub fn of_picture() -> Self {
+        let (as_shot, xyz_to_cam) = White::of_screen();
+        Balance::Light {
+            as_shot,
+            xyz_to_cam,
+        }
+    }
+
     /// Temp and Tint for a named preset, as near as the sliders reach (100 Temp is 133
-    /// mireds: daylight to 3200 K). None on a JPEG, whose light is gone.
+    /// mireds: daylight to 3200 K). A JPEG has none: what the camera balanced for is gone.
     pub fn preset(&self, name: &str) -> Option<(f64, f64)> {
         let Balance::Light { as_shot, .. } = self else {
             return None;
@@ -101,7 +110,7 @@ impl Balance {
     }
 
     /// Temp and Tint a step closer to turning `rgb`, seen (linear) at `temp` and `tint`, grey.
-    fn toward_grey(&self, (temp, tint): (f64, f64), [r, g, b]: [f64; 3]) -> (f64, f64) {
+    pub(crate) fn toward_grey(&self, (temp, tint): (f64, f64), [r, g, b]: [f64; 3]) -> (f64, f64) {
         match self {
             Balance::Light {
                 as_shot,
@@ -258,6 +267,42 @@ mod tests {
         assert_eq!(Balance::Flat.preset("cloudy"), None);
     }
 
+    /// The same card in a JPEG, as it is drawn now: the click lands on grey instead of swinging
+    /// past it, and Auto goes a third of the way.
+    #[test]
+    fn a_jpegs_grey_is_found_on_todays_rendering() {
+        let card = |rgb: [u8; 3]| RgbImage {
+            width: 32,
+            height: 32,
+            data: rgb.repeat(32 * 32),
+        };
+        let cast = |img: &RgbImage| {
+            let [r, _, b] = mean_around(img, 0.5, 0.5);
+            (r / b).log2()
+        };
+        for lit in [[150, 128, 96], [104, 124, 150], [128, 140, 118]] {
+            let render = |temp: f64, tint: f64| {
+                let mut r = crate::recipe::Recipe::default();
+                (r.global.temp, r.global.tint) = (temp, tint);
+                Ok(crate::develop_rgb8(&card(lit), &r))
+            };
+            let (t, n) = neutral_at(0.5, 0.5, (0.0, 0.0), &Balance::of_picture(), render).unwrap();
+            let px = render(t, n).unwrap().data;
+            let spread = px[..3].iter().max().unwrap() - px[..3].iter().min().unwrap();
+            assert!(spread <= 4, "{lit:?} at {t} {n}: {:?}", &px[..3]);
+        }
+        // Auto on a cast too mild for its limits.
+        let render = |temp: f64, tint: f64| {
+            let mut r = crate::recipe::Recipe::default();
+            (r.global.temp, r.global.tint) = (temp, tint);
+            crate::develop_rgb8(&card([136, 128, 120]), &r)
+        };
+        let shot = render(0.0, 0.0);
+        let (t, n) = crate::auto::white_balance(&shot, &Balance::of_picture()).unwrap();
+        let left = cast(&render(t, n)) / cast(&shot);
+        assert!((0.5..0.8).contains(&left), "at {t} {n}: {left} left");
+    }
+
     /// A grey card under lamps, on a camera balanced for daylight, drawn by the RAW engine:
     /// one click finds the lamps.
     #[test]
@@ -279,9 +324,10 @@ mod tests {
             let card: [f32; 3] = std::array::from_fn(|c| 0.2 * wb[c] / grey[c]);
             let scene = Scene {
                 camera: Some(Camera {
-                    model: "ILCE-7RM5".into(),
                     wb,
                     xyz_to_cam: A7RV,
+                    tungsten: None,
+                    exposure: None,
                 }),
                 thumb: Thumb::of(&card.repeat(64), 8, 8),
                 window: WHOLE,

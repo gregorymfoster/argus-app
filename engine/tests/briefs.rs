@@ -87,11 +87,7 @@ fn a_shoot_goes_from_hand_over_to_chosen_checked_saved_and_undone() {
     let shown = &ids[..3];
     styles(&t, shown);
     let commit = json!({ "drafts": [{ "photo_ids": shown, "name": "Harbor" }], "apply": true });
-    ai(
-        &t,
-        "inspect_edit",
-        json!({ "photo_ids": shown, "edit": "Harbor" }),
-    );
+    crate::look(&t, shown, "Harbor");
     assert!(refused(&t, "commit_drafts", commit.clone()).contains("choose"));
     let asked = ai(
         &t,
@@ -138,11 +134,7 @@ fn a_shoot_goes_from_hand_over_to_chosen_checked_saved_and_undone() {
     );
 
     // The first three, checked, with a fix on one.
-    ai(
-        &t,
-        "inspect_edit",
-        json!({ "photo_ids": shown, "edit": "Harbor" }),
-    );
+    crate::look(&t, shown, "Harbor");
     let check = ai(
         &t,
         "ask_person",
@@ -166,11 +158,7 @@ fn a_shoot_goes_from_hand_over_to_chosen_checked_saved_and_undone() {
         "save_draft",
         json!({ "drafts": [{ "photo_ids": [ids[3]], "name": "Harbor", "note": "matched to the rest", "set": { "exposure": 0.5 } }] }),
     );
-    ai(
-        &t,
-        "inspect_edit",
-        json!({ "photo_ids": ids, "edit": "Harbor" }),
-    );
+    crate::look(&t, &ids[3..], "Harbor");
     ai(&t, "commit_drafts", all);
     let s = person(&t, "brief_status", json!({}));
     let p = &s["progress"];
@@ -186,7 +174,7 @@ fn a_shoot_goes_from_hand_over_to_chosen_checked_saved_and_undone() {
         .map(|s| s["text"].as_str().unwrap())
         .collect();
     assert_eq!(lines[0], "Saved the edits of 4 Photos");
-    assert_eq!(lines[1], "Checked 4 Photos at 100%: nothing to fix");
+    assert_eq!(lines[1], "Checked 1 Photo at 100%: nothing to fix");
     assert_eq!(lines[2], "w3: matched to the rest");
 
     let status = ai(&t, "agent_status", json!({}));
@@ -250,11 +238,7 @@ fn a_job_agreed_in_the_chat_shows_in_argus_too() {
         json!({ "photo_ids": ids, "choose_for_them": true }),
     );
     styles(&t, &ids);
-    ai(
-        &t,
-        "inspect_edit",
-        json!({ "photo_ids": ids, "edit": "Faded" }),
-    );
+    crate::look(&t, &ids, "Faded");
     let commit = json!({ "drafts": [{ "photo_ids": ids, "name": "Faded" }], "apply": true });
     ai(&t, "commit_drafts", commit);
     assert_eq!(
@@ -320,11 +304,7 @@ fn turning_down_every_style_asks_for_new_ones_before_anything_is_saved() {
     let (_tmp, t, ids) = library(2);
     hand_over(&t, BriefKind::Edit, &ids, "");
     styles(&t, &ids);
-    ai(
-        &t,
-        "inspect_edit",
-        json!({ "photo_ids": ids, "edit": "Harbor" }),
-    );
+    crate::look(&t, &ids, "Harbor");
     let commit = json!({ "drafts": [{ "photo_ids": ids, "name": "Harbor" }], "apply": true });
     let choose = |edits: Value, choice: Value| {
         let id = ai(

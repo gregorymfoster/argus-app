@@ -112,7 +112,7 @@ crop as fractions 0..1 of the straightened frame (x, y = top left). Leave the cr
 Presence: clarity, texture, dehaze -100..100. vignette -100..100 (- darkens the edges). Tone curve regions \
 curve.<highlights|lights|darks|shadows> -100..100. Color grading grading.<shadows|midtones|highlights>.hue 0..360 \
 and .sat 0..100 (cool shadows and warm highlights: shadows hue ~210, highlights hue ~45). With faces only: skin \
-0..100 (natural smoothing, keep it under 25), eyes 0..100, teeth 0..100. Local adjustments through the AI Masks: \
+0..100 (natural smoothing, keep it under 25), evenTone 0..100 (blotchy or red skin, keep it under 40), eyes 0..100, teeth 0..100. Local adjustments through the AI Masks: \
 local.<subject|background|sky|faces|skin|hair>.<any setting above> in the same units, added to the global value \
 where that Mask covers, e.g. local.subject.exposure 0.25 lifts the people, local.background.exposure -0.15 lets the \
 background fall off, local.sky.exposure -0.4 with local.sky.highlights -30 holds a bright sky, local.faces.shadows \

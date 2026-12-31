@@ -3,6 +3,7 @@
 //! of the AI work, and carries on from the Photo it reached.
 
 use super::*;
+use crate::file_lock::FileLock;
 use crate::library::{PauseNote, RunEnd, RunStatus};
 
 /// Queue a `resume_run` for every run whose process is gone, and for every Import paused
@@ -62,26 +63,30 @@ pub(crate) fn drive_export(
         lib.library_id()?,
         run.id
     ));
-    let lock = std::fs::File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&lock_path)
-        .map_err(|e| Error(e.to_string()))?;
-    lock.try_lock()
-        .map_err(|_| Error("Export already running".into()))?;
+    let _lock = FileLock::try_take(&lock_path)
+        .map_err(|e| Error(format!("{}: {e}", lock_path.display())))?
+        .ok_or_else(|| {
+            Error("This Export is already running. Use action status to see how far it is.".into())
+        })?;
     let status = lib.run(run.id)?.status;
     if !matches!(status, RunStatus::Running | RunStatus::Paused) {
         return Ok(json!({"skipped":status}));
     }
     // Ends the run and lets the Mac sleep on every exit, an error part way included.
     let live = lib.drive_run(run.id)?;
+    // A Queue job shows its own progress; an AI app's Export has only this.
+    let task = job
+        .is_none()
+        .then(|| crate::progress::Task::start("export", "Exporting", 0));
     let out = crate::tools::run_export(
         tools,
         run,
         &|done, total| {
             if let Some(job) = job {
                 let _ = lib.job_progress(job.id, done as i64, total as i64);
+            }
+            if let Some(task) = &task {
+                task.set(done, total);
             }
         },
         // Stopped from the Background work panel: what's whole stays, the rest is cleared.

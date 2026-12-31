@@ -557,7 +557,7 @@ export function Optics({ g, set }: { g: Adjust; set: SetGlobal }) {
     <Section id="optics" title="Optics" closed aside={<Note n={changed(g, [...DEFRINGE, ...LENS]) + (ca ? 1 : 0) + (profile !== start ? 1 : 0)} />}>
       <div className="dev-sub faint sub-head">Lens corrections</div>
       <Seg value={profile} onChange={setProfile} label="Lens corrections" className="lens-profile" items={LENS_PROFILE} />
-      <div className="dev-note faint">From the lens data Sony cameras write into each RAW.</div>
+      <div className="dev-note faint">From the lens data in the RAW. A DNG’s own corrections always run.</div>
       <label className="dev-check">
         <input type="checkbox" checked={ca} onChange={(e) => set(setIn(g, ['removeCA'], e.target.checked ? 1 : 0), e.target.checked ? 'Remove chromatic aberration' : 'Keep chromatic aberration')} />
         Remove chromatic aberration

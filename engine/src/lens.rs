@@ -9,7 +9,8 @@
 //!
 //! The Recipe's `lensCorrections` (in `global`, Lightroom's Optics panel) picks what runs:
 //! absent or "off" nothing, "camera" what the camera did to its JPEG, "on" every correction the
-//! file carries (Lightroom's Enable Profile Corrections). They run on the linear
+//! file carries (Lightroom's Enable Profile Corrections). A DNG's own corrections ([`crate::dng`])
+//! run whatever it says, as in Lightroom. They run on the linear
 //! demosaiced image before anything else, so Masks, crop and effects all see the
 //! corrected frame.
 
@@ -50,12 +51,18 @@ pub struct Profile {
     pub ca_blue: Vec<f32>,
     /// What the camera applied to its own JPEG.
     pub camera: Which,
+    /// The lens was designed around `camera`'s corrections, so they always run
+    /// ([`crate::dng`]).
+    pub built_in: bool,
 }
 
 /// The Recipe's choice, from `global.lensCorrections`. With none, nothing is corrected, as in
 /// all but 5 of Greg's 1,942 Lightroom edits since 2023 (the rendering before this one
 /// followed the camera).
 pub fn which(p: &Profile, a: &Adjust) -> Which {
+    if p.built_in {
+        return p.camera;
+    }
     match a.other.get("lensCorrections").and_then(Value::as_str) {
         Some("on") => Which::ALL,
         Some("camera") => p.camera,
@@ -157,6 +164,7 @@ pub fn parse(b: &[u8]) -> Option<Profile> {
             ca: flag(0x7034).is_some_and(|v| v != 0),
             distortion: flag(0x7036).is_some_and(|v| v & 1 == 1),
         },
+        built_in: false,
     })
 }
 
@@ -344,6 +352,13 @@ pub struct Lens {
     done: Mutex<Option<(Which, Arc<Vec<f32>>)>>,
 }
 
+/// The same corrections with nothing cached, for a copy of the image.
+impl Clone for Lens {
+    fn clone(&self) -> Self {
+        Lens::new(self.profile.clone())
+    }
+}
+
 impl Lens {
     pub fn new(profile: Option<Arc<Profile>>) -> Self {
         Lens {
@@ -352,12 +367,25 @@ impl Lens {
         }
     }
 
-    /// The same corrections with nothing cached, for a copy of the image.
-    pub fn fresh(&self) -> Self {
-        Lens::new(self.profile.clone())
+    /// What runs for `adjust`: its rendering, and the corrections it asks for.
+    fn steps(&self, adjust: &Adjust) -> (Process, Which) {
+        let asked = self.profile.as_ref().map(|p| which(p, adjust));
+        (Process::of(adjust), asked.unwrap_or_default())
     }
 
-    /// `rgb` corrected as `adjust` asks, or None when nothing applies.
+    /// `rgb` corrected as `adjust` asks, in place where nothing moves and with nothing kept:
+    /// for an image that is drawn once.
+    pub fn correct_once(&self, mut rgb: Vec<f32>, w: usize, h: usize, adjust: &Adjust) -> Vec<f32> {
+        let (process, which) = self.steps(adjust);
+        process.crisp(&mut rgb, w, h);
+        match self.profile.as_ref().filter(|_| which.any()) {
+            Some(p) => correct(&rgb, w, h, p, which),
+            None => rgb,
+        }
+    }
+
+    /// [`Lens::correct_once`] on a copy, kept for the next render of this image. None when
+    /// nothing applies.
     pub fn corrected(
         &self,
         rgb: &[f32],
@@ -365,9 +393,7 @@ impl Lens {
         h: usize,
         adjust: &Adjust,
     ) -> Option<Arc<Vec<f32>>> {
-        let profile = self.profile.as_ref();
-        let which = profile.map_or(Which::default(), |p| which(p, adjust));
-        let process = Process::of(adjust);
+        let (process, which) = self.steps(adjust);
         if !which.any() && !process.is_new() {
             return None;
         }
@@ -380,11 +406,7 @@ impl Lens {
         // in it can steal another render of this same image and block on this lock forever
         // (Greg's Apply look hung this way, 2026-11-02). Two renders may both correct; the
         // last one is kept.
-        let sharp = process.crisp(rgb, w, h);
-        let img = Arc::new(match profile.filter(|_| which.any()) {
-            Some(p) => correct(&sharp, w, h, p, which),
-            None => sharp.into_owned(),
-        });
+        let img = Arc::new(self.correct_once(rgb.to_vec(), w, h, adjust));
         *self.done.lock().unwrap() = Some((which, img.clone()));
         Some(img)
     }
@@ -430,6 +452,7 @@ mod tests {
             ca_red: vec![1.0; 16],
             ca_blue: vec![1.0; 16],
             camera: Which::ALL,
+            built_in: false,
         }
     }
 

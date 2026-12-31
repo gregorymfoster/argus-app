@@ -10,7 +10,7 @@ failures don't interleave. Exit code 1 if any failed. Used by `just check`: the 
 tests (~7 s, mostly the denoise model) overlap its integration tests (~27 s) instead of
 adding to them. See docs/agents/build-speed.md. Python 3.9+ stdlib only.
 """
-import atexit, json, os, shutil, subprocess, sys, threading, time
+import atexit, json, os, shutil, subprocess, sys, tempfile, threading, time
 
 
 def main(args):
@@ -23,13 +23,11 @@ def main(args):
     os.environ.setdefault("ARGUS_BUSY", "0")
     # Nor do they see the running app's model work: its Foreground markers live in the per-user
     # temp folder, and the Queue gate read them as "the model is busy" (just land on Greg's Mac
-    # while the app made Suggestions, 2026-11-07). Each run gets its own empty folder.
-    # The folder is removed when this script ends, if this script made it.
-    import tempfile
-    if "ARGUS_FOREGROUND_DIR" not in os.environ:
-        fg_dir = tempfile.mkdtemp(prefix="argus-test-fg-")
-        atexit.register(shutil.rmtree, fg_dir, ignore_errors=True)
-        os.environ["ARGUS_FOREGROUND_DIR"] = fg_dir
+    # while the app made Suggestions, 2026-11-07). Its turn at the model lives beside them, and
+    # so do the other test binaries' culls. Each binary gets its own empty folders, removed when
+    # this script ends.
+    markers = tempfile.mkdtemp(prefix="argus-test-markers-")
+    atexit.register(shutil.rmtree, markers, ignore_errors=True)
     build = subprocess.run(
         ["cargo", "test", *args, "--no-run", "--message-format=json-render-diagnostics"],
         stdout=subprocess.PIPE, text=True)
@@ -55,6 +53,8 @@ def main(args):
 
     def run(name, cmd, cwd):
         env = dict(os.environ)
+        for var in ("ARGUS_FOREGROUND_DIR", "ARGUS_MODEL_LOCK_DIR"):
+            env[var] = os.path.join(markers, name.replace("/", "-").replace(" ", "-"), var.lower())
         if cwd:
             env["CARGO_MANIFEST_DIR"] = cwd
             deps = os.path.dirname(cmd[0])

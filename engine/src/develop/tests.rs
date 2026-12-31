@@ -9,11 +9,18 @@ const A7RV: [[f32; 3]; 3] = [
     [-0.0429, 0.1282, 0.5774],
 ];
 
+const A7RV_LAMP: [[f32; 3]; 3] = [
+    [0.9185, -0.4857, 0.0505],
+    [-0.3651, 1.1061, 0.2982],
+    [-0.0161, 0.0698, 0.6769],
+];
+
 fn camera() -> Camera {
     Camera {
-        model: "ILCE-7RM5".into(),
         wb: [2.6, 1.0, 1.7],
         xyz_to_cam: A7RV,
+        tungsten: Some(A7RV_LAMP),
+        exposure: None,
     }
 }
 
@@ -67,16 +74,13 @@ fn matches_the_fit() {
         r["width"].as_u64().unwrap() as usize,
         r["height"].as_u64().unwrap() as usize,
     );
-    let m: Vec<Vec<f32>> = r["xyz_to_cam"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(floats)
-        .collect();
+    let matrix =
+        |v: &Value| -> [[f32; 3]; 3] { std::array::from_fn(|i| floats(&v[i]).try_into().unwrap()) };
     let camera = Camera {
-        model: r["camera"].as_str().unwrap().into(),
         wb: floats(&r["wb"]).try_into().unwrap(),
-        xyz_to_cam: std::array::from_fn(|i| m[i].clone().try_into().unwrap()),
+        xyz_to_cam: matrix(&r["xyz_to_cam"]),
+        tungsten: Some(matrix(&r["tungsten"])),
+        exposure: None,
     };
     let x = floats(&r["x"]);
     let adjust: Adjust = serde_json::from_value(r["sliders"].clone()).unwrap();
@@ -91,6 +95,54 @@ fn matches_the_fit() {
     // The table's grid is the only difference: about a level of 255, more where a strong
     // colour's weakest channel is nearly black.
     assert!(p95 < 0.008 && worst < 0.06, "p95 {p95}, worst {worst}");
+}
+
+/// Another camera whose filters are any mix of the fitted one's must show the same colours in
+/// every light: its own matrices say how to get there. Until 2026-12-31 a camera without a fit
+/// of its own used its daylight matrix alone, 8.1 from Greg's pictures where 6.0 was possible.
+#[test]
+fn another_camera_shows_the_colours_the_fitted_one_does() {
+    let mix = [[0.8, 0.15, 0.0], [0.1, 0.9, 0.05], [0.0, 0.2, 0.7]];
+    let through = |v: [f32; 3]| mix.map(|r| r[0] * v[0] + r[1] * v[1] + r[2] * v[2]);
+    for wb in [[2.6f32, 1.0, 1.7], [1.7, 1.0, 2.6], [1.4, 1.0, 3.4]] {
+        let a = Camera { wb, ..camera() };
+        let grey = through(wb.map(|v| 1.0 / v));
+        let b = Camera {
+            wb: grey.map(|v| grey[1] / v),
+            xyz_to_cam: mul33(&mix, &a.xyz_to_cam),
+            tungsten: a.tungsten.map(|m| mul33(&mix, &m)),
+            exposure: None,
+        };
+        let light = picture(48, 32);
+        let seen: Vec<f32> = light
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|v| {
+                let raw = through(std::array::from_fn(|i| v[i] / a.wb[i]));
+                std::array::from_fn::<f32, 3, _>(|i| raw[i] * b.wb[i] / grey[1])
+            })
+            .collect();
+        let (one, other) = (
+            render(
+                &scene(Some(a), &light, 48, 32),
+                &Adjust::default(),
+                &light,
+                48,
+                32,
+            ),
+            render(
+                &scene(Some(b), &seen, 48, 32),
+                &Adjust::default(),
+                &seen,
+                48,
+                32,
+            ),
+        );
+        let off = one.iter().zip(&other).map(|(a, b)| (a - b).abs());
+        let worst = off.fold(0.0, f32::max);
+        assert!(worst < 0.02, "wb {wb:?}: {worst}");
+    }
 }
 
 #[test]
@@ -275,5 +327,39 @@ fn log2_is_close_and_smooth_across_octaves() {
     for i in 0..4000 {
         let v = 2f32.powf(-14.0 + i as f32 * 0.005);
         assert!((tone::log2(v) - v.log2()).abs() < 4e-5, "{v}");
+    }
+}
+
+/// The table is most of a small render, so a drag on a light slider must not make it again,
+/// and a drag on a colour slider must.
+#[test]
+fn light_sliders_keep_the_colour_table() {
+    let table = |v: Value| {
+        let adjust: Adjust = serde_json::from_value(v).unwrap();
+        Colors::new(Profile::fitted(), true, &adjust, Primaries::Srgb)
+            .table
+            .unwrap()
+    };
+    let at_rest = table(serde_json::json!({ "vibrance": 3 }));
+    for light in [
+        "exposure",
+        "contrast",
+        "highlights",
+        "shadows",
+        "whites",
+        "blacks",
+        "temp",
+        "tint",
+        "clarity",
+    ] {
+        let moved = table(serde_json::json!({ "vibrance": 3, light: 20 }));
+        assert!(Arc::ptr_eq(&at_rest, &moved), "{light}");
+    }
+    for colour in [
+        serde_json::json!({ "vibrance": 4 }),
+        serde_json::json!({ "vibrance": 3, "saturation": 5 }),
+        serde_json::json!({ "vibrance": 3, "hsl": { "orange": { "hue": 5 } } }),
+    ] {
+        assert!(!Arc::ptr_eq(&at_rest, &table(colour)));
     }
 }

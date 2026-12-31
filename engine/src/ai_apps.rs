@@ -6,7 +6,8 @@
 //! Claude takes a desktop extension (`.mcpb`, a zip with a manifest) that its own window
 //! asks the person to install. Extensions a person adds don't update themselves, so ours
 //! only starts the helper inside Argus.app and never needs to. The ChatGPT app reads
-//! `~/.codex/config.toml`, which it shares with Codex.
+//! `~/.codex/config.toml`, which it shares with Codex, and offers what's there in its Codex
+//! and Work chats only (openai/codex #38162, still open 2026-12-30).
 
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -142,7 +143,9 @@ impl Places {
                     // A dotfiles link stays a link.
                     replace(&file.canonicalize().unwrap_or(file.clone()), new.as_bytes())?;
                 }
-                Ok(json!({ "file": file, "next": "Quit ChatGPT and open it again." }))
+                Ok(
+                    json!({ "file": file, "next": "Quit ChatGPT and open it again. Argus works in its Codex and Work chats, not in a plain one." }),
+                )
             }
         }
     }

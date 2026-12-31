@@ -3,6 +3,7 @@
 //! replacement for it: a dark, moody frame or a shallow-focus portrait can still win.
 
 use image::RgbImage;
+use rayon::prelude::*;
 use serde::Serialize;
 
 #[derive(Debug, Clone, Copy, Default, Serialize, serde::Deserialize, PartialEq)]
@@ -190,32 +191,42 @@ impl Light {
     }
 }
 
-/// Measure a render's [`Light`]. One pass over the pixels.
+/// Measure a render's [`Light`]. One pass over the pixels, on every core.
 pub fn light(img: &crate::RgbImage) -> Light {
     let px = img.data.as_chunks::<3>().0;
     let n = px.len();
     if n == 0 {
         return Light::default();
     }
-    let mut hist = [0u32; 256];
-    let (mut clipped, mut sum) = (0u32, 0f64);
-    let mut mid = [0f64; 3];
-    let mut mids = 0u32;
-    for p in px {
-        let l =
-            (0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32).round() as usize;
-        hist[l.min(255)] += 1;
-        sum += l as f64;
-        if p.iter().any(|&c| c >= 253) {
-            clipped += 1;
-        }
-        if (64..=192).contains(&l) {
-            for c in 0..3 {
-                mid[c] += p[c] as f64;
+    // Whole numbers, so the parts add up the same in any order.
+    let count = |px: &[[u8; 3]]| {
+        let (mut hist, mut clipped, mut mid) = ([0u32; 256], 0u32, [0u64; 3]);
+        for p in px {
+            let luma = 0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32;
+            let l = (luma + 0.5) as usize;
+            hist[l.min(255)] += 1;
+            clipped += u32::from(p.iter().any(|&c| c >= 253));
+            if (64..=192).contains(&l) {
+                (0..3).for_each(|c| mid[c] += p[c] as u64);
             }
-            mids += 1;
         }
-    }
+        (hist, clipped, mid)
+    };
+    let (hist, clipped, mid) = px
+        .par_chunks(1 << 16)
+        .map(count)
+        .reduce_with(|mut a, b| {
+            (0..256).for_each(|i| a.0[i] += b.0[i]);
+            (0..3).for_each(|c| a.2[c] += b.2[c]);
+            (a.0, a.1 + b.1, a.2)
+        })
+        .unwrap_or(([0; 256], 0, [0; 3]));
+    let sum: f64 = hist
+        .iter()
+        .enumerate()
+        .map(|(l, &h)| l as f64 * h as f64)
+        .sum();
+    let mids: u32 = hist[64..=192].iter().sum();
     let pct = |q: f64| {
         let want = (q * n as f64) as u32;
         let mut acc = 0;
@@ -232,7 +243,7 @@ pub fn light(img: &crate::RgbImage) -> Light {
         zones[(i * 5 / 256).min(4)] += h as f32;
     }
     let (warm, magenta) = if mids > 0 {
-        let [r, g, b] = mid.map(|v| v.max(1.0));
+        let [r, g, b] = mid.map(|v| (v as f64).max(1.0));
         ((r / b).log2() as f32, (((r + b) / 2.0) / g).log2() as f32)
     } else {
         (0.0, 0.0)

@@ -9,7 +9,7 @@ import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { toastFailure } from '@/lib/utils';
-import { connectAiApp, handToAi, useAiApps, useRules, type AppId, type BriefKind, type Rules } from '../data/aiWork';
+import { connectAiApp, handToAi, toFinish, useAiApps, useRules, type AppId, type BriefKind, type Rules } from '../data/aiWork';
 import { openSettings } from '../settings/Settings';
 import { Kbd, Seg, Tip } from './kit';
 
@@ -68,6 +68,7 @@ function Body({ picks, all, selected, onClose }: { picks: string[]; all: string[
   const me = apps?.find((a) => a.id === app);
   const name = me?.name ?? (app === 'claude' ? 'Claude' : 'ChatGPT');
   const connected = me?.connected ?? true;
+  const finish = toFinish(me);
   const ids = { picks, all, selected }[which];
   const missing = kind === 'custom' && !note.trim();
   useEffect(() => setNext(null), [app, connected]);
@@ -158,7 +159,7 @@ function Body({ picks, all, selected, onClose }: { picks: string[]; all: string[
       )}
       <div className="hand-foot">
         <p data-testid="hand-next" aria-live="polite">
-          {next ?? (connected ? `Opens ${name} with the job written out. Press Return there to start. It runs on your ${name} plan.` : `${name} isn’t connected to Argus yet. Connecting takes one click, once.`)}
+          {next ?? (finish ? `${finish}. Then press Open here.` : connected ? `Opens ${name} with the job written out. Press Return there to start. It runs on your ${name} plan.` : `${name} isn’t connected to Argus yet. Connecting takes one click, once.`)}
         </p>
         <div>
           <Button type="button" variant="ghost" onClick={onClose}>

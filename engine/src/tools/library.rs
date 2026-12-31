@@ -39,10 +39,11 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "list_photos",
-            description: "List Photos in capture order with their Verdict (pick, reject, unflagged), who set it and why, their star Rating (0-5, 0 = unrated) and who set it, their Stack, and `best`: their rank in the Shoot's Best Photos. Narrow by Shoot, Verdict and/or least stars.",
+            description: "List Photos in capture order with their Verdict (pick, reject, unflagged), who set it and why, their star Rating (0-5, 0 = unrated) and who set it, their Stack, and `best`: their rank in the Shoot's Best Photos. Narrow by Shoot, Verdict and/or least stars; limit and offset page through a long list (about 300 characters a Photo).",
             input_schema: json!({ "type": "object", "properties": {
                 "shoot_id": id, "verdict": verdict,
-                "min_stars": { "type": "integer", "minimum": 0, "maximum": 5 } } }),
+                "min_stars": { "type": "integer", "minimum": 0, "maximum": 5 },
+                "limit": { "type": "integer", "minimum": 1 }, "offset": { "type": "integer", "minimum": 0 } } }),
             read_only: true,
         },
         ToolSpec {
@@ -54,7 +55,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "import_folder",
-            description: "Import a folder on this Mac (recursively; RAW and JPEG) into the Library as one new Shoot, or only the `files` you name from it. Duplicates are skipped and originals are never changed; from a memory card they are copied into the Library (see `copy`). Takes about a second per RAW. Photos appear in the Shoot as they land, so `photos` and `progress` can follow a running Import.",
+            description: "Import a folder on this Mac (recursively; RAW and JPEG) into the Library as one new Shoot, or only the `files` you name from it. Duplicates are skipped (`already_in` says which Shoots have them) and originals are never changed; from a memory card they are copied into the Library (see `copy`). Takes about a second per RAW. Photos appear in the Shoot as they land, so `photos` and `progress` can follow a running Import.",
             input_schema: json!({ "type": "object", "required": ["folder"], "properties": {
                 "folder": { "type": "string", "description": "Absolute path" },
                 "shoot_name": { "type": "string", "description": "Defaults to the folder's name" },
@@ -101,7 +102,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "learn_edit_head",
-            description: "Learn this Library's own Edit head from every RAW the person has exported: what Auto makes of each against the sliders they finished it with, on top of the head Argus ships. Auto uses it when the Edit head is on. Returns how many edits it learned from and the average offset from Auto it now adds.",
+            description: "Learn this Library's own Edit head from every RAW the person has exported: the sliders they finished each with, on top of the head Argus ships. Auto uses it on RAWs. Returns how many edits it learned from and the sliders it now sets on them on average.",
             input_schema: json!({ "type": "object", "properties": {} }),
             read_only: false,
         },
@@ -181,7 +182,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "get_contact_sheet",
-            description:"Up to 30 numbered Photos per page. Give exactly one of shoot_id, ordered photo_ids across Shoots, or a copied selection. Set edited to see saved edits. Check preview for fallback originals. compact returns each Photo as an array in fields order, with values common to every Photo in shared.",
+            description:"Up to 30 numbered Photos per page. Give exactly one of shoot_id, ordered photo_ids across Shoots, or a copied selection. Set edited to see saved edits. Check preview for fallback originals. With compact, each Photo is an array in fields order and common values are in shared.",
             input_schema:json!({"type":"object","properties":{"shoot_id":id,"photo_ids":ids,"selection":{"type":"string"},"compact":{"type":"boolean"},"edited":{"type":"boolean"},"page":{"type":"integer","minimum":1}}}),
             read_only: true,
         },
@@ -274,6 +275,8 @@ impl Tools {
                 one(photos
                     .iter()
                     .filter(|p| p.stars >= min)
+                    .skip(a.offset)
+                    .take(a.limit.unwrap_or(usize::MAX))
                     .map(PhotoView::from)
                     .collect::<Vec<_>>())
             }
@@ -442,6 +445,9 @@ struct ListPhotos {
     shoot_id: Option<ShootId>,
     verdict: Option<Verdict>,
     min_stars: Option<u8>,
+    limit: Option<usize>,
+    #[serde(default)]
+    offset: usize,
 }
 
 #[derive(Deserialize)]
@@ -584,7 +590,10 @@ fn resolve(
             Ok((ids, None))
         }
         (None, Some(reference)) => reopen(lib, key, &reference),
-        _ => Err(Error("Choose photo_ids or selection".into())),
+        _ => Err(Error(
+            "Say which Photos, one way: photo_ids, a selection, or a Shoot (shoot_id for a contact sheet, picks_of for a review)"
+                .into(),
+        )),
     }
 }
 

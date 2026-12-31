@@ -180,6 +180,7 @@ fn independent(a: &Adjust) -> bool {
         && a.skin == 0.
         && a.eyes == 0.
         && a.teeth == 0.
+        && a.even_tone == 0.
 }
 
 fn window_recipe(recipe: &Recipe, r: Window, (w, h): Size) -> Recipe {
@@ -244,6 +245,8 @@ pub(crate) fn render(
         || !independent(&adjust)
         || recipe.local.iter().any(|l| {
             !l.mask.components.is_empty()
+                // Refine edge measures against the whole frame, not a tile.
+                || !l.mask.edge.is_none()
                 || !match &l.mask.shape {
                     Shape::Radial { .. }
                     | Shape::Faces { face: None }

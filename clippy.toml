@@ -1,0 +1,7 @@
+# A lock on a File outlives its owner while another program is starting (engine/src/file_lock.rs).
+disallowed-methods = [
+  { path = "std::fs::File::lock", reason = "use file_lock::FileLock" },
+  { path = "std::fs::File::lock_shared", reason = "use file_lock::FileLock" },
+  { path = "std::fs::File::try_lock", reason = "use file_lock::FileLock" },
+  { path = "std::fs::File::try_lock_shared", reason = "use file_lock::FileLock" },
+]

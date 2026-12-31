@@ -132,6 +132,176 @@ async fn claude_desktop_style_session_over_stdio() {
     client.cancel().await.unwrap();
 }
 
+/// Claude's app keeps the helper it started, so an update of Argus leaves it with the old tools.
+#[tokio::test]
+async fn a_helper_says_when_argus_was_updated_under_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = tmp.path().join("library");
+    argus_engine::library::Library::open(&lib).unwrap();
+    let program = tmp.path().join("argus");
+    // Not fs::copy: a helper another test starts meanwhile would hold our copy open for
+    // writing, and a program open for writing can't be run ("Text file busy").
+    let copied = std::process::Command::new("cp")
+        .arg(env!("CARGO_BIN_EXE_argus"))
+        .arg(&program)
+        .status();
+    assert!(copied.unwrap().success());
+    let transport = TokioChildProcess::new(tokio::process::Command::new(&program).configure(|c| {
+        c.args(["mcp", "--compact", "--library"])
+            .arg(&lib)
+            .env("ARGUS_CONFIG", tmp.path().join("libraries.json"))
+            .env("ARGUS_LOG_DIR", tmp.path());
+    }))
+    .unwrap();
+    let client = ().serve(transport).await.unwrap();
+    let said = async || {
+        // Without arguments, as MCP allows for a tool that needs none.
+        let r = client.call_tool(CallToolRequestParams::new("start_here"));
+        let answer = text(&r.await.unwrap());
+        assert!(answer["guide"].is_string(), "{answer}");
+        answer["argus_was_updated"].clone()
+    };
+    assert_eq!(said().await, Value::Null);
+    std::fs::remove_file(&program).unwrap();
+    std::fs::write(&program, "the next version").unwrap();
+    assert!(said().await.as_str().unwrap().contains("open it again"));
+    client.cancel().await.unwrap();
+}
+
+/// ChatGPT as Codex 0.180.0 speaks it (2026-12-31): no handshake, its name in every request.
+#[test]
+fn chatgpt_is_known_and_asks_the_person_only_about_what_undo_cant_take_back() {
+    use std::io::{BufRead as _, Write as _};
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = tmp.path().join("library");
+    let source = tmp.path().join("photos");
+    for seed in 1..=160 {
+        write_jpeg(&source.join(format!("{seed:03}.jpg")), seed);
+    }
+    argus_engine::library::Library::open(&lib).unwrap();
+    let mut helper = std::process::Command::new(env!("CARGO_BIN_EXE_argus"))
+        .args(["mcp", "--compact", "--library"])
+        .arg(&lib)
+        .env("ARGUS_CONFIG", tmp.path().join("libraries.json"))
+        .env("ARGUS_LOG_DIR", tmp.path())
+        // No patience at all: every call outlasts it, so every answer here was waited for.
+        .env("ARGUS_CALL_SECONDS", "0")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut to = helper.stdin.take().unwrap();
+    let mut from = std::io::BufReader::new(helper.stdout.take().unwrap()).lines();
+    let mut ask = |method: &str, mut params: Value| -> Value {
+        params["_meta"] = json!({
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo": { "name": "codex-mcp-client", "version": "0.180.0" },
+            "io.modelcontextprotocol/clientCapabilities": {},
+        });
+        let request = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
+        writeln!(to, "{request}").unwrap();
+        let reply: Value = serde_json::from_str(&from.next().unwrap().unwrap()).unwrap();
+        reply["result"].clone()
+    };
+    assert!(ask("server/discover", json!({}))["instructions"].is_string());
+    let tools = ask("tools/list", json!({}));
+    // Codex's own rule (`requires_mcp_tool_approval`): what a tool doesn't say counts against it.
+    let asks: Vec<&str> = tools["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| {
+            let says =
+                |hint: &str, unsaid: bool| t["annotations"][hint].as_bool().unwrap_or(unsaid);
+            !says("readOnlyHint", false)
+                && (says("destructiveHint", true) || says("openWorldHint", true))
+        })
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(asks, ["undo_batch", "run_export", "run_tool"]);
+    let seen = std::fs::read_to_string(tmp.path().join("ai-apps.json")).unwrap();
+    assert!(seen.contains("ChatGPT"), "{seen}");
+
+    let mut waits = 0;
+    let mut call = |name: &str, arguments: Value| -> Result<Value, String> {
+        let mut call = json!({ "name": name, "arguments": arguments });
+        let mut r = ask("tools/call", call.clone());
+        if !name.ends_with("_tool") {
+            call = json!({ "arguments": call });
+        }
+        call["name"] = json!("read_tool");
+        while r["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("still_working")
+        {
+            waits += 1;
+            r = ask("tools/call", call.clone());
+        }
+        let said = r["content"][0]["text"].as_str().unwrap();
+        if r["isError"] == true {
+            return Err(said.into());
+        }
+        Ok(serde_json::from_str(said).unwrap())
+    };
+    call("start_here", json!({})).unwrap();
+    let import = json!({ "name": "import_folder", "arguments": { "folder": source } });
+    let imported = call("run_tool", import).unwrap();
+    assert_eq!(imported["imported"], 160, "waited for, not run twice");
+    call("start_brief", json!({ "photo_ids": [1] })).unwrap();
+    // Codex would drop the middle of this many, so it hears that there are too many instead.
+    let mut list = |a: Value| {
+        call(
+            "read_tool",
+            json!({ "name": "list_photos", "arguments": a }),
+        )
+    };
+    let refused = list(json!({})).unwrap_err();
+    assert!(refused.contains("limit and offset"), "{refused}");
+    let page = |photos: Value| -> Vec<i64> {
+        let photos = photos.as_array().unwrap().iter();
+        photos.map(|p| p["id"].as_i64().unwrap()).collect()
+    };
+    let three = page(list(json!({ "limit": 3 })).unwrap());
+    let two = page(list(json!({ "limit": 2, "offset": 1 })).unwrap());
+    assert_eq!((three.len(), &three[1..]), (3, &two[..]));
+    // A heavily painted edit still reads: its strokes are counted, not listed, and a count
+    // can't be saved as if it were the painting.
+    let dots: Vec<Value> = (0..3000)
+        .map(|i| json!({ "x": f64::from(i) / 3000.0, "y": 0.5, "r": 0.02 }))
+        .collect();
+    let paint = json!({ "id": "burn", "mask": { "kind": "brush", "dots": dots }, "adjust": { "exposure": -0.3 } });
+    call(
+        "save_draft",
+        json!({ "drafts": [{ "photo_ids": [1], "name": "Painted", "local": [paint] }] }),
+    )
+    .unwrap();
+    let drafts = call(
+        "read_tool",
+        json!({ "name": "list_drafts", "arguments": { "photo_ids": [1], "full": true } }),
+    );
+    let recipe = &drafts.unwrap()["drafts"][0]["recipe"];
+    assert_eq!(
+        recipe["local"][0]["mask"]["dots"], "3000 dots, left out",
+        "{recipe}"
+    );
+    let copied = call(
+        "save_draft",
+        json!({ "drafts": [{ "photo_ids": [1], "name": "Copied", "recipe": recipe }] }),
+    );
+    let refused = copied.unwrap_err();
+    assert!(refused.contains("left out"), "{refused}");
+    drop(to);
+    helper.wait().unwrap();
+    assert!(waits > 0, "nothing was slow");
+    let brief = argus_engine::library::Library::open(&lib)
+        .unwrap()
+        .open_brief()
+        .unwrap()
+        .unwrap();
+    assert_eq!(brief.app, "ChatGPT");
+}
+
 #[test]
 fn local_agent_discovers_tools_and_cannot_save_stale_edits() {
     let tmp = tempfile::tempdir().unwrap();
@@ -155,8 +325,13 @@ fn local_agent_discovers_tools_and_cannot_save_stale_edits() {
         );
         serde_json::from_slice::<Value>(&p.stdout).unwrap()
     };
-    let names = run(&["tools", "--query", "recipe"]);
-    assert!(names.as_array().unwrap().contains(&json!("edit_recipe")));
+    let found = run(&["tools", "--query", "black and white"]);
+    let named = |t: &Value| t["name"] == "edit_recipe";
+    assert!(found["tools"].as_array().unwrap().iter().any(named));
+    assert!(run(&["tools"])
+        .as_array()
+        .unwrap()
+        .contains(&json!("edit_recipe")));
     assert_eq!(
         run(&["describe", "propose_edits"])["inputSchema"]["required"],
         json!(["expected", "edits"])
@@ -254,6 +429,10 @@ async fn compact_agent_finishes_a_shoot_and_leaves_a_verified_handoff() {
         text(&call("find_tools", json!({"name":"import_folder"})).await)["readOnly"],
         false
     );
+    let by = |how: &str| call("find_tools", json!({ how: "import_folder" }));
+    assert_eq!(text(&by("name").await), text(&by("query").await));
+    let crop = text(&call("find_tools", json!({"query":"crop tighter"})).await);
+    assert_eq!(crop["tools"][0]["name"], "propose_framing", "{crop}");
     assert_eq!(call("read_tool", import.clone()).await.is_error, Some(true));
     assert_eq!(text(&call("run_tool", import).await)["imported"], 3);
     let sheet = call("get_contact_sheet", json!({"shoot_id":1})).await;
@@ -297,8 +476,13 @@ async fn compact_agent_finishes_a_shoot_and_leaves_a_verified_handoff() {
     ));
     let unseen = call("commit_drafts", drafts.clone()).await;
     assert_eq!(unseen.is_error, Some(true), "{unseen:?}");
-    let seen = call("inspect_edit", json!({"photo_ids":[1,2],"edit":"Natural"})).await;
-    assert_eq!(text(&seen)["left"], json!([]));
+    // A slow machine looks at one a call and says which are left.
+    let mut left = json!([1, 2]);
+    while left != json!([]) {
+        let seen = call("inspect_edit", json!({"photo_ids":left,"edit":"Natural"})).await;
+        assert_ne!(text(&seen)["left"], left);
+        left = text(&seen)["left"].clone();
+    }
     assert_eq!(
         text(&call("review_selection", json!({"picks_of":1})).await)["revisions"],
         review["revisions"]

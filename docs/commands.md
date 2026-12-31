@@ -11,7 +11,7 @@ The full reference for Argus's commands, moved out of `AGENTS.md` so every sessi
 
 ## Render and edit
 
-- `argus tools [--query word]` lists agent tools. `argus describe NAME` prints one schema. `argus doctor --library <dir> [--shoot N]` checks the connection. Use the actual revisions from `review_selection` for `--expected` below. The examples assume Photo 1 has no saved Recipe.
+- `argus tools` lists the agent tools, and `--query "crop tighter"` finds the ones for a job. `argus describe NAME` prints one schema. `argus doctor --library <dir> [--shoot N]` checks the connection. Use the actual revisions from `review_selection` for `--expected` below. The examples assume Photo 1 has no saved Recipe.
 - `argus flag` and `argus rate` default to assistant authorship. Use `--person` only for a human decision. Both return Undo receipts.
 
 - `just render <raw> [--long-edge N] [--set exposure=0.3,temp=-10,hsl.blue.sat=-20] [--recipe r.json]` renders a RAW to `out/<stem>.jpg` and prints timings
@@ -20,6 +20,7 @@ The full reference for Argus's commands, moved out of `AGENTS.md` so every sessi
 - Heal and Clone Spots (Recipe `spots`, applied before the crop) live in `engine/src/heal.rs`; tools `add_spot`, `edit_spot`, `remove_spot`, `pick_spot_source`; `cd prototype && node scripts/heal-live.mjs <library> [id] [x,y]` drives the Heal tool on a real Library
 - A job for an AI app, both sides: `just ask-check` plays the app through `argus tool` and the person in Chromium (choose a style, check the first three with a fix, save, Undo all) against a real engine. The guide the apps follow is `engine/src/guide.md`
 - The same job by a real Claude that has never seen Argus: `just fresh-chat` (`--handed` for one started with Hand to AI, `--say "..."`, `--model`, `--photos`). It starts a new `claude -p` with the connector and nothing else, plays the person, then checks the Library: styles offered, the fix made, every Pick edited, the person's own edit and the originals untouched. Calls, chat and pictures land in `out/fresh-chat/`
+- What ChatGPT's own engine makes of Argus: `just codex-check`. It runs the real `codex app-server` with Argus connected and a script as the model, so it needs no account and takes 2 s. It checks that the guide and pictures arrive whole and that the person is asked only about what Undo can't take back. Set `CODEX` to a Codex program, or have ChatGPT.app installed
 - Lens Blur (Recipe `lensBlur`, applied in linear camera RGB before tone) lives in `engine/src/lens_blur.rs`, its depth in `engine/src/analyzers/depth.rs` (an on-demand Analyzer, never run by the Queue); tool `view_depth` shows the depth map, focal range and histogram. `ARGUS_DEPTH_FAKE=1` swaps the model for a stand-in; `cd prototype && node scripts/lens-blur-live.mjs <library> [id]` drives the panel on a real Library (`DEPTH_REAL=1` for the model)
 - Masks and retouching live in `engine/src/masks/` (kinds, local models, guided-filter refinement) and `engine/src/local.rs` (the Mask path of a render). The models are embedded from `engine/models/` (ADR 0012); `argus tool view_mask '{"photo_id":1,"mask":{"kind":"sky"}}' --library <dir> --out m.jpg` shows where a Mask lands, and `engine/tests/masks.rs` checks them on bench photos of people and sky
 

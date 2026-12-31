@@ -130,19 +130,15 @@ fn parallel_renders_of_one_image_never_deadlock_on_its_lens() {
     // All corrections, and the camera's own set (fewer on these bodies), so each call can
     // differ from the one cached before it.
     let (on, off) = (ask("on"), ask("camera"));
-    crate::must_finish(
-        120,
-        "200 renders of one image sharing its lens",
-        move || {
-            (0..200).into_par_iter().for_each(|i| {
-                // Nested parallel work around the call, as render_photo has, gives each waiting
-                // worker the chance to steal another render.
-                let a = if i % 2 == 0 { &on } else { &off };
-                rayon::join(
-                    || shared.corrected(&rgb, w, h, a),
-                    || shared.corrected(&rgb, w, h, if i % 3 == 0 { &off } else { &on }),
-                );
-            });
-        },
-    );
+    crate::must_finish("200 renders of one image sharing its lens", move || {
+        (0..200).into_par_iter().for_each(|i| {
+            // Nested parallel work around the call, as render_photo has, gives each waiting
+            // worker the chance to steal another render.
+            let a = if i % 2 == 0 { &on } else { &off };
+            rayon::join(
+                || shared.corrected(&rgb, w, h, a),
+                || shared.corrected(&rgb, w, h, if i % 3 == 0 { &off } else { &on }),
+            );
+        });
+    });
 }

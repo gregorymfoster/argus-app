@@ -19,6 +19,8 @@ export interface EditFrame {
   denoise?: number | null;
   image?: string;
   error: string | null;
+  /** Layers whose Mask finds nothing on this Photo (no sky, no such face), by name. */
+  missed?: string[];
 }
 
 export interface ApplyPreview {

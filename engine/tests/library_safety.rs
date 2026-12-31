@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 fn write_jpeg(path: &Path, seed: u8) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -326,7 +326,6 @@ fn killing_a_writer_mid_write_loses_nothing_it_committed() {
     let tmp = tempfile::tempdir().unwrap();
     let (root, _) = library(tmp.path());
     let exe = std::env::current_exe().unwrap();
-    let mut total = 0;
     for round in 0..8u64 {
         let mut child = Command::new(&exe)
             .args([
@@ -341,24 +340,20 @@ fn killing_a_writer_mid_write_loses_nothing_it_committed() {
             .spawn()
             .unwrap();
         let mut out = BufReader::new(child.stdout.take().unwrap());
-        // Let it write for a while, then SIGKILL it wherever it is. The clock starts at its
-        // first commit, so a slow start under load (a busy `just check`) still gets a full
-        // round instead of being killed before it wrote anything.
-        let mut stop: Option<Instant> = None;
+        // SIGKILL it wherever it is once it has written some, a different number each round,
+        // and a moment into the next one. Counted, not timed: a busy Mac wrote too few in a
+        // fixed time.
         let mut committed: Vec<(i64, i64)> = Vec::new();
         let mut line = String::new();
-        while stop.is_none_or(|s| Instant::now() < s) {
+        while committed.len() < 7 + round as usize * 3 {
             line.clear();
-            if out.read_line(&mut line).unwrap() == 0 {
-                break;
-            }
-            if let Some(c) = committed_line(&line) {
-                committed.push(c);
-                stop.get_or_insert_with(|| {
-                    Instant::now() + Duration::from_millis(150 + round * 37)
-                });
-            }
+            assert!(
+                out.read_line(&mut line).unwrap() > 0,
+                "round {round}: the writer stopped by itself after {committed:?}"
+            );
+            committed.extend(committed_line(&line));
         }
+        std::thread::sleep(Duration::from_micros(round * 370)); // sleep-ok: only moves where the kill lands
         child.kill().unwrap();
         // Anything it printed after we stopped reading was also committed.
         committed.extend(
@@ -367,12 +362,6 @@ fn killing_a_writer_mid_write_loses_nothing_it_committed() {
                 .filter_map(|l| committed_line(&l)),
         );
         child.wait().unwrap();
-        assert!(
-            !committed.is_empty(),
-            "round {round}: the writer never got going"
-        );
-        total += committed.len();
-
         let lib = Library::open(&root).unwrap();
         lib.check().unwrap();
         for (photo, version) in &committed {
@@ -391,7 +380,6 @@ fn killing_a_writer_mid_write_loses_nothing_it_committed() {
             }
         }
     }
-    assert!(total > 50, "only {total} writes across all rounds");
 }
 
 #[test]

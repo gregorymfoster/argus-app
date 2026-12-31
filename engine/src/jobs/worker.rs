@@ -1,6 +1,7 @@
 //! The background thread, one round of the queue at a time ([`Rounds::tick`]).
 
 use super::*;
+use crate::file_lock::FileLock;
 
 /// How often the worker looks for Backup places due to run.
 pub(super) const DUE_EVERY: Duration = Duration::from_secs(5 * 60);
@@ -142,20 +143,12 @@ fn presence_path(root: &std::path::Path) -> Option<PathBuf> {
 }
 
 pub fn worker_present(root: &std::path::Path) -> Option<bool> {
-    let lock = match std::fs::File::options()
-        .read(true)
-        .write(true)
-        .open(presence_path(root)?)
-    {
-        Ok(lock) => lock,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(false),
-        Err(_) => return None,
-    };
-    match lock.try_lock() {
-        Ok(()) => Some(false),
-        Err(std::fs::TryLockError::WouldBlock) => Some(true),
-        Err(_) => None,
+    let path = presence_path(root)?;
+    if !path.exists() {
+        return Some(false);
     }
+    let alone = FileLock::try_take(&path).ok()?;
+    Some(alone.is_none())
 }
 
 /// The background queue, one round at a time. The app's [`Worker`] and `argus work` both
@@ -166,7 +159,7 @@ pub fn worker_present(root: &std::path::Path) -> Option<bool> {
 pub struct Rounds {
     awake: power::Awake,
     last_due: Option<std::time::Instant>,
-    presence: Option<(PathBuf, std::fs::File)>,
+    presence: Option<(PathBuf, FileLock)>,
 }
 
 impl Rounds {
@@ -177,15 +170,8 @@ impl Rounds {
         let mut lib = Library::open(tools.library())?;
         if self.presence.as_ref().map(|(root, _)| root.as_path()) != Some(lib.root()) {
             self.presence = presence_path(lib.root()).and_then(|path| {
-                let f = std::fs::File::options()
-                    .read(true)
-                    .write(true)
-                    .create(true)
-                    .truncate(false)
-                    .open(path)
-                    .ok()?;
-                f.try_lock_shared().ok()?;
-                Some((lib.root().to_owned(), f))
+                let present = FileLock::try_share(&path).ok()??;
+                Some((lib.root().to_owned(), present))
             });
         }
         let mut cfg = config(&lib).unwrap_or_default();

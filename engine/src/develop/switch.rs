@@ -9,7 +9,6 @@ use super::{capture, Develop, Row, Scene};
 use crate::pipeline::{camera_to_srgb_matrix, to8, Finish, Look, Primaries};
 use crate::recipe::Adjust;
 use rayon::prelude::*;
-use std::borrow::Cow;
 
 /// Which rendering a Recipe's values were made for (`global.process`, as Lightroom's process
 /// version).
@@ -42,17 +41,16 @@ impl Process {
     }
 
     /// [`capture::crisp`], a part of the new rendering; the old one takes the image as it is.
-    pub fn crisp(self, rgb: &[f32], w: usize, h: usize) -> Cow<'_, [f32]> {
-        match self {
-            Process::New => capture::crisp(rgb, w, h).into(),
-            Process::Old => rgb.into(),
+    pub fn crisp(self, rgb: &mut [f32], w: usize, h: usize) {
+        if self.is_new() {
+            capture::crisp(rgb, w, h);
         }
     }
 }
 
 /// One Recipe on one image, by the rendering its values were made for.
 pub enum Engine {
-    Old(Finish),
+    Old(Box<Finish>),
     New(Develop),
 }
 
@@ -65,7 +63,7 @@ impl Engine {
             Some(c) => primaries.from_camera(camera_to_srgb_matrix(c.xyz_to_cam)),
             None => [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
         };
-        Engine::Old(Finish::new(to_srgb, look, adjust))
+        Engine::Old(Box::new(Finish::new(to_srgb, look, adjust)))
     }
 
     /// Row `y` of an image `w` x `h`.
@@ -76,15 +74,16 @@ impl Engine {
         }
     }
 
-    /// A whole image, display-encoded and not yet clamped.
-    pub fn image(&self, rgb: &[f32], w: usize, h: usize) -> Vec<f32> {
-        let mut out = vec![0f32; rgb.len()];
-        out.par_chunks_mut(w * 3)
-            .zip(rgb.par_chunks(w * 3))
+    /// Draw a whole image over its linear colour: display-encoded and not yet clamped.
+    pub fn image(&self, rgb: &mut [f32], w: usize, h: usize) {
+        rgb.par_chunks_mut(w * 3)
             .enumerate()
             .with_min_len(8)
-            .for_each(|(y, (o, i))| self.row(y, w, h).each(i, o, |v| v));
-        out
+            .for_each_init(Vec::new, |was: &mut Vec<f32>, (y, row)| {
+                was.clear();
+                was.extend_from_slice(row);
+                self.row(y, w, h).each(was, row, |v| v);
+            });
     }
 
     /// A whole image in 8 bits.

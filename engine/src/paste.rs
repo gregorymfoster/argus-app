@@ -106,7 +106,7 @@ pub fn group_of(key: &str) -> Option<&'static str> {
         "removeCA" | "distortion" => "optics",
         k if k.starts_with("defringe") || k.starts_with("lens") => "optics",
         "calibration" => "calibration",
-        "skin" | "eyes" | "teeth" => "retouch",
+        "skin" | "eyes" | "teeth" | "evenTone" => "retouch",
         _ => return None,
     })
 }
@@ -210,7 +210,8 @@ pub fn pasted(
     // Values made for the old rendering don't mix with today's.
     let current =
         |p: &crate::library::Photo| crate::convert::today(lib, p, &lib.current_recipe(p.id)?);
-    let src = current(&src_photo)?;
+    // A click selection carried to another frame finds the same thing there.
+    let src = crate::carry::anchor(lib, &src_photo, &current(&src_photo)?)?;
     let mut next = Vec::new();
     for &id in ids.iter().filter(|&&id| id != from) {
         let photo = lib.find_photo(id)?;

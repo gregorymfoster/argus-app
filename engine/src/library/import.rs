@@ -89,6 +89,10 @@ pub struct ImportReport {
     pub found: usize,
     pub imported: usize,
     pub duplicates: usize,
+    /// The Shoots those duplicates are in, most first, so an Import that found nothing new
+    /// still says where the Photos are.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub already_in: Vec<AlreadyIn>,
     /// Open Photos needs existing Photos as well as the ones just added.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub photo_ids: Vec<super::PhotoId>,
@@ -118,6 +122,13 @@ pub struct ImportReport {
     pub total_ms: f64,
 }
 
+#[derive(Serialize, Clone, Debug)]
+pub struct AlreadyIn {
+    pub shoot_id: ShootId,
+    pub name: String,
+    pub photos: usize,
+}
+
 struct Item {
     /// The original as the Library will read it: the copy when Import copied it.
     path: PathBuf,
@@ -138,7 +149,8 @@ struct Item {
 
 enum Outcome {
     Imported(Box<Item>),
-    Duplicate,
+    /// The Library has these bytes: their hash.
+    Duplicate(String),
     Failed(ImportFailure),
 }
 
@@ -310,7 +322,7 @@ pub(super) fn run(lib: &mut Library, folder: &Path, opts: &ImportOptions) -> Res
     }
     let (send, recv) = mpsc::channel();
     let next = AtomicUsize::new(0);
-    let (mut imported, mut duplicates, mut failed) = (0, 0usize, Vec::new());
+    let (mut imported, mut duplicates, mut failed) = (0, Vec::new(), Vec::new());
     let mut damaged = 0;
     let mut camera_previews = 0;
     let mut first_capture: Option<String> = earliest;
@@ -384,7 +396,7 @@ pub(super) fn run(lib: &mut Library, folder: &Path, opts: &ImportOptions) -> Res
                             first_capture = Some(it.captured_at.clone());
                         }
                     }
-                    Outcome::Duplicate => duplicates += 1,
+                    Outcome::Duplicate(hash) => duplicates.push(hash),
                     // A read that failed because the folder is gone (the card ejected, or a
                     // reader unmounted by sleep) stops here: the rest waits for the card,
                     // rather than every remaining file failing.
@@ -500,9 +512,10 @@ pub(super) fn run(lib: &mut Library, folder: &Path, opts: &ImportOptions) -> Res
         camera_previews,
         // A resumed Import meets its own earlier Photos again as duplicates.
         duplicates: match opts.resume {
-            Some(_) => duplicates.saturating_sub(already),
-            None => duplicates,
+            Some(_) => duplicates.len().saturating_sub(already),
+            None => duplicates.len(),
         },
+        already_in: already_in(&lib.db, &duplicates, shoot_id)?,
         copied_to,
         failed,
         damaged,
@@ -513,6 +526,38 @@ pub(super) fn run(lib: &mut Library, folder: &Path, opts: &ImportOptions) -> Res
         process_ms: ms(t1),
         total_ms: ms(t0),
     })
+}
+
+/// Which other Shoots hold the Photos with these hashes.
+fn already_in(
+    db: &rusqlite::Connection,
+    hashes: &[String],
+    new: ShootId,
+) -> Result<Vec<AlreadyIn>> {
+    let mut find = db
+        .prepare(
+            "SELECT s.id, s.name FROM photos p JOIN shoots s ON s.id = p.shoot_id
+             WHERE p.hash = ?1 AND s.id <> ?2",
+        )
+        .map_err(db_err)?;
+    let mut shoots: Vec<AlreadyIn> = Vec::new();
+    for hash in hashes.iter().collect::<HashSet<_>>() {
+        let mut rows = find.query(params![hash, new]).map_err(db_err)?;
+        let Some(row) = rows.next().map_err(db_err)? else {
+            continue;
+        };
+        let shoot_id = row.get(0).map_err(db_err)?;
+        match shoots.iter_mut().find(|s| s.shoot_id == shoot_id) {
+            Some(s) => s.photos += 1,
+            None => shoots.push(AlreadyIn {
+                shoot_id,
+                name: row.get(1).map_err(db_err)?,
+                photos: 1,
+            }),
+        }
+    }
+    shoots.sort_by_key(|s| std::cmp::Reverse(s.photos));
+    Ok(shoots)
 }
 
 pub(super) fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
@@ -668,17 +713,15 @@ fn no_room(root: &Path, file: &str) -> bool {
 }
 
 fn process(path: &Path, jpeg: Option<&Path>, ctx: &Ctx) -> Outcome {
-    match try_process(path, jpeg, ctx) {
-        Ok(Some(it)) => Outcome::Imported(Box::new(it)),
-        Ok(None) => Outcome::Duplicate,
-        Err(e) => Outcome::Failed(ImportFailure {
+    try_process(path, jpeg, ctx).unwrap_or_else(|e| {
+        Outcome::Failed(ImportFailure {
             file: path.to_string_lossy().into_owned(),
             error: e.0,
-        }),
-    }
+        })
+    })
 }
 
-fn try_process(path: &Path, jpeg: Option<&Path>, ctx: &Ctx) -> Result<Option<Item>> {
+fn try_process(path: &Path, jpeg: Option<&Path>, ctx: &Ctx) -> Result<Outcome> {
     let kind = open_kind(path).expect("walk only yields known kinds");
     let data = std::fs::read(path).map_err(|e| Error(format!("read: {e}")))?;
     let hash = blake3::hash(&data).to_hex().to_string();
@@ -686,7 +729,7 @@ fn try_process(path: &Path, jpeg: Option<&Path>, ctx: &Ctx) -> Result<Option<Ite
         opened.lock().unwrap().insert(path.to_owned(), hash.clone());
     }
     if !ctx.seen.lock().unwrap().insert(hash.clone()) {
-        return Ok(None);
+        return Ok(Outcome::Duplicate(hash));
     }
     // A damaged file (scrambled on the card) or a corrupt header (which would abort rawler
     // later, in previews or Edit) fails this file here, before anything is copied.
@@ -712,7 +755,7 @@ fn try_process(path: &Path, jpeg: Option<&Path>, ctx: &Ctx) -> Result<Option<Ite
     // points at it, and a later Import would copy it again under a new name.
     let copied = |p: &Path| ctx.copy_dir.as_ref().is_some_and(|d| p.starts_with(d));
     match finish(path, jpeg, ctx, kind, data, hash, file_name, &original) {
-        Ok(item) => Ok(Some(item)),
+        Ok(item) => Ok(Outcome::Imported(Box::new(item))),
         Err(e) => {
             if copied(&original) {
                 let _ = std::fs::remove_file(&original);

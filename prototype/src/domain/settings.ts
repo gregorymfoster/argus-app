@@ -33,7 +33,7 @@ export function groupOf(key: string): GroupId | null {
   if (key.startsWith('sharpen') || key.startsWith('noise') || key.startsWith('colorNoise') || key.startsWith('denoise')) return 'detail';
   if (key === 'removeCA' || key === 'distortion' || key.startsWith('defringe') || key.startsWith('lens')) return 'optics';
   if (key === 'calibration') return 'calibration';
-  if (key === 'skin' || key === 'eyes' || key === 'teeth') return 'retouch';
+  if (key === 'skin' || key === 'eyes' || key === 'teeth' || key === 'evenTone') return 'retouch';
   return null;
 }
 

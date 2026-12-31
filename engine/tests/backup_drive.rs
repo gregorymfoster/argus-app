@@ -461,7 +461,7 @@ fn sign_in(root: &Path) {
     ureq::get(&format!("{redirect}/?state={state}&code=good-code"))
         .call()
         .unwrap();
-    must_finish(10, "Drive sign-in", move || loop {
+    must_finish("Drive sign-in", move || loop {
         let st = dispatch(&tools, "google_drive_status", json!({})).unwrap();
         if st["waiting"] == json!(false) {
             assert_eq!(st["error"], json!(null));

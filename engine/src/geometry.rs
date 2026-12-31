@@ -91,6 +91,29 @@ impl Crop {
         c
     }
 
+    /// The largest crop `ratio` wide for each 1 high inside this one, around the same centre, on a
+    /// `width` x `height` Photo.
+    pub fn shaped(self, width: u32, height: u32, ratio: f64) -> Crop {
+        let mut frame = width.max(1) as f64 / height.max(1) as f64;
+        if self.turns % 2 == 1 {
+            frame = 1.0 / frame;
+        }
+        // The straightened frame keeps the Photo's own shape, so only the sides matter here.
+        let (w, h) = (self.w, self.h);
+        let (new_w, new_h) = if w * frame > h * ratio {
+            (h * ratio / frame, h)
+        } else {
+            (w, w * frame / ratio)
+        };
+        Crop {
+            x: self.x + (w - new_w) / 2.0,
+            y: self.y + (h - new_h) / 2.0,
+            w: new_w,
+            h: new_h,
+            ..self
+        }
+    }
+
     /// This crop measured on the frame turned by `turns` instead of on the upright one: how
     /// a proposal made on the unturned Photo lands on a Photo that has been rotated.
     pub fn on_turned(self, turns: u8) -> Crop {

@@ -13,7 +13,7 @@
 //!
 //! Slider units follow Lightroom's Basic panel: `exposure` in stops (-5..5), every other
 //! slider -100..100 with 0 = unchanged. `temp` and `tint` are relative (+ is warmer / more
-//! magenta), not Kelvin. `skin`, `eyes` and `teeth` are retouching amounts, 0..100. Each
+//! magenta), not Kelvin. `skin`, `evenTone`, `eyes` and `teeth` are retouching amounts, 0..100. Each
 //! entry of `local` is a [`Local`]: a Mask ([`crate::masks`]) and slider deltas.
 //!
 //! Beyond the Basic panel, `global` carries the rest of Lightroom's Edit panel: [`Curve`],
@@ -141,6 +141,10 @@ pub struct Adjust {
     /// Whiter teeth, 0..100 (found by the face detector).
     #[serde(skip_serializing_if = "is_zero")]
     pub teeth: f64,
+    /// Even tone, 0..100: evens blotchy colour in skin (redness, patches) and keeps its
+    /// light and texture. Globally every person's skin; in a local, whatever its Mask covers.
+    #[serde(rename = "evenTone", skip_serializing_if = "is_zero")]
+    pub even_tone: f64,
     /// The rendering these values were made for ([`crate::develop::Process`]): 1 for the one
     /// before 2026-12-31, none for today's.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -487,7 +491,12 @@ impl Adjust {
         ] {
             c(v, 100.0);
         }
-        for v in [&mut self.skin, &mut self.eyes, &mut self.teeth] {
+        for v in [
+            &mut self.skin,
+            &mut self.eyes,
+            &mut self.teeth,
+            &mut self.even_tone,
+        ] {
             *v = if v.is_nan() { 0.0 } else { v.clamp(0.0, 100.0) };
         }
         let mut b = self.hsl.bands();
@@ -514,12 +523,20 @@ impl Adjust {
         self
     }
 
-    /// True when only retouch settings (skin, eyes, teeth) or nothing at all is set.
+    /// True when any retouch (skin, evenTone, eyes, teeth) is on. Every check that decides
+    /// whether a render needs the people models goes through here, so a new retouch can't
+    /// be missed by one of them.
+    pub fn retouches(&self) -> bool {
+        self.skin > 0.0 || self.even_tone > 0.0 || self.eyes > 0.0 || self.teeth > 0.0
+    }
+
+    /// True when only retouch settings (skin, evenTone, eyes, teeth) or nothing at all is set.
     pub fn is_tonally_neutral(&self) -> bool {
         let d = Adjust {
             skin: 0.0,
             eyes: 0.0,
             teeth: 0.0,
+            even_tone: 0.0,
             other: Map::new(),
             ..self.clone()
         };
@@ -562,6 +579,7 @@ impl Adjust {
             (&mut a.skin, other.skin),
             (&mut a.eyes, other.eyes),
             (&mut a.teeth, other.teeth),
+            (&mut a.even_tone, other.even_tone),
         ] {
             *v += o;
         }
@@ -929,9 +947,7 @@ impl Recipe {
         self.local.iter().any(|l| !l.hidden)
             || self.lens_blur.active()
             || self.correction.face != 0.0
-            || g.skin > 0.0
-            || g.eyes > 0.0
-            || g.teeth > 0.0
+            || g.retouches()
     }
 
     /// The local adjustment with this id.
@@ -1062,7 +1078,8 @@ impl Recipe {
     /// Like [`Recipe::set`], but also takes the settings that aren't one number: a point
     /// curve (`curve.rgb`, `curve.red`, `curve.green`, `curve.blue` as `[[x, y], ...]` on
     /// 0..255, `[]` for straight) and the Point Color list (`pointColor`, see
-    /// [`PointColor`]). Those always replace. `local.<id>.<setting>` and
+    /// [`PointColor`]). Those always replace. An object sets each of its parts, so
+    /// `{"hsl": {"orange": {"sat": -10}}}` works like `hsl.orange.sat`. `local.<id>.<setting>` and
     /// `spots.<id>.<field>` reach one entry of those lists ([`Recipe::entry`]).
     pub fn set_value(&mut self, path: &str, value: &Value, relative: bool) -> Result<()> {
         if let Some((kind, id, field)) = Recipe::entry(path) {
@@ -1114,7 +1131,22 @@ impl Recipe {
                 }
                 _ => return Err(Error(format!("{path}: one of \"camera\", \"on\", \"off\""))),
             },
+            // {"crop": {"x": 0.1}} says the same as {"crop.x": 0.1}.
+            _ if value.is_object() => {
+                for (part, v) in value.as_object().into_iter().flatten() {
+                    self.set_value(&format!("{path}.{part}"), v, relative)?;
+                }
+                return Ok(());
+            }
+            "crop" => {
+                return Err(Error(
+                    "crop: name its sides, {\"x\": 0.1, \"y\": 0, \"w\": 0.8, \"h\": 1}, as fractions of the Photo from its top left, or its shape, {\"aspect\": \"4:5\"}, and angle in degrees"
+                        .into(),
+                ))
+            }
             _ => {
+                // A name nobody knows is the bigger mistake, and this says which ones there are.
+                self.clone().set(path, 0.0, false)?;
                 return Err(Error(format!(
                     "{path}: expected a number (only curve.<rgb|red|green|blue> and pointColor take lists, lensCorrections a word)"
                 )))
@@ -1263,6 +1295,7 @@ pub const KNOWN_SLIDERS: &[&str] = &[
     "skin",
     "eyes",
     "teeth",
+    "evenTone",
 ];
 
 #[cfg(test)]
@@ -1391,6 +1424,33 @@ mod tests {
         assert_eq!(back, r);
         assert!(r.set("grading.shadows.tint", 1.0, false).is_err());
         assert!(r.set_value("clarity", &json!([1]), false).is_err());
+    }
+
+    #[test]
+    fn an_object_sets_each_of_its_parts() {
+        let (mut nested, mut flat) = (Recipe::default(), Recipe::default());
+        let set = |r: &mut Recipe, all: Value| {
+            for (path, v) in all.as_object().unwrap() {
+                r.set_value(path, v, false).unwrap();
+            }
+        };
+        set(
+            &mut nested,
+            json!({"crop": {"x": 0.3, "y": 0.1, "w": 0.5, "h": 0.5}, "hsl": {"orange": {"sat": -10, "lum": 5}}}),
+        );
+        set(
+            &mut flat,
+            json!({"crop.x": 0.3, "crop.y": 0.1, "crop.w": 0.5, "crop.h": 0.5, "hsl.orange.sat": -10, "hsl.orange.lum": 5}),
+        );
+        assert_eq!(nested, flat);
+        assert_eq!((nested.crop.x, nested.crop.w), (0.3, 0.5));
+        let sides = nested.set_value("crop", &json!([0.1, 0.1, 0.9, 0.9]), false);
+        assert!(sides.unwrap_err().0.contains("name its sides"));
+        let unknown = nested.set_value("blackAndWhite", &json!(true), false);
+        assert!(unknown.unwrap_err().0.contains("unknown setting"));
+        assert!(nested
+            .set_value("hsl", &json!({"orange": {"glow": 1}}), false)
+            .is_err());
     }
 
     #[test]

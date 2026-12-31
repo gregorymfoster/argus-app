@@ -49,6 +49,10 @@ pub struct Frame {
     #[serde(skip)]
     pub jpeg: Option<Vec<u8>>,
     pub error: Option<String>,
+    /// Layers whose Mask finds nothing on this Photo (no sky, no such face), by name: they
+    /// would land on nothing, so the tile says so.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub missed: Vec<String>,
 }
 
 /// No Photo finishing for this long means one is stuck (see [`crate::stall`]).
@@ -123,6 +127,7 @@ pub fn preview_within(
                 denoise: None,
                 jpeg: None,
                 error: Some(e.to_string()),
+                missed: Vec::new(),
             })
         },
         |i, why| Frame {
@@ -131,6 +136,7 @@ pub fn preview_within(
             denoise: None,
             jpeg: None,
             error: Some(why),
+            missed: Vec::new(),
         },
     ))
 }
@@ -184,5 +190,21 @@ fn frame(
         denoise,
         jpeg: Some(crate::render::encode_jpeg(&img, 82)?),
         error: None,
+        missed: missed_layers(lib, p, &shown)?,
     })
+}
+
+/// The names of `recipe`'s visible Layers whose Mask finds nothing on `p`: a Layer carried
+/// from another Photo whose sky, face or clicked thing isn't here.
+fn missed_layers(lib: &Library, p: &Photo, recipe: &Recipe) -> Result<Vec<String>> {
+    if recipe.local.iter().all(|l| l.hidden) {
+        return Ok(Vec::new());
+    }
+    let small = crate::carry::Small::of(lib, p, recipe)?;
+    Ok(recipe
+        .local
+        .iter()
+        .filter(|l| !l.hidden && small.misses(&l.mask))
+        .map(|l| l.name.clone())
+        .collect())
 }

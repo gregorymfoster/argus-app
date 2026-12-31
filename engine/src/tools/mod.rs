@@ -27,11 +27,13 @@ mod library;
 mod looks;
 mod masks;
 mod open;
+mod paths;
 mod people;
 mod presets;
 mod previews;
 mod queue;
 mod runs;
+mod settings;
 mod suggestions;
 mod usage;
 
@@ -216,17 +218,8 @@ impl Tools {
         let base = lib.with_look(&p, &crate::auto::cleared(own))?;
         let masks = render::masks_for(&lib, &p, &base);
         let head = crate::auto::head_input(&lib, &p);
-        let auto = crate::auto::auto_adjust_for(
-            |s| {
-                let r = Recipe {
-                    global: base.global.plus(s),
-                    ..base.clone()
-                };
-                render::render_photo(&p, &r, Some(crate::auto::MEASURE_EDGE), masks.clone())
-            },
-            p.kind == "raw",
-            head.as_ref(),
-        )?;
+        let edge = Some(crate::auto::MEASURE_EDGE);
+        let auto = crate::auto::auto_adjust(&render::render_photo(&p, &base, edge, masks)?, &head);
         let mut r = crate::auto::applied(own, &auto);
         // Auto Denoise rides on Auto, so Suggestions and the Agent start from it too.
         crate::denoise::auto_fill(&lib, &p, &mut r)?;
@@ -537,7 +530,32 @@ impl<'a> From<&'a Photo> for PhotoView<'a> {
 }
 
 fn parse<T: DeserializeOwned>(args: Value) -> Result<T> {
-    serde_json::from_value(args).map_err(|e| Error(format!("bad arguments: {e}")))
+    let (text, keys) = one_argument_a_line(&args);
+    serde_json::from_str(&text).map_err(|e| {
+        let said = e.to_string();
+        let said = said.split(" at line ").next().unwrap_or_default();
+        // Missing and unknown fields are named by the message itself.
+        match e.line().checked_sub(2).and_then(|at| keys.get(at)) {
+            Some(key) if !said.contains("field `") => {
+                Error(format!("bad arguments: {key}: {said}"))
+            }
+            _ => Error(format!("bad arguments: {said}")),
+        }
+    })
+}
+
+/// The arguments as JSON with each on its own line, so an error's line says which one is wrong
+/// ("invalid type: map, expected a sequence" alone left the AI guessing).
+fn one_argument_a_line(args: &Value) -> (String, Vec<&str>) {
+    let Some(map) = args.as_object() else {
+        return (args.to_string(), Vec::new());
+    };
+    let lines: Vec<_> = map
+        .iter()
+        .map(|(k, v)| format!("{}:{v}", json!(k)))
+        .collect();
+    let keys = map.keys().map(String::as_str).collect();
+    (format!("{{\n{}\n}}", lines.join(",\n")), keys)
 }
 
 fn to_json(v: impl Serialize) -> Result<Value> {
@@ -555,26 +573,30 @@ const EDITED_DIR: &str = "previews/edited";
 // A finished preview survives the Denoise cache and the original going to
 // Drive. It is still a rebuildable file, never a source for another Export.
 fn proof_path(photo: &Photo, recipe: &Recipe) -> String {
-    let key = json!([
-        photo.preview.file_name().and_then(|n| n.to_str()),
-        recipe.to_value(),
-        env!("CARGO_PKG_VERSION"),
-        export::RENDER_VERSION,
-        crate::denoise::VERSION
-    ]);
-    let hash = blake3::hash(key.to_string().as_bytes()).to_hex();
+    let source = photo.preview.file_name().and_then(|n| n.to_str());
     format!(
         "{EDITED_DIR}/{:02x}/{}-proof-{}.jpg",
         photo.id % 256,
         photo.id,
-        &hash[..24]
+        drawn_key(recipe, json!(source))
     )
+}
+
+/// Names a file by what it shows: the Recipe, how this Argus draws it, and `also`.
+fn drawn_key(recipe: &Recipe, also: Value) -> String {
+    let shows = json!([
+        recipe.to_value(),
+        export::RENDER_VERSION,
+        crate::denoise::VERSION,
+        also
+    ]);
+    blake3::hash(shows.to_string().as_bytes()).to_hex()[..24].to_string()
 }
 
 /// Each Photo rendered with its current Recipe (and Look) at `edge` px, as a JPEG path
 /// relative to the Library, or None for a Photo that couldn't render (original offline).
 /// The file name carries a hash of what it shows, so a render is reused until the Recipe,
-/// the Look or Argus itself changes, across launches; the grid then fills at file speed
+/// the Look or the rendering ([`export::RENDER_VERSION`]) changes, across launches; the grid then fills at file speed
 /// instead of a RAW decode (~0.25 s) per tile. Misses render `in_flight` at a time.
 pub fn edited_previews(
     lib: &Library,
@@ -609,14 +631,10 @@ pub(crate) fn preview_files(
                 continue;
             }
         }
-        let mut h = blake3::Hasher::new();
-        h.update(recipe.to_value().to_string().as_bytes());
-        h.update(env!("CARGO_PKG_VERSION").as_bytes());
         // A Denoise Amount shows once its base exists, so the base is part of what it shows.
-        if crate::denoise::amount(&recipe) > 0.0 && crate::denoise::ready(photo).is_some() {
-            h.update(b"denoised");
-        }
-        let key = &h.finalize().to_hex()[..16];
+        let denoised =
+            crate::denoise::amount(&recipe) > 0.0 && crate::denoise::ready(photo).is_some();
+        let key = drawn_key(&recipe, json!(denoised));
         let path = |size: u32| format!("{EDITED_DIR}/{:02x}/{id}-{size}-{key}.jpg", id % 256);
         let mut rel = path(edge);
         if lib.root().join(&rel).is_file() {

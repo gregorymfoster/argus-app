@@ -527,9 +527,36 @@ await check('smoke-edit-deep', async () => {
   });
   await ctx.close();
 });
+await check('smoke-edit-refine-edge', async () => {
+  const { p, ctx } = await page('#/edit/p15');
+  await deepWithLayers(p);
+  const feather = p.getByTestId('refine-edge').getByRole('slider', { name: 'Edge feather' });
+  await feather.focus();
+  for (let i = 0; i < 5; i++) await p.keyboard.press('ArrowRight');
+  await settled(p, 200, async () => {
+    const v = Number(await feather.getAttribute('aria-valuenow'));
+    if (!(v > 0)) throw new Error(`Feather did not move: ${v}`);
+  });
+  await p.keyboard.press('Escape');
+  if (await p.getByTestId('refine-edge').count()) throw new Error('Refine edge stayed after leaving Deep mode');
+  await ctx.close();
+});
 
 // Dodge & Burn in Deep mode: one click adds the pair in a group, and every stroke paints
 // into the selected Layer instead of making a new one.
+await check('smoke-edit-each-person', async () => {
+  const { p, ctx } = await page('#/edit/p15');
+  await p.getByTestId('edit-stage').waitFor();
+  await p.keyboard.press('d');
+  await p.getByTestId('layer-each-person').click();
+  const rows = p.locator('[data-testid^="layer-"][role="option"]');
+  await settled(p, 200, async () => {
+    const names = await rows.allInnerTexts();
+    if (!names.length || !names.every((n) => /Person \d/.test(n))) throw new Error(`wanted a Layer per person, saw ${JSON.stringify(names)}`);
+  });
+  if (!(await p.getByTestId('layer-each-person').isDisabled())) throw new Error('A Layer per person stayed on after adding them');
+  await ctx.close();
+});
 await check('smoke-edit-dodge-burn', async () => {
   const { p, ctx } = await page('#/edit/p15');
   await p.getByTestId('edit-stage').waitFor();

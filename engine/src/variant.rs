@@ -47,8 +47,6 @@ pub struct Variant {
     /// Suggestions and the Agent (ARGUS_OLLAMA_THINK=1 does the same for Suggestions and the
     /// Agent). Unset, the cull leaves it to Ollama and the rest don't think.
     pub think: Option<bool>,
-    /// Overrides Auto's dials (crate::auto::Params); fields left out keep the built-in value.
-    pub auto: Option<crate::auto::Params>,
     /// "Apply to the rest" leads with the Shoot match, the matched take worked out from the
     /// Shoot's hand edits without a model call (crate::shoot_match; default true).
     pub shoot_match: Option<bool>,
@@ -103,12 +101,5 @@ mod tests {
         .unwrap();
         let v = load(path.to_str().unwrap()).unwrap();
         assert_eq!(v.takes.unwrap()[0].start["contrast"], 5.0);
-        // Auto's dials: the ones named change, the rest keep the built-in value; a typo fails.
-        std::fs::write(&path, r#"{"auto":{"target_mean":0.5,"vibrance_max":9}}"#).unwrap();
-        let a = load(path.to_str().unwrap()).unwrap().auto.unwrap();
-        assert_eq!((a.target_mean, a.vibrance_max), (0.5, 9.0));
-        assert_eq!(a.wb_temp, crate::auto::Params::default().wb_temp);
-        std::fs::write(&path, r#"{"auto":{"target_maen":0.5}}"#).unwrap();
-        assert!(load(path.to_str().unwrap()).is_err());
     }
 }

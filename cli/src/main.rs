@@ -6,9 +6,11 @@ use argus_engine::tools::Tools;
 use argus_engine::{decode, develop, embedded_preview, jpeg_dimensions, DevelopOptions, RgbImage};
 mod catalog;
 mod edit_fit;
+mod find;
 mod fit;
 mod mcp;
 mod serve;
+mod slow;
 mod speed;
 
 use clap::{Parser, Subcommand};
@@ -475,7 +477,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     .oriented(raw.orientation);
                 let bytes: Vec<u8> = thumb.rgb.iter().flat_map(|v| v.to_le_bytes()).collect();
                 let line = serde_json::json!({
-                    "file": file, "camera": raw.model, "wb": raw.wb, "xyz_to_cam": raw.xyz_to_cam,
+                    "file": file, "camera": raw.model, "wb": raw.wb, "xyz_to_cam": raw.xyz_to_cam, "tungsten": raw.tungsten,
                     "width": thumb.width, "height": thumb.height,
                     "rgb": base64::engine::general_purpose::STANDARD.encode(bytes),
                 });
@@ -652,7 +654,13 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         Cmd::Serve { library, port } => serve::run(&library, port)?,
         Cmd::Tools { query } => println!(
             "{}",
-            serde_json::to_string(&catalog::names(query.as_deref().unwrap_or("")))?
+            match query {
+                Some(q) => find::answer(&q, &argus_engine::tools::agent::specs()),
+                None => argus_engine::tools::agent::specs()
+                    .iter()
+                    .map(|s| s.name)
+                    .collect(),
+            }
         ),
         Cmd::Describe { name } => println!("{}", catalog::describe(&name)?),
         Cmd::Doctor { library, shoot } => {

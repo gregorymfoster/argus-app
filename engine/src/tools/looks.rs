@@ -73,7 +73,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "apply_shoot_look",
-            description: "Apply one Photo's edit (the hero, as saved) to other Photos of its Shoot, each matched to its own light and scene the way Greg's edits move within a Shoot (the Shoot match; no model call), as one undoable batch. Photos edited by hand and the hero itself are skipped, and every Photo keeps its own crop and spots. See shoot_look_preview for how each will look first. Returns the batch, the Photos changed and the ones skipped with why.",
+            description: "Apply one Photo's edit (the hero, as saved) to other Photos of its Shoot, each matched to its own light and scene (the Shoot match; no model call), as one undoable batch. Photos edited by hand and the hero itself are skipped, and every Photo keeps its own crop and spots. See shoot_look_preview for how each will look first. Returns the batch, the Photos changed and the ones skipped with why.",
             input_schema: json!({ "type": "object", "required": ["photo_id", "photo_ids"], "properties": {
                 "expected":{"type":"object"}, "photo_id": { "type": "integer", "description": "The hero: the hand-edited RAW whose look to spread" },
                 "photo_ids": ids } }),
@@ -81,7 +81,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "propose_framing",
-            description: "Crop & straighten: what the AI would straighten and crop on each Photo, changing nothing. A straighten (0.7 to 3.5 degrees) only where the scene has a horizon over water or architecture to level by; with crop: true, also a punch-in at the Photo's own shape where the people sit loose in the frame, holding everyone whole (off by default: Greg rarely crops, and the AI's crops didn't match his). Photos already cropped or straightened are left alone. Returns each Photo's crop (as edit_recipe's crop: angle, x, y, w, h) and reasons, or why it was kept.",
+            description: "Crop & straighten: what the AI would straighten and crop on each Photo, changing nothing. A straighten (0.7 to 3.5 degrees) only where the scene has a horizon over water or architecture to level by; with crop: true, also a punch-in at the Photo's own shape where the people sit loose in the frame, holding everyone whole (off by default: a tighter crop is the person's call). Photos already cropped or straightened are left alone. Returns each Photo's crop (as edit_recipe's crop: angle, x, y, w, h) and reasons, or why it was kept.",
             input_schema: json!({ "type": "object", "required": ["photo_ids"], "properties": { "photo_ids": ids,
                 "crop": { "type": "boolean", "description": "Also propose punch-ins (default false: straighten only)" } } }),
             read_only: true,
@@ -153,8 +153,11 @@ impl Tools {
                         if let Some(only) = &a.photo_ids {
                             touched.retain(|p| only.contains(p));
                         }
-                        if !touched.is_empty() {
-                            lib.check_revisions(&touched, Some(expected))?;
+                        let now = lib.revisions(&touched)?;
+                        let (same, newer): (Vec<_>, Vec<_>) =
+                            touched.iter().partition(|p| now.get(p) == expected.get(p));
+                        if !newer.is_empty() {
+                            return Err(Error(newer_than_the_batch(&newer, &same)));
                         }
                         lib.check_batch_flags(id, a.photo_ids.as_deref())?;
                         for p in touched {
@@ -305,13 +308,13 @@ fn white_balance(lib: &mut Library, a: WhiteBalance, batch: Option<BatchId>) -> 
         };
         // How this Photo's sliders move it: read from the file, so only when it's asked for.
         let balance = || -> Result<wb::Balance> {
-            Ok(
-                if photo.kind == "raw" && crate::develop::Process::of(&own.global).is_new() {
-                    wb::Balance::of_raw(&crate::decode(&photo.original_file()?)?)
-                } else {
-                    wb::Balance::Flat
-                },
-            )
+            Ok(if !crate::develop::Process::of(&own.global).is_new() {
+                wb::Balance::Flat
+            } else if photo.kind == "raw" {
+                wb::Balance::of_raw(&crate::decode(&photo.original_file()?)?)
+            } else {
+                wb::Balance::of_picture()
+            })
         };
         let render = |temp: f64, tint: f64| -> Result<crate::RgbImage> {
             let r = lib.with_look(&photo, &with(temp, tint))?;
@@ -324,7 +327,7 @@ fn white_balance(lib: &mut Library, a: WhiteBalance, batch: Option<BatchId>) -> 
             }
             (None, Some("as_shot")) => (-corr, 0.0),
             (None, Some("auto")) => {
-                let (t, n) = crate::auto::white_balance(&render(-corr, 0.0)?)
+                let (t, n) = crate::auto::white_balance(&render(-corr, 0.0)?, &balance()?)
                     .ok_or_else(|| Error(format!("Photo {id} has nothing to balance on")))?;
                 (t - corr, n)
             }
@@ -604,4 +607,13 @@ struct ApplyShootLook {
     expected: Option<BTreeMap<PhotoId, String>>,
     photo_id: PhotoId,
     photo_ids: Vec<PhotoId>,
+}
+
+/// Why Undo stopped, and how to take back the Photos it still can.
+fn newer_than_the_batch(newer: &[PhotoId], same: &[PhotoId]) -> String {
+    let rest = match same.is_empty() {
+        true => String::new(),
+        false => format!(" To take back the others, pass photo_ids {same:?}."),
+    };
+    format!("Nothing was undone: Photos {newer:?} were edited or taken back since, or their revisions weren't passed.{rest} Ask the person before undoing newer work.")
 }

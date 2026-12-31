@@ -390,8 +390,6 @@ fn depth_puts_the_people_in_front_of_the_room() {
     if !crate::has_bench() {
         return;
     }
-    let _env = crate::env_lock();
-    std::env::remove_var("ARGUS_DEPTH_FAKE");
     let img = image::open(bench(PEOPLE)).unwrap().to_rgb8();
     let d = analyzers::depth::estimate(&argus_engine::RgbImage {
         width: img.width() as usize,
