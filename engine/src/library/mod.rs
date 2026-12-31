@@ -8,9 +8,13 @@
 //! read; everything Argus makes lives inside the Library folder.
 
 mod backup;
+mod briefs;
 mod compress;
+mod convert;
+mod drafts;
 mod facts;
 mod import;
+mod inspections;
 mod jobs;
 mod keywords;
 mod looks;
@@ -23,6 +27,7 @@ mod previews;
 mod ratings;
 mod remove;
 mod review;
+mod rules;
 mod runs;
 mod scan;
 mod search;
@@ -39,8 +44,12 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 pub use backup::Backup;
+pub use briefs::{
+    Answer, Ask, AskId, Brief, BriefId, BriefKind, LastAnswer, NewAsk, Offer, Shown, Step, StepKind,
+};
+pub use drafts::{Draft, DraftStart};
 pub(crate) use facts::FactRow;
-pub(crate) use import::read_jpeg_upright;
+pub(crate) use import::{decode_rgb, open_kind, read_rgb_upright, ImportFailure};
 pub use import::{ImportOptions, ImportReport, ImportResume, DISK_FULL};
 
 /// Shutter, aperture, ISO, focal length and lens from a file's EXIF (the whole file's bytes),
@@ -63,6 +72,7 @@ pub use places::{
 pub use previews::{DamagedPhoto, PreviewReport};
 pub use ratings::{BestPhoto, CullState};
 pub use remove::{Removal, RemoveReport, RestoreReport, TRASH_FILE};
+pub use rules::Rules;
 pub use runs::{
     alive as process_alive, awake_name, ItemState, LiveRun, PauseNote, Run, RunEnd, RunId,
     RunStatus, INTERRUPTED,
@@ -131,6 +141,10 @@ pub struct Shoot {
     pub source: String,
     pub imported_at: String,
     pub photos: i64,
+    /// When its first Photo was taken (ISO 8601 local time), or None for an empty Shoot.
+    /// The sidebar lists Shoots newest first by this, not by name: names can carry a date
+    /// that differs from the Photos', and same-day names sorted Z to A.
+    pub taken: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -203,6 +217,8 @@ pub struct RecipeVersion {
 pub struct Library {
     root: PathBuf,
     db: Connection,
+    /// The Rules an AI app works under. None: the person or Argus itself is acting.
+    rules: Option<Rules>,
 }
 
 /// One saved Version of a Photo's Recipe, as the History list shows it.
@@ -265,7 +281,11 @@ impl Library {
         // is locked" at once when another writer committed meanwhile (fuzz 2026-10-22).
         db.set_transaction_behavior(TransactionBehavior::Immediate);
         migrate::run(&mut db, &root)?;
-        Ok(Self { root, db })
+        Ok(Self {
+            root,
+            db,
+            rules: None,
+        })
     }
 
     /// True when `dir` holds a Library (its `library.db`).
@@ -297,7 +317,7 @@ impl Library {
         let mut q = self
             .db
             .prepare(
-                "SELECT s.id, s.name, s.source, s.imported_at, COUNT(p.id)
+                "SELECT s.id, s.name, s.source, s.imported_at, COUNT(p.id), MIN(p.captured_at)
                  FROM shoots s LEFT JOIN photos p ON p.shoot_id = s.id
                  GROUP BY s.id ORDER BY s.id",
             )
@@ -310,6 +330,7 @@ impl Library {
                     source: r.get(2)?,
                     imported_at: r.get(3)?,
                     photos: r.get(4)?,
+                    taken: r.get(5)?,
                 })
             })
             .map_err(db_err)?;
@@ -328,9 +349,16 @@ impl Library {
         filter: &PhotoFilter,
         only: Option<PhotoId>,
     ) -> Result<Vec<Photo>> {
+        // A nullable OR on the primary key turns every single-Photo lookup into
+        // a table scan. Keep ?3 bound for either statement.
+        let scope = if only.is_some() {
+            "p.id = ?3"
+        } else {
+            "?3 IS NULL"
+        };
         let mut q = self
             .db
-            .prepare(
+            .prepare_cached(&format!(
                 "SELECT p.id, p.shoot_id, p.file_name, p.path, p.kind, p.captured_at, p.width,
                         p.height, p.camera, p.preview, COALESCE(v.verdict, 'unflagged'), v.author, v.reason,
                         m.stack_id, m.rank, p.jpeg, COALESCE(r.stars, 0), r.author, b.rank,
@@ -342,9 +370,9 @@ impl Library {
                  LEFT JOIN best_photos b ON b.photo_id = p.id
                  WHERE (?1 IS NULL OR p.shoot_id = ?1)
                    AND (?2 IS NULL OR COALESCE(v.verdict, 'unflagged') = ?2)
-                   AND (?3 IS NULL OR p.id = ?3)
+                   AND {scope}
                  ORDER BY p.captured_at, p.file_name",
-            )
+            ))
             .map_err(db_err)?;
         let rows = q
             .query_map(
@@ -517,6 +545,13 @@ impl Library {
         if verdict == Verdict::Pick {
             crate::denoise::queue_precompute(self, &changed)?;
         }
+        if author == Author::Person || !keep_person {
+            crate::jobs::verdict_changed(
+                self,
+                &changed,
+                author == Author::Person && verdict == Verdict::Pick,
+            )?;
+        }
         for &id in &changed {
             self.log_usage(
                 id,
@@ -635,6 +670,22 @@ impl Library {
 
     /// Append a new Recipe Version and return its number (1 for the first edit).
     pub fn write_recipe(
+        &mut self,
+        photo: PhotoId,
+        recipe: &serde_json::Value,
+        author: Author,
+        batch: Option<BatchId>,
+    ) -> Result<i64> {
+        self.atomic(|lib| {
+            lib.check_blur(photo, recipe)?;
+            lib.check_style(photo)?;
+            lib.append_recipe(photo, recipe, author, batch)
+        })
+    }
+
+    /// [`Library::write_recipe`] for an edit the Photo has had before: Undo puts back what
+    /// was there, whatever the Rules say about new edits.
+    fn append_recipe(
         &mut self,
         photo: PhotoId,
         recipe: &serde_json::Value,

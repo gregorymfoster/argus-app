@@ -175,6 +175,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "toml_edit 0.22.27",
  "tract-onnx",
  "ureq",
 ]
@@ -1182,6 +1183,7 @@ dependencies = [
  "byteorder-lite",
  "moxcms",
  "num-traits",
+ "png",
  "tiff",
  "zune-core",
  "zune-jpeg",

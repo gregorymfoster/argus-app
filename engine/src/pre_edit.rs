@@ -135,8 +135,8 @@ pub fn run(
             continue;
         }
         // Measuring the anchors renders them, so only once there is something to match.
-        let samples = crate::shoot_match::samples(lib, &anchors)?;
-        if samples.is_empty() {
+        let read = crate::shoot_match::read_anchors(lib, &anchors)?;
+        if read.is_empty() {
             return Ok(report);
         }
         let base = sync_base(&lib.current_recipe(hero.id)?);
@@ -144,7 +144,7 @@ pub fn run(
         for (i, p) in todo.iter().enumerate() {
             progress(i, total);
             // An odd file costs that frame, not the run.
-            let want = match crate::shoot_match::sliders_from(lib, p, &samples) {
+            let want = match crate::shoot_match::sliders_from(lib, p, &read) {
                 Ok(Some((want, _))) => want,
                 Ok(None) => continue,
                 Err(e) => {
@@ -153,7 +153,7 @@ pub fn run(
                 }
             };
             let mut recipe = shoot_match_recipe(lib, p, &base, &want)?.to_value();
-            let mut why = shoot_match_why(samples.len());
+            let mut why = shoot_match_why(read.len());
             // A crop offered to this frame (Crop like this) stays with its Shoot match.
             let open: Vec<_> = all
                 .iter()
@@ -230,7 +230,8 @@ pub fn finds_its_own(m: &crate::masks::Mask) -> bool {
         Subject | Background | Skin | Hair | Sky | Luminance { .. } | Gradient { .. } => true,
         Faces { face } => face.is_none(),
         Person { person, .. } => person.is_none(),
-        Brush { .. } | Linear { .. } | Radial { .. } | Color { .. } => false,
+        Words { text } => crate::masks::owl::plan(text).is_ok(),
+        Brush { .. } | Linear { .. } | Radial { .. } | Color { .. } | Select { .. } => false,
     };
     own && m.components.iter().all(|c| finds_its_own(&c.mask))
 }

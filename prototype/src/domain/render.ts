@@ -107,6 +107,15 @@ function shapeImage(mask: MaskRef, photo: Photo): string {
       const dir = { left: 'to right', right: 'to left', bottom: 'to top' }[mask.side];
       return `linear-gradient(${dir}, #000 0%, transparent ${mask.extent * 100}%)`;
     }
+    case 'select': {
+      // Clicks and a box: soft blobs stand in for the engine's selection on dummy Photos.
+      const b = mask.box;
+      const blobs = (mask.points ?? []).filter((p) => p.keep !== false).map((p) => `radial-gradient(12% 18% at ${p.x * 100}% ${p.y * 100}%, #000 50%, transparent 100%)`);
+      if (b) blobs.push(`radial-gradient(${Math.abs(b.x1 - b.x0) * 55}% ${Math.abs(b.y1 - b.y0) * 55}% at ${((b.x0 + b.x1) / 2) * 100}% ${((b.y0 + b.y1) / 2) * 100}%, #000 60%, transparent 100%)`);
+      return blobs.length ? blobs.join(', ') : NONE;
+    }
+    case 'words':
+      return /sky/i.test(mask.text) ? shapeImage({ kind: 'sky' }, photo) : /background/i.test(mask.text) ? shapeImage({ kind: 'background' }, photo) : shapeImage({ kind: 'subject' }, photo);
     case 'brush':
       if (!mask.dots.length) return NONE;
       return mask.dots.map((d) => `radial-gradient(${d.r * 100}% ${d.r * 150}% at ${d.x * 100}% ${d.y * 100}%, #000 40%, transparent 100%)`).join(', ');

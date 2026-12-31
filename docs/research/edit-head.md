@@ -53,6 +53,8 @@ python3 bench/edit_head.py page --seed 0   # held-out renders at 2048 px as a sc
 
 ## In the engine (Greg chose "Build it now", 2026-10-21)
 
+Replaced on 2026-12-31 with the new rendering (ADR 0023): the head is now in `engine/src/develop/auto.json`, fitted by `bench/raw_auto.py`, and the `export` commands are gone. What follows is how it stood before.
+
 `engine::edit_head` holds the features (one copy, which `argus edit-fit` also uses, so bench and app read the same numbers) and the shipped head, `engine/src/edit_head.json`: ridge-lite, the ridge without the camera's white balance or faces (Auto can't see those), fitted on all 104 Photos at alpha 300 by `python3 bench/edit_head.py export`. Held out it scores like the full ridge (10.16 and 10.28 on two splits, against Auto 11.66). Auto adds its offset on a RAW when the variant turns it on: `bench/variants/edit-head.json` (`{"auto": {"edit_head": true}}`), so `score.py --auto --variant bench/variants/edit-head.json` and `ARGUS_VARIANT` reach it. Engine and bench predictions agree to the rounding of the sliders (checked on six Photos with `edit-fit`'s `head` output). It stayed off by default until Greg's taps on "edit-head-vs-auto" agreed (they did on 2026-10-22, see below).
 
 Next: learn from the person's own Library (their finished Recipes give the exact sliders, no fit needed) with the bench head as the prior, as the Taste head learns from flags.
@@ -95,7 +97,7 @@ What it says:
 
 **Review page.** `bench/edit_scene.py page --seed 0` renders split 0's held-out predictions at 2048 px: no edit, Auto, Edit head (clipped ridge-lite), Scene head, Scene head + faces (on the page since v46). Scene head vs Edit head and faces vs no faces are too close to see on every photo (median dE 1.6 and 1.4 at 192 px, none over 5, nor in any face-sized patch), so they're decided on the numbers: the scene head ships as the head. Greg's taps decide only Edit head vs Auto, which this run's Edit head column now feeds.
 
-Reproduce: `python3 bench/edit_scene.py features` (5 min), `eval --seed N` (about 15 min each on 4 cores), `export`, `page`.
+Reproduce: `python3 bench/edit_scene.py features` (5 min), `eval --seed N` (about 15 min each on 4 cores), `page`.
 
 ## 2026-10-22 · On by default
 
@@ -108,7 +110,7 @@ Greg asked for a "god tier" edit model: sort the photo into kinds first (learned
 
 **Learned scene types on today's bench.** `bench/edit_scene.py eval --only ridge-scene,moe-emb,moe-scene` adds a mixture of experts: k-means on an embedding (MobileNet, `moe-emb`) or on the scene facts (`moe-scene`) finds the kinds, a soft gate mixes one expert per kind, and each expert is a ridge on the global head's residual with its intercept shrunk n/(n+4). Held out by day on the 100 bench Photos (9 since removed), mean of 3 splits: scene head 10.09, moe-emb 10.07, moe-scene 10.11, Auto 11.79. A tie: 100 Photos can't feed a gate. The pipeline is ready for the pairs.
 
-**What 2,704 of Greg's XMPs say** (first pairs batch, `bench/crs.py` maps crs to Recipe units). His signature is nearly constant: Highlights -63 (sd 17), Shadows +47 (sd 15), Vibrance +14, a magenta Tint +12, sharpening at the default 40, Adobe Standard on 93%. Beyond Basic he uses HSL on 60% of photos, a vignette on 53% (about -2 to -9), luminance noise reduction on 32% (up to 18), Clarity 24%, Texture 16%, colour grading 10% (midtones) and 7% (shadows), Dehaze 5%, crop only 3%, masks 1%. The point curve on 89% is Lightroom's default Medium Contrast, not an edit. Discrete edit styles explain little: k-means on his sliders explains 22% of their variance at 3 styles and 40% at 8, and capture year alone 15% (2023 has its own look: brighter Whites, Blacks lifted, more Clarity and vignette). So his edits are one style plus continuous per-photo tweaks, and the model should be a continuous predictor from the image (gated or not), weighting recent years, rather than a classifier into named kinds.
+**What 2,704 of Greg's XMPs say** (first pairs batch, `bench/crs.py` maps crs to Recipe units). His signature is nearly constant: Highlights -63 (sd 17), Shadows +47 (sd 15), Vibrance +14, a magenta Tint +12 (2026-12-30: wrong, XMP Tint is absolute and as shot is about +13), sharpening at the default 40, Adobe Standard on 93%. Beyond Basic he uses HSL on 60% of photos, a vignette on 53% (about -2 to -9), luminance noise reduction on 32% (up to 18), Clarity 24%, Texture 16%, colour grading 10% (midtones) and 7% (shadows), Dehaze 5%, crop only 3%, masks 1%. The point curve on 89% is Lightroom's default Medium Contrast, not an edit. Discrete edit styles explain little: k-means on his sliders explains 22% of their variance at 3 styles and 40% at 8, and capture year alone 15% (2023 has its own look: brighter Whites, Blacks lifted, more Clarity and vignette). So his edits are one style plus continuous per-photo tweaks, and the model should be a continuous predictor from the image (gated or not), weighting recent years, rather than a classifier into named kinds.
 
 **Next.** Pairs need their RAWs to train on (510 2017 RAWs on the drive now; 2022-2026 wait on Greg's Lightroom export). Tone and colour train on Argus-space targets fitted to his finished JPEG (`edit-fit`), since Lightroom's and Argus's renders differ; vignette, noise, sharpening, grain and crop train on the crs values directly.
 

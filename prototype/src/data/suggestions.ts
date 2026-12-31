@@ -253,7 +253,7 @@ function dummyProgress(photoId: string): TakesJob | null {
   const run = DUMMY_STAGES[0][0];
   const base = { id: 1, stage, takes: 3, matched: false, focus: true, avg_s: total - run, at: Date.now() };
   return queued
-    ? { ...base, status: 'queued', ahead: 1, behind: 'Previews · Lisbon', wait_s: Math.max(1, run - t), eta_s: total - t }
+    ? { ...base, status: 'queued', ahead: 1, behind: 'Previews · 2026-09-20_Lisbon', wait_s: Math.max(1, run - t), eta_s: total - t }
     : { ...base, status: 'running', progress: (t - run) / (total - run), elapsed_s: t - run, eta_s: total - t };
 }
 

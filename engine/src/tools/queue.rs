@@ -86,7 +86,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "prepare_status",
-            description: "How Prepare stands: null when no Shoot is preparing, else shoot_ids, shoot_names, photos, keepers, state (running, battery, paused, done), eta_s, gentle, and stages [{label, kinds, done, total, eta_s, state, progress?}] in order: Previews, Faces focus level, Stacks and AI flags, Edits for likely keepers, Denoise noisy keepers, then Keywords and Backup (left for Finish). last_done is the last finished Prepare (finished_at, stages) for the ready notification. held is what Run it all would run: jobs by kind and eta_s.",
+            description: "How Prepare stands: null when no Shoot is preparing, else shoot_ids, shoot_names, photos, keepers, state (running, battery, paused, done), eta_s, gentle, and stages [{label, kinds, done, total, eta_s, state, progress?}] in order: Previews, Faces focus level, Stacks and AI flags, Suggestions for Picks, Denoise noisy keepers, then Keywords and Backup (left for Finish). last_done is the last finished Prepare (finished_at, stages) for the ready notification. held is what Run it all would run: jobs by kind and eta_s.",
             input_schema: json!({ "type": "object", "properties": {} }),
             read_only: true,
         },

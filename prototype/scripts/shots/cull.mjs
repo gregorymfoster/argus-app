@@ -429,6 +429,15 @@ await check('smoke-cull-round-two', async () => {
     await p.waitForTimeout(40);
   }
   if (!(await done.count())) throw new Error('pass 1 never finished');
+  const frames = await done.locator('.finish-strip .photo').count();
+  if (frames !== 5 || !await done.getByTestId('edit-picks').isVisible()) throw new Error(`Expected five Picks and Edit Picks, got ${frames}`);
+  await p.keyboard.press('ControlOrMeta+z');
+  await p.locator('.burst-cell.focus').waitFor();
+  for (let i = 0; i < 20 && !(await done.count()); i++) {
+    await p.keyboard.press('Enter');
+    await p.waitForTimeout(50);
+  }
+  if (!(await done.count())) throw new Error('Undo broke the last moment');
   await p.getByTestId('next-round').click();
   await p.waitForTimeout(300);
   const title = async () => (await p.locator('.view-file').textContent()) ?? '';
@@ -448,6 +457,7 @@ await check('smoke-cull-round-two', async () => {
     enters += 2; // the X and its ↵
   }
   const said = (await done.textContent()) ?? '';
+  if (await done.locator('.finish-strip .photo').count() !== 1) throw new Error('Round 2 included a cut');
   if (!said.includes('Round 2 done: 1 of')) throw new Error(`done screen reads "${said}"`);
   // A cut stays a Pick: the Library still counts every Pick, and one Photo wears R2.
   await p.keyboard.press('Escape');
@@ -642,6 +652,7 @@ await check('smoke-next-step-after-cull', async () => {
   await p.getByRole('menuitem', { name: 'Collapse all Stacks' }).click();
   await p.waitForTimeout(1200);
   await p.screenshot({ path: `${out}19-next-step.png` });
+  await p.getByTestId('next-more').click();
   const label = await p.getByTestId('next-pick-best').textContent();
   const n = Number(label?.match(/(\d+)\s*$/)?.[1]);
   await p.getByTestId('next-pick-best').click();

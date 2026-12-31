@@ -95,7 +95,7 @@ export function GoogleAccount() {
           <Button size="sm" variant="ghost" onClick={() => setEditing(true)}>
             Change client
           </Button>
-          <Button size="sm" onClick={() => void connect().catch((err) => toast.error(String((err as Error).message ?? err)))} data-testid="gphotos-connect">
+          <Button size="sm" onClick={() => void connect().catch((err) => toast.error(errorText(err)))} data-testid="gphotos-connect">
             Sign in with Google
           </Button>
         </>

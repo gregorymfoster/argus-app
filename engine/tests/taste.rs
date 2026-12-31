@@ -257,6 +257,25 @@ fn frames_without_faces_take_the_heads_score_on_the_faces_scale() {
 }
 
 #[test]
+fn review_leads_with_distinct_moments_and_open_eyes_without_dropping_a_frame() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut lib = Library::open(&tmp.path().join("lib")).unwrap();
+    let card = shoot(&mut lib, tmp.path(), "2026-10-08_Park", 4, 0, 10);
+    let mut sheet = ContactSheet::facts_only(&lib, card).unwrap();
+    for (i, p) in sheet.photos.iter_mut().enumerate() {
+        p.taste = 10. - i as f32;
+        p.shut_eyes = i == 0;
+        p.cut_off = 0;
+        p.burst = (i < 3).then_some(1);
+        p.sharpness.beside = 1.;
+        p.signals.brightness = 0.5;
+    }
+    let order = argus_engine::taste::keepers_first(&sheet);
+    let expected = [1, 3, 2, 0].map(|i| sheet.photos[i].n);
+    assert_eq!(order, expected);
+}
+
+#[test]
 fn rerating_as_the_person_flags_lifts_the_frames_like_their_picks() {
     let tmp = tempfile::tempdir().unwrap();
     let mut lib = Library::open(&tmp.path().join("lib")).unwrap();

@@ -1,5 +1,5 @@
 // Smoke checks for Edit: keys, Looks, Paste and Sync, Presets, Suggestions, crop and zoom.
-import { out, page, settled, check, applyPresetTab } from './lib.mjs';
+import { out, page, settled, check, shot, applyPresetTab } from './lib.mjs';
 
 // ← → move through the Photos in Edit, also right after dragging a slider or clicking the rail
 // (Greg, 2026-11-01: "its not letting me arrow key through the photos").
@@ -98,10 +98,10 @@ await check('smoke-edit-v2-recommended-fixes-people-crop', async () => {
   const temp = async () => Number((await p.locator('.slider', { hasText: 'Temp' }).first().locator('.val').textContent()).replace('−', '-'));
   const t0 = await temp();
   await applyPresetTab(p, 'warm-film', 'Film');
-  if ((await temp()) !== t0 + 12) throw new Error(`Warm film should add 12 to temp ${t0}, got ${await temp()}`);
+  if ((await temp()) !== t0 + 6) throw new Error(`Warm film should add 6 to temp ${t0}, got ${await temp()}`);
   await applyPresetTab(p, 'natural', 'Essentials');
   if ((await temp()) !== t0) throw new Error(`switching Looks left temp ${await temp()}, was ${t0}`);
-  if (await p.getByTestId('edit-helpers').getAttribute('aria-expanded') === 'false') await p.getByTestId('edit-helpers').click();
+  if ((await p.getByTestId('edit-helpers').count()) && (await p.getByTestId('edit-helpers').getAttribute('aria-expanded')) === 'false') await p.getByTestId('edit-helpers').click();
   await p.getByTestId('fix-shadows').click();
   if ((await p.getByTestId('fix-shadows').getAttribute('aria-pressed')) !== 'true') throw new Error('Lift shadows did not turn on');
   await p.getByTestId('fix-shadows').click();
@@ -125,15 +125,16 @@ await check('smoke-lens-corrections', async () => {
   const optics = p.getByTestId('section-optics');
   await optics.locator('.dev-section-toggle').click();
   const seg = optics.getByRole('group', { name: 'Lens corrections' });
-  if ((await seg.getByRole('radio', { name: 'What the camera corrected in its own JPEG' }).getAttribute('data-state')) !== 'on') throw new Error('Lens corrections should start As camera');
-  await seg.getByText('Off', { exact: true }).click();
+  const off = seg.getByRole('radio', { name: 'No lens corrections', exact: false });
+  if ((await off.getAttribute('data-state')) !== 'on') throw new Error('Lens corrections should start Off');
+  await seg.getByText('As camera', { exact: true }).click();
   await p.waitForTimeout(150);
   await optics.scrollIntoViewIfNeeded();
   await p.screenshot({ path: `${out}smoke-lens-corrections.png` });
   // ⌘Z puts it back.
   await p.keyboard.press('Control+z');
   await settled(p, 150, async () => {
-    if ((await seg.getByRole('radio', { name: 'What the camera corrected in its own JPEG' }).getAttribute('data-state')) !== 'on') throw new Error('Undo should put Lens corrections back to As camera');
+    if ((await off.getAttribute('data-state')) !== 'on') throw new Error('Undo should put Lens corrections back to Off');
   });
   await ctx.close();
 });
@@ -290,7 +291,7 @@ await check('smoke-history-restore-and-undo', async () => {
 
 await check('smoke-suggestions-preview-accept-undo', async () => {
   const { p, ctx } = await page('#/edit/p15');
-  if (await p.getByTestId('edit-helpers').getAttribute('aria-expanded') === 'false') await p.getByTestId('edit-helpers').click();
+  if ((await p.getByTestId('edit-helpers').count()) && (await p.getByTestId('edit-helpers').getAttribute('aria-expanded')) === 'false') await p.getByTestId('edit-helpers').click();
   const takes = await p.locator('[data-testid="take"]').count();
   if (takes < 3) throw new Error(`expected your edit plus takes, got ${takes}`);
   await p.keyboard.press('Tab');
@@ -482,4 +483,146 @@ await check('smoke-zoom-pan', async () => {
   await l.p.waitForTimeout(500);
   if ((await lr()) < w0 * 1.5) throw new Error('the zoom did not carry to the next photo');
   await l.ctx.close();
+});
+
+// Deep mode (Greg, 2026-12-30): D in Edit opens the Layers panel in the filmstrip's place;
+// a Layer hides with its eye, takes a blend mode and opacity, and Esc leaves Deep mode
+// before it leaves Edit.
+const deepWithLayers = async (p) => {
+  await p.getByTestId('edit-stage').waitFor();
+  await p.keyboard.press('d');
+  await p.getByTestId('layers-panel').waitFor();
+  await p.getByTestId('mask-new-sky').click();
+  await p.getByTestId('mask-new-radial').click();
+};
+shot('edit-deep', '#/edit/p15', { act: deepWithLayers });
+await check('smoke-edit-deep', async () => {
+  const { p, ctx } = await page('#/edit/p15');
+  await deepWithLayers(p);
+  if (await p.locator('.filmstrip').count()) throw new Error('the filmstrip stayed in Deep mode');
+  const rows = p.locator('[data-testid^="layer-"][role="option"]');
+  await settled(p, 200, async () => {
+    if ((await rows.count()) !== 2) throw new Error(`wanted 2 Layers, saw ${await rows.count()}`);
+  });
+  // Top of the list is the last Layer added (Radial), as in Photoshop.
+  if (!/Radial/.test(await rows.first().innerText())) throw new Error('the newest Layer is not on top');
+  await rows.nth(1).getByRole('button', { name: /^Hide/ }).click();
+  await settled(p, 200, async () => {
+    if (!(await rows.nth(1).getAttribute('class')).includes('off')) throw new Error('the eye did not hide the Layer');
+  });
+  await rows.first().click();
+  await p.getByRole('combobox', { name: 'Blend mode' }).click();
+  await p.getByRole('option', { name: 'Soft Light' }).click();
+  await settled(p, 200, async () => {
+    if (!/Soft/.test(await rows.first().innerText())) throw new Error('the blend mode did not show on the Layer');
+  });
+  // Deep mode carries the rest of Lightroom's local sliders.
+  for (const name of ['Clarity', 'Dehaze', 'Whites']) {
+    if (!(await p.getByRole('slider', { name }).count())) throw new Error(`no ${name} slider on the Layer`);
+  }
+  await p.keyboard.press('Escape');
+  await settled(p, 300, async () => {
+    if (await p.getByTestId('layers-panel').count()) throw new Error('Esc did not leave Deep mode');
+    if (!(await p.evaluate(() => location.hash)).startsWith('#/edit')) throw new Error('Esc left Edit too');
+  });
+  await ctx.close();
+});
+
+// Dodge & Burn in Deep mode: one click adds the pair in a group, and every stroke paints
+// into the selected Layer instead of making a new one.
+await check('smoke-edit-dodge-burn', async () => {
+  const { p, ctx } = await page('#/edit/p15');
+  await p.getByTestId('edit-stage').waitFor();
+  await p.keyboard.press('d');
+  await p.getByTestId('layer-dodge-burn').click();
+  const rows = p.locator('[data-testid^="layer-"][role="option"]');
+  await settled(p, 200, async () => {
+    if ((await rows.count()) !== 2) throw new Error(`wanted Dodge and Burn, saw ${await rows.count()} Layers`);
+    if (!(await p.getByTestId('layer-group-Dodge & Burn').count())) throw new Error('no Dodge & Burn group');
+  });
+  const box = await p.getByTestId('edit-stage').locator('img').first().boundingBox();
+  for (const y of [0.4, 0.6]) {
+    await p.mouse.move(box.x + box.width * 0.3, box.y + box.height * y);
+    await p.mouse.down();
+    await p.mouse.move(box.x + box.width * 0.5, box.y + box.height * y, { steps: 8 });
+    await p.mouse.up();
+  }
+  await settled(p, 300, async () => {
+    if ((await rows.count()) !== 2) throw new Error(`strokes made new Layers: ${await rows.count()}`);
+    if (!/Dodge/.test(await rows.first().innerText())) throw new Error('Dodge is not on top');
+  });
+  if (!(await p.getByTestId('mask-new-brush').innerText()).includes('Painting')) throw new Error('the brush stopped after a stroke');
+  await p.getByRole('tab', { name: /History/ }).click();
+  await p.getByRole('button', { name: /Show all/ }).click();
+  await settled(p, 300, async () => {
+    const painted = await p.getByText('Painted on Dodge').count();
+    if (painted !== 2) throw new Error(`wanted 2 strokes on Dodge in History, saw ${painted}`);
+  });
+  await ctx.close();
+});
+
+// Match layer: the selected Layer goes to the rest of the Shoot in one Undo, with a bar.
+await check('smoke-edit-match-layer', async () => {
+  const { p, ctx } = await page('#/edit/p15');
+  await p.getByTestId('edit-stage').waitFor();
+  await p.keyboard.press('d');
+  await p.getByTestId('mask-new-radial').click();
+  await p.getByTestId('layer-match').click();
+  await settled(p, 300, async () => {
+    if (!(await p.getByText(/^Matched Radial on \d+ Photos/).count())) throw new Error('no Matched toast');
+  });
+  const start = await p.evaluate(() => location.hash);
+  await p.keyboard.press('ArrowRight');
+  await settled(p, 300, async () => {
+    if ((await p.evaluate(() => location.hash)) === start) throw new Error('→ did not move on');
+    const n = await p.locator('[data-testid^="layer-"][role="option"]').count();
+    if (n !== 1) throw new Error(`the next Photo ${await p.evaluate(() => location.hash)} has ${n} Layers, wanted the matched Radial; ${await p.getByText(/^Matched/).allInnerTexts()}`);
+  });
+  await p.keyboard.press('Meta+z');
+  await p.keyboard.press('Control+z');
+  await settled(p, 300, async () => {
+    const n = await p.locator('[data-testid^="layer-"][role="option"]').count();
+    if (n !== 0) throw new Error(`Undo left ${n} Layers on the next Photo`);
+  });
+  await ctx.close();
+});
+
+// Deep mode's Select tool (W): a click starts a Selection Layer, Alt-click and a box add to
+// it, and the words box makes a Layer from words. Esc puts the tool down before leaving.
+await check('smoke-edit-select', async () => {
+  const { p, ctx } = await page('#/edit/p15');
+  await p.getByTestId('edit-stage').waitFor();
+  await p.keyboard.press('d');
+  await p.getByTestId('layers-panel').waitFor();
+  await p.keyboard.press('w');
+  const rows = p.locator('[data-testid^="layer-"][role="option"]');
+  const img = await p.getByTestId('edit-stage').locator('img').first().boundingBox();
+  const pt = (x, y) => [img.x + img.width * x, img.y + img.height * y];
+  await p.mouse.click(...pt(0.3, 0.6));
+  await settled(p, 300, async () => {
+    if ((await rows.count()) !== 1 || !/Selection/.test(await rows.first().innerText())) throw new Error('a click did not start a Selection');
+  });
+  if (/\bin\b/.test((await p.getByTestId('zoom-readout').getAttribute('class').catch(() => '')) ?? '')) throw new Error('a Select click zoomed in');
+  await p.keyboard.down('Alt');
+  await p.mouse.click(...pt(0.7, 0.6));
+  await p.keyboard.up('Alt');
+  await p.mouse.move(...pt(0.2, 0.4));
+  await p.mouse.down();
+  await p.mouse.move(...pt(0.45, 0.9), { steps: 6 });
+  await p.mouse.up();
+  await settled(p, 300, async () => {
+    if ((await rows.count()) !== 1) throw new Error(`Alt-click and box made new Layers: ${await rows.count()}`);
+  });
+  await p.getByTestId('layer-words').fill('the sky');
+  await p.getByTestId('layer-words').press('Enter');
+  await settled(p, 300, async () => {
+    if ((await rows.count()) !== 2 || !/The sky/.test(await rows.first().innerText())) throw new Error('the words box did not add "The sky"');
+  });
+  await p.getByTestId('layer-words').blur();
+  await p.keyboard.press('Escape');
+  await settled(p, 300, async () => {
+    if ((await p.getByTestId('layer-select-tool').getAttribute('aria-pressed')) !== 'false') throw new Error('Esc did not put the Select tool down');
+    if (!(await p.getByTestId('layers-panel').count())) throw new Error('the first Esc left Deep mode too');
+  });
+  await ctx.close();
 });

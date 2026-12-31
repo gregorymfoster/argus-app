@@ -40,9 +40,13 @@ export async function liveImport(folder: string, shoot: string | null, cullAfter
     openShoot(String(addTo), landOn, { warmFirst: false });
     return new Promise(() => {});
   }
-  for (;;) {
-    await new Promise((r) => setTimeout(r, 300));
-    const fresh = (await call<ShootRow[]>('list_shoots').catch(() => [])).find((s) => !before.has(s.id) && s.photos > 0);
+  // On fast cards 300 ms can be the whole copy. Look as soon as the
+  // first preview can land, then back off for slow or disconnected cards.
+  for (let delay = 40; ; delay = Math.min(300, delay * 2)) {
+    await new Promise((r) => setTimeout(r, delay));
+    const fresh = (await call<ShootRow[]>('list_shoots').catch(() => []))
+      .filter((s) => !before.has(s.id) && s.photos > 0)
+      .sort((a, b) => a.id - b.id)[0];
     if (fresh) {
       showEveryPhoto();
       openShoot(String(fresh.id), landOn, { warmFirst: false });
@@ -72,7 +76,7 @@ const WATCH_KEY = 'argus:import-watch';
  * A just-imported Shoot opens showing every Photo. The grid's filters are remembered, so one
  * left on Picks made a finished Import read "No Picks yet" over 73 new Photos (Greg, 2026-11-27).
  */
-function showEveryPhoto() {
+export function showEveryPhoto() {
   try {
     for (const [key, v] of [['grid-filter', 'all'], ['grid-min-stars', '0'], ['grid-min-round', '0'], ['grid-ai-filter', 'any']]) localStorage.setItem(`argus-pref-${key}`, v);
   } catch {

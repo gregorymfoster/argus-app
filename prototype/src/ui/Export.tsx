@@ -2,17 +2,17 @@
 // presets down the left (built in, plus your own), then Location, File naming, Image and
 // Metadata, and a footer saying how much, how long and how much room is left. Export then
 // runs in the background with a progress toast and an ETA, so the dialog never blocks.
-import { useExportPlan, useExportReview, writeExport, type ExportReview, type ExportScope } from '../data/exportRun';
+import { useSending, type Outcome, useExportPlan, useExportReview, writeExport, type ExportReview, type ExportScope } from '../data/exportRun';
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { toast } from 'sonner';
 import { useHotkeys } from '@/ui/hotkeys';
 import { FolderOpen, Layers, Plus, X } from 'lucide-react';
 import { LIVE } from '../data/live';
 import { call, pickFolder } from '../data/backend';
-import { BUILT_IN, ColorSpace, Corner, summary, estimate, example, isCustom, KEY, load, matches, pixelsOf, Preset, PRESET_KEYS, PRESETS_KEY, read, Settings, shootFolder, Size, write } from '../data/export';
+import { BUILT_IN, ColorSpace, Corner, summary, estimate, example, isCustom, exportSettings, rememberSettings, matches, pixelsOf, Preset, PRESET_KEYS, PRESETS_KEY, read, Settings, shootFolder, Size, write } from '../data/export';
 
 import type { Photo } from '../domain/types';
-import { EMPTY_ART } from './emptyArt';
+import { SavedTray } from './Empty';
 import { startWork } from '../data/work';
 import { useGooglePhotos } from '../data/googlePhotos';
 import { openSettings } from '../settings/Settings';
@@ -46,6 +46,7 @@ interface Run {
   finished: boolean;
   cancelled: boolean;
   folder?: string;
+  sending?: Outcome['sending'];
 }
 
 let run: Run | null = null;
@@ -56,16 +57,18 @@ const subscribe = (l: () => void) => (listeners.add(l), () => listeners.delete(l
 const useRun = () => useSyncExternalStore(subscribe, () => run);
 
 /** What the finished Export says: how many went where, and what failed. */
-function ExportDone() {
-  const r = useRun();
-  if (!r) return null;
+function ExportDone({ r }: { r: Run }) {
+  const pending = useSending(r.sending ?? []);
+  const path = r.folder || 'Export folder';
+  const folder = path.split('/').filter(Boolean).at(-1) ?? path;
   const ok = r.done - r.failed.length;
   return (
     <div className="export-toast" aria-live="polite">
       <div className="export-done faint" data-testid="export-status">
-        {!r.cancelled && !r.failed.length && <img className="empty-art" src={EMPTY_ART.done} alt="" />}
-        <span>{`${r.cancelled || r.full ? 'Stopped. ' : 'Done. '}${ok} ${ok === 1 ? 'file' : 'files'} in ${r.folder ?? 'the export folder'}`}</span>
+        {(r.cancelled || r.full || r.failed.length > 0) && <span>{r.cancelled || r.full ? 'Stopped. ' : ''}{ok} of {r.total} saved</span>}
+        <span className="trunc" title={path} aria-label={path}>{folder}</span>
       </div>
+      {pending.map((label) => <span key={label} title="See Work (⌘5) for delivery progress">{label}</span>)}
       {r.full && (
         <div style={{ fontSize: 11.5, color: 'var(--reject)' }} data-testid="export-full">
           {r.full}.
@@ -84,11 +87,14 @@ function ExportDone() {
 /** The result, once it ends. While it runs it shows with the rest of the background work. */
 function showDone() {
   const r = run!;
-  const title = r.full ? 'Export stopped: the disk is full' : r.cancelled ? 'Export stopped' : r.failed.length ? `Exported with ${r.failed.length} failed` : `${r.done - r.failed.length} files written`;
+  const clean = !r.cancelled && !r.full && !r.failed.length && r.done > 0;
+  const title = r.full ? 'The disk is full' : r.failed.length ? `${r.failed.length} ${r.failed.length === 1 ? 'file' : 'files'} failed`
+    : r.cancelled ? 'Export stopped' : `${r.done} ${r.done === 1 ? 'file' : 'files'} saved`;
   const folder = r.folder;
   toast(title, {
     id: 'export',
-    description: <ExportDone />,
+    icon: clean ? <SavedTray /> : undefined,
+    description: <ExportDone r={r} />,
     // A failure stays until it is read, as Import's does.
     duration: r.full || r.failed.length ? Infinity : 10000,
     closeButton: true,
@@ -125,6 +131,7 @@ async function startExport(photos: Photo[], s: Settings, expected?: ExportReview
     }, () => stop, sequenceIds);
     r.done = result.files.length + result.failed.filter((f) => !f.disk_full).length;
     r.cancelled = result.stopped;
+    r.sending = result.sending;
     for (const f of result.failed) {
       if (f.disk_full) r.full = f.error;
       else r.failed.push({ file: photos.find((p) => Number(p.id) === f.photo_id)?.file ?? String(f.photo_id), error: f.error });
@@ -147,7 +154,7 @@ async function startExport(photos: Photo[], s: Settings, expected?: ExportReview
 /** Lightroom's Export with Previous: the last settings, straight to the background run. */
 export function exportWithPrevious(photos: Photo[]) {
   if (!photos.length) return void toast('No Picks to export', { id: 'export' });
-  void startExport(photos, load());
+  void startExport(photos, exportSettings());
 }
 
 /** What Export mode (⌘4) puts around the same presets and settings. */
@@ -155,7 +162,7 @@ export interface ExportMode {
   /** Between the presets and the settings: the Photos that will go out. */
   middle: (changes?: Set<string>) => ReactNode;
   /** The screen's header, given the count, a one-line estimate and the export action. */
-  head: (a: { n: number; facts: string; start: () => void; running: boolean }) => ReactNode;
+  head: (a: { n: number; start: () => void; running: boolean }) => ReactNode;
   /** The Photos to export (the mode's Picks, less any left out). */
   photos: Photo[];
   scope: ExportScope;
@@ -165,7 +172,7 @@ export interface ExportMode {
 export function ExportModeBody({ mode }: { mode: ExportMode }) {
   const photos = mode.photos;
   const expected = useExportReview(photos, mode.scope);
-  const [s, setS] = useState<Settings>(load);
+  const [s, setS] = useState<Settings>(exportSettings);
   const [mine, setMine] = useState<Preset[]>(() => read<Preset[]>(PRESETS_KEY, []));
   const [naming, setNaming] = useState<string | null>(null);
   const running = !!useRun() && !run?.finished;
@@ -183,14 +190,14 @@ export function ExportModeBody({ mode }: { mode: ExportMode }) {
   };
   const google = useGooglePhotos();
   useEffect(() => {
-    setS(load());
+    setS(exportSettings());
     setNaming(null);
   }, []);
 
   const set = (patch: Partial<Settings>) =>
     setS((cur) => {
       const next = { ...cur, ...patch };
-      write(KEY, next);
+      rememberSettings(next);
       return next;
     });
   const presets = [...BUILT_IN, ...mine];
@@ -219,7 +226,7 @@ export function ExportModeBody({ mode }: { mode: ExportMode }) {
   // Cloud originals (ADR 0022) download from Google Drive before they export.
   const inDrive = useInDrive();
   const fromDrive = photos.filter((p) => inDrive(p.id)).length;
-  const timing = plan.denoise ? `${plan.denoise} need${plan.denoise === 1 ? 's' : ''} full Denoise`
+  const timing = plan.denoise ? `${plan.denoise} need${plan.denoise === 1 ? 's' : ''} Denoise`
     : fromDrive ? `${fromDrive} from Drive` : `about ${duration(est.secs)}`;
   const tight = total != null && free != null && total > free * 0.9;
   const where = `${s.folder}${s.shootFolder ? `/${shootFolder()}` : ''}`;
@@ -587,7 +594,7 @@ export function ExportModeBody({ mode }: { mode: ExportMode }) {
               )}
               {free != null && (
                 <div className="ex-row">
-                  <span className="k">Free at destination</span>
+                  <span className="k">Free space</span>
                   <span className="mono" style={tight ? { color: 'var(--reject)' } : undefined}>
                     {bytes(free)}
                     {tight ? ' · not enough room' : ''}
@@ -599,10 +606,9 @@ export function ExportModeBody({ mode }: { mode: ExportMode }) {
           </fieldset>
   );
   useHotkeys('mod+enter', () => go(), { preventDefault: true, enableOnFormTags: true }, [n, running, s, photos]);
-  const facts = `${n} ${n === 1 ? 'photo' : 'photos'}${total != null ? ` · about ${bytes(total)}` : ''} · ${timing}${free != null ? ` · ${bytes(free)} free` : ''}`;
   return (
     <div className="export-v2 export-mode" data-testid="export-mode">
-      {mode.head({ n, facts, start: go, running })}
+      {mode.head({ n, start: go, running })}
       <div className="ex-body">
         {presetsNav}
         {mode.middle(changes)}

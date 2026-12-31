@@ -10,6 +10,7 @@ Notes for any agent working on Argus. Update this file the moment a new preferen
 - **Malleable code.** The UX will change fast once Greg uses the app. Keep screens thin over the tool layer, keep layout choices behind small switches, and prefer code that's cheap to delete over clever abstractions.
 - **Don't reinvent.** Use established component and UI libraries (see docs/design.md, Components) instead of building widgets from scratch.
 - **Steal from Lightroom.** Where Lightroom has a simple, familiar pattern (pick/reject flags, P/X/U keys), copy it.
+- **Photos already on the Mac.** Keep camera Import primary. Open Photos, Open Folder and Finder drops go straight to Edit. Remember edits in the Library and offer every opened Photo for export (Greg, 2026-12-16).
 - **Shoot-wide AI.** The Agent judges and styles every Photo with the whole Shoot in view, never one frame in isolation.
 - **AI providers.** Local Ollama is the default and slow is fine (Greg, 2026-10-18). Cloud use should run on his Claude or ChatGPT subscription rather than API keys, where the provider's terms allow it (ADR 0006).
 - **Share the Mac.** Local models must not make Greg's Mac unusable while he works (2026-10-18). Gentle compute is the default. Heavy runs happen overnight or when he says go, and the compute level is configurable (ADR 0007).

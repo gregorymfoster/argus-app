@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import heroWelcome from '../assets/brand/hero-welcome.webp';
 import { pickFolder } from '../data/backend';
 import { createLibrary, openLibrary, reloadOnLibrary, tidy, type LibraryInfo } from '../data/libraries';
+import { errorText } from '../data/errors';
 
 export function FirstRun({ info }: { info: LibraryInfo }) {
   const [busy, setBusy] = useState(false);
@@ -21,7 +22,7 @@ export function FirstRun({ info }: { info: LibraryInfo }) {
       await f();
       reloadOnLibrary();
     } catch (e) {
-      setError(String(e instanceof Error ? e.message : e));
+      setError(errorText(e));
       setBusy(false);
     }
   }
@@ -74,9 +75,11 @@ export function FirstRun({ info }: { info: LibraryInfo }) {
               <Button size="lg" onClick={() => pickThen('Where should the Library go?', createLibrary)} disabled={busy}>
                 Choose another folder…
               </Button>
-              <Button size="lg" variant="ghost" onClick={() => pickThen('Open a Library', openLibrary)} disabled={busy}>
-                Open existing Library…
-              </Button>
+              <div className="first-run-alt">
+                <Button size="lg" variant="ghost" onClick={() => pickThen('Open a Library', openLibrary)} disabled={busy}>
+                  Open existing Library…
+                </Button>
+              </div>
             </div>
             {info.recent.length > 0 && <p className="faint">Recent: {info.recent.map((r) => tidy(r.path)).join(', ')}</p>}
           </>

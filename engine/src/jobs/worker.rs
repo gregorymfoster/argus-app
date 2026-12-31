@@ -57,13 +57,29 @@ fn queue_import_copies(lib: &mut Library) -> Result<()> {
     Ok(())
 }
 
-/// Queue the daily pass that compresses the Library's own RAW originals, when one is due
-/// and there is a RAW to compress. Only macOS can.
+/// Queue the daily pass that compresses the Library's own RAW originals, when there is a RAW
+/// to compress: old RAWs get compressed without anyone asking (Greg, 2026-11-30), while files
+/// left as they were (a camera's own lossless compression, under 3% to gain) aren't retried
+/// every few minutes. Only macOS can.
 pub fn queue_due_compression(lib: &mut Library) -> Result<bool> {
-    if !cfg!(target_os = "macos") || !lib.compression_due()? || !lib.has_compressible(None)? {
+    if !cfg!(target_os = "macos")
+        || lib.queued_within("compress_originals", 1.0)?
+        || !lib.has_compressible(None)?
+    {
         return Ok(false);
     }
     enqueue(lib, "compress_originals", &json!({}), None, None)?;
+    Ok(true)
+}
+
+/// Queue a pass that moves Photos edited on the old rendering to today's (ADR 0023), when one
+/// can move. At most hourly: a pass queues its own next one while there are more, so what
+/// waits after it is a Photo that failed or one the person is on.
+pub fn queue_due_conversion(lib: &mut Library) -> Result<bool> {
+    if lib.queued_within("convert_edits", 1.0 / 24.0)? || lib.to_convert()?.is_empty() {
+        return Ok(false);
+    }
+    enqueue(lib, "convert_edits", &json!({}), None, None)?;
     Ok(true)
 }
 
@@ -192,6 +208,10 @@ impl Rounds {
             // Old RAWs get compressed on disk in the background, a pass a day (ADR 0021).
             if let Err(e) = queue_due_compression(&mut lib) {
                 crate::logs::note(&format!("argus compress: {e}"));
+            }
+            // Photos edited on the old rendering move to today's (ADR 0023).
+            if let Err(e) = queue_due_conversion(&mut lib) {
+                crate::logs::note(&format!("argus convert: {e}"));
             }
             // Originals past the space limit move to Google Drive only (ADR 0022).
             if let Err(e) = queue_due_cloud(&mut lib) {

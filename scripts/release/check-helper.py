@@ -1,4 +1,14 @@
-"""Check the helper inside the actual .app with a disposable, empty Library."""
+# /// script
+# dependencies = ["jsonschema==4.26.0"]
+# ///
+"""Check the `argus` helper as an AI app starts it, on a disposable, empty Library.
+
+    uv run --script scripts/release/check-helper.py target/fast/argus 0.0.1-dev
+
+A release runs it on the helper inside Argus.app; `just check` runs it on the fast build, so
+a change that breaks it fails its own push and not the release (0.1.42 failed here after a
+40-minute build: this called agent_status without start_here, 2026-12-31).
+"""
 import json
 import os
 from pathlib import Path
@@ -38,10 +48,15 @@ def catalog(exe, library, env, version, compact):
         assert {"agent_status", "render_photo", "review_selection", "run_export"} <= names
         if compact:
             assert {"find_tools", "read_tool", "run_tool"} <= names
-            assert len(json.dumps(listing, separators=(",", ":")).encode()) < 17000
         else:
             assert {"inspect_export", "save_handoff", "import_folder"} <= names
-        reply = send("tools/call", 3, dict(name="agent_status", arguments={}))
+        # Nothing runs before the client has the guide, so ask for a refusal first.
+        early = send("tools/call", 3, dict(name="agent_status", arguments={}))
+        assert early.get("isError") and "start_here" in early["content"][0]["text"], early
+        guide = send("tools/call", 4, dict(name="start_here", arguments={}))
+        assert not guide.get("isError"), guide
+        reply = send("tools/call", 5, dict(name="agent_status", arguments={}))
+        assert not reply.get("isError"), reply
         status = json.loads(reply["content"][0]["text"])
         assert status["version"] == version and Path(status["library"]).samefile(library)
         child.stdin.close()

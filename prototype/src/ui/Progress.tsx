@@ -18,18 +18,23 @@ export interface EngineTask {
   waiting?: string | null;
 }
 
-/** "a few seconds", "~40 s", "~3 min", "~2 h 34 min". */
+/** "40 s", "3 min", "2 h 34 min": a rounded length of time, with no "about". */
+export function duration(seconds: number): string {
+  if (seconds < 60) return `${Math.max(5, Math.round(seconds / 5) * 5)} s`;
+  if (seconds < 3600) return `${Math.round(seconds / 60)} min`;
+  const h = Math.floor(seconds / 3600);
+  const m = Math.round((seconds - h * 3600) / 60);
+  return m ? `${h} h ${m} min` : `${h} h`;
+}
+
+/** "a few seconds", "about 40 s", "about 2 h 34 min". Projections say "about" (Greg, 2026-12-30: one screen said both "~38 min" and "about 24 min"). */
 export function eta(seconds: number | null | undefined): string | null {
   if (seconds == null || !isFinite(seconds)) return null;
   if (seconds < 5) return 'a few seconds';
-  if (seconds < 60) return `~${Math.max(5, Math.round(seconds / 5) * 5)} s`;
-  if (seconds < 3600) return `~${Math.round(seconds / 60)} min`;
-  const h = Math.floor(seconds / 3600);
-  const m = Math.round((seconds - h * 3600) / 60);
-  return m ? `~${h} h ${m} min` : `~${h} h`;
+  return `about ${duration(seconds)}`;
 }
 
-/** "~3 min left", "a few seconds left": `eta` as the end of a status line. */
+/** "about 3 min left", "a few seconds left": `eta` as the end of a status line. */
 export function etaLeft(seconds: number | null | undefined): string | null {
   const t = eta(seconds);
   return t && `${t} left`;
@@ -37,13 +42,13 @@ export function etaLeft(seconds: number | null | undefined): string | null {
 
 /**
  * One progress row, the same everywhere the app waits (Greg, 2026-10-21): what it's doing on
- * the left (one line, ellipsized), "3 of 266 · ~2 h 34 min" on the right in tabular figures,
+ * the left (one line, ellipsized), "3 of 266 · about 2 h 34 min" on the right in tabular figures,
  * Cancel tucked in after it, and a thin bar underneath. With `done`/`total` the bar fills (a
  * soft sheen runs over the filled part so a slow job still looks alive); without, the sheen
  * crosses the whole track (still never a spinner). `eta` is seconds left. `count={false}`
  * leaves out "n of total" where the units mean nothing to the person (model tiles).
  */
-export function ProgressBar({ label, done, total, eta: left, testId, count = true, onCancel }: { label: string; done?: number; total?: number; eta?: number | null; testId?: string; count?: boolean; onCancel?: () => void }) {
+export function ProgressBar({ label, done, total, eta: left, testId, count = true, held, onCancel }: { label: string; done?: number; total?: number; eta?: number | null; testId?: string; count?: boolean; held?: boolean; onCancel?: () => void }) {
   const known = total != null && total > 0 && done != null;
   const pct = known ? Math.min(100, (done! / total!) * 100) : 0;
   const meta = [known && count ? `${done} of ${total}` : '', eta(left) === 'a few seconds' ? 'a few seconds' : (etaLeft(left) ?? '')].filter(Boolean).join(' · ');
@@ -60,7 +65,7 @@ export function ProgressBar({ label, done, total, eta: left, testId, count = tru
           </button>
         )}
       </div>
-      <div className={`progress-track ${known ? '' : 'indeterminate'}`}>
+      <div className={`progress-track ${held ? 'held' : ''} ${known ? '' : 'indeterminate'}`}>
         <div style={known ? { width: `${pct}%` } : undefined} />
       </div>
     </div>
@@ -85,7 +90,7 @@ export function TaskProgress({ kind, label, testId, cancel }: { kind: string; la
   if (!task) return <ProgressBar label={label} testId={testId} />;
   if (stopping) return <ProgressBar label="Stopping" done={task.done} total={task.total || undefined} testId={testId} />;
   // Queued behind another model user: say on whom, with no bar or ETA that pretends to move.
-  if (task.waiting) return <ProgressBar label={`Waiting: ${task.waiting.replace(/`/g, '')}`} testId={testId} onCancel={onCancel} />;
+  if (task.waiting) return <ProgressBar held label={`Waiting: ${task.waiting.replace(/`/g, '')}`} testId={testId} onCancel={onCancel} />;
   return <ProgressBar label={task.label} done={task.done} total={task.total || undefined} eta={task.eta_s} testId={testId} onCancel={onCancel} />;
 }
 

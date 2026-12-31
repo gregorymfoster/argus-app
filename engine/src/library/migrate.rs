@@ -35,6 +35,10 @@ const STEPS: &[Step] = &[
     v16_cloud_originals,
     v17_originals_used,
     v18_assistant_proposals,
+    v19_drafts,
+    v20_inspections,
+    v21_briefs,
+    v22_new_rendering,
 ];
 
 /// The schema version this Argus writes.
@@ -222,15 +226,7 @@ fn v14_resumable_runs(tx: &Transaction, _root: &Path) -> Result<()> {
     let schema = include_str!("schema.sql");
     // An older Library's `jobs` came from an earlier step's slice of `schema.sql`, which now
     // has the column already.
-    let has: bool = tx
-        .query_row(
-            "SELECT COUNT(*) FROM pragma_table_info('jobs') WHERE name = 'interrupted'",
-            [],
-            |r| r.get::<_, i64>(0),
-        )
-        .map_err(db_err)?
-        > 0;
-    if !has {
+    if !has_column(tx, "jobs", "interrupted")? {
         sql(tx, "ALTER TABLE jobs ADD COLUMN interrupted TEXT")?;
     }
     // Earlier steps that take `schema.sql` to its end may have made these already.
@@ -244,15 +240,7 @@ fn v14_resumable_runs(tx: &Transaction, _root: &Path) -> Result<()> {
 /// Which process runs each job, so a second Argus on the Library never requeues a live
 /// one's job (formal/Queue.tla). An older Library's `jobs` may have it from `schema.sql`.
 fn v15_job_pid(tx: &Transaction, _root: &Path) -> Result<()> {
-    let has: bool = tx
-        .query_row(
-            "SELECT COUNT(*) FROM pragma_table_info('jobs') WHERE name = 'pid'",
-            [],
-            |r| r.get::<_, i64>(0),
-        )
-        .map_err(db_err)?
-        > 0;
-    if has {
+    if has_column(tx, "jobs", "pid")? {
         return Ok(());
     }
     sql(tx, "ALTER TABLE jobs ADD COLUMN pid INTEGER")
@@ -285,14 +273,7 @@ fn v17_originals_used(tx: &Transaction, _root: &Path) -> Result<()> {
 
 fn v18_assistant_proposals(tx: &Transaction, _root: &Path) -> Result<()> {
     // Pre-v6 Libraries create Suggestions from today's schema in v6.
-    if tx
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('suggestions') WHERE name='proposal')",
-            [],
-            |r| r.get::<_, bool>(0),
-        )
-        .map_err(db_err)?
-    {
+    if has_column(tx, "suggestions", "proposal")? {
         return Ok(());
     }
     sql(
@@ -300,6 +281,99 @@ fn v18_assistant_proposals(tx: &Transaction, _root: &Path) -> Result<()> {
         "ALTER TABLE suggestions ADD COLUMN proposal INTEGER;
              ALTER TABLE suggestions ADD COLUMN base_revision TEXT;",
     )
+}
+
+/// Drafts: named edits an assistant keeps beside a Photo's Recipe.
+fn v19_drafts(tx: &Transaction, _root: &Path) -> Result<()> {
+    sql(
+        tx,
+        "CREATE TABLE IF NOT EXISTS drafts (
+           id        INTEGER PRIMARY KEY,
+           photo_id  INTEGER NOT NULL REFERENCES photos(id),
+           name      TEXT NOT NULL,
+           recipe    TEXT NOT NULL,
+           bases     TEXT NOT NULL,
+           parent    TEXT NOT NULL,
+           note      TEXT NOT NULL DEFAULT '',
+           inspected TEXT,
+           at        TEXT NOT NULL,
+           UNIQUE (photo_id, name)
+         )",
+    )
+}
+
+/// Close looks are kept per edit, so a Draft stays seen once it is saved. An old Library's
+/// v14 made both tables as they are today.
+fn v20_inspections(tx: &Transaction, _root: &Path) -> Result<()> {
+    sql(
+        tx,
+        "CREATE TABLE IF NOT EXISTS inspections (
+           photo_id INTEGER NOT NULL REFERENCES photos(id),
+           edit     TEXT NOT NULL,
+           findings TEXT NOT NULL,
+           at       TEXT NOT NULL,
+           PRIMARY KEY (photo_id, edit)
+         )",
+    )?;
+    if has_column(tx, "drafts", "inspected")? {
+        sql(tx, "ALTER TABLE drafts DROP COLUMN inspected")?;
+    }
+    Ok(())
+}
+
+fn v21_briefs(tx: &Transaction, _root: &Path) -> Result<()> {
+    sql(
+        tx,
+        "CREATE TABLE IF NOT EXISTS briefs (
+           id       INTEGER PRIMARY KEY,
+           shoot_id INTEGER NOT NULL REFERENCES shoots(id),
+           app      TEXT NOT NULL,
+           kind     TEXT NOT NULL,
+           started  TEXT NOT NULL,
+           photos   TEXT NOT NULL,
+           note     TEXT NOT NULL,
+           at       TEXT NOT NULL,
+           paused   INTEGER NOT NULL DEFAULT 0,
+           begun    INTEGER NOT NULL DEFAULT 0,
+           ended    TEXT
+         );
+         CREATE TABLE IF NOT EXISTS asks (
+           id        INTEGER PRIMARY KEY,
+           brief_id  INTEGER REFERENCES briefs(id),
+           shoot_id  INTEGER NOT NULL REFERENCES shoots(id),
+           app       TEXT NOT NULL,
+           photos    TEXT NOT NULL,
+           offers    TEXT NOT NULL,
+           suggested TEXT,
+           note      TEXT NOT NULL,
+           at        TEXT NOT NULL,
+           answer    TEXT,
+           answered  TEXT,
+           read      INTEGER NOT NULL DEFAULT 0,
+           withdrawn INTEGER NOT NULL DEFAULT 0
+         );
+         CREATE TABLE IF NOT EXISTS ai_steps (
+           id       INTEGER PRIMARY KEY,
+           brief_id INTEGER NOT NULL REFERENCES briefs(id),
+           kind     TEXT NOT NULL,
+           text     TEXT NOT NULL,
+           at       TEXT NOT NULL
+         );",
+    )
+}
+
+/// Every edit so far was made for the rendering before `crate::develop` (ADR 0023).
+fn v22_new_rendering(tx: &Transaction, _root: &Path) -> Result<()> {
+    super::convert::mark_old(tx)
+}
+
+fn has_column(tx: &Transaction, table: &str, column: &str) -> Result<bool> {
+    tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)",
+        [table, column],
+        |r| r.get(0),
+    )
+    .map_err(db_err)
 }
 
 fn sql(tx: &Transaction, sql: &str) -> Result<()> {

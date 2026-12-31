@@ -10,6 +10,7 @@ import { call, pickFolder } from '../data/backend';
 import { LIVE } from '../data/live';
 import { Row } from './Row';
 import { setSharingUsage, sharingUsage } from '../analytics/analytics';
+import { errorText } from '../data/errors';
 
 type Summary = { recording: boolean; events: number; photos: number; takes: number; exports: number; since: string | null };
 const DEMO: Summary = { recording: true, events: 412, photos: 96, takes: 188, exports: 31, since: '2026-10-18T09:12:00Z' };
@@ -23,7 +24,7 @@ export function UsageRows() {
     try {
       setS(await call<Summary>('usage_log', args));
     } catch (e) {
-      toast.error(`Training data: ${(e as Error).message}`);
+      toast.error(`Training data: ${errorText(e)}`);
     }
   }, []);
   useEffect(() => void run(), [run]);
@@ -35,10 +36,11 @@ export function UsageRows() {
       const r = await asWork({ id: 'usage-bench', kind: 'data', label: 'Exporting training data' }, () => call<{ edit_cases: number; cull_shoots: number }>('export_usage_bench', { folder: dir }));
       toast.success(`Exported ${r.edit_cases} edit cases and ${r.cull_shoots} culled Shoots`);
     } catch (e) {
-      toast.error(`Export failed: ${(e as Error).message}`);
+      toast.error(`Export failed: ${errorText(e)}`);
     }
   };
-  const since = s?.since ? new Date(s.since).toLocaleDateString() : null;
+  // Dates are absolute and ISO, 2026-10-18 (Hydra's writing rule), in the Mac's own time zone.
+  const since = s?.since ? new Date(s.since).toLocaleDateString('sv-SE') : null;
   return (
     <>
       <h3>Training data</h3>

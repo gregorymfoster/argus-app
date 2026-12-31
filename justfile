@@ -18,6 +18,8 @@ check:
     scripts/progress fmt -- cargo fmt --all -- --check
     scripts/cached clippy {{rust_inputs}} -- scripts/progress clippy -- cargo clippy --workspace --all-targets --profile fast -- -D warnings
     scripts/cached test {{rust_inputs}} --in scripts/test-parallel -- scripts/progress test -- scripts/test-parallel --workspace --profile fast
+    # The helper an AI app starts, by hand-written protocol: the guide comes first, every schema is valid.
+    scripts/cached check-helper {{rust_inputs}} --in scripts/release/check-helper.py -- sh -c 'cargo build -q --profile fast -p argus-cli && uv run -q --script scripts/release/check-helper.py target/fast/argus "$(target/fast/argus --version | cut -d" " -f2)"'
     scripts/cached install-sh --in scripts/release/install.sh --in scripts/release/install.test.sh --in scripts/release/stamp-install.sh -- scripts/release/install.test.sh
     scripts/cached release-source --in scripts/release/source-check.sh --in scripts/release/source-check.test.sh -- scripts/release/source-check.test.sh
     # TLA+ models (docs/formal.md): every rule holds and each catches its mutation; reruns only when formal/ changes, then flags covered code past its sync commit.
@@ -26,6 +28,8 @@ check:
     scripts/cached lock-lint --in engine/src --in cli/src --in app/src --in scripts/lock-lint.py -- python3 scripts/lock-lint.py
     # The UI's TypeScript, so a broken type in prototype/ fails the push and not the release build (~9 s, skipped when prototype/ is unchanged).
     scripts/cached prototype-npm --in prototype/package.json --in prototype/package-lock.json --out prototype/node_modules -- sh -c 'cd prototype && npm install --no-audit --no-fund --silent'
+    # Lightroom's XMP settings as Recipe units (its Tint was read as an offset until 2026-12-30).
+    scripts/cached crs --in bench/crs.py -- python3 -m doctest bench/crs.py
     scripts/cached typecheck --in prototype/src --in prototype/tsconfig.json --in prototype/package-lock.json --in prototype/vite.config.ts -- sh -c 'cd prototype && npx tsc -b'
     @sh -c 'bad=$(grep -rl "@tauri-apps" prototype/src | grep -vE "prototype/src/data/(backend|shell)[.]ts$"); [ -z "$bad" ] || { echo "seam-lint: only data/backend.ts (engine) and data/shell.ts (app shell) may import @tauri-apps: $bad"; exit 1; }'
     # Seams point down (AGENTS.md): only the layers above the tool layer may name crate::tools. Domain modules get what they share from the Library or each other.
@@ -33,11 +37,14 @@ check:
     # What Usage reports may send (ADR 0018): reads never become events and free text never leaves.
     scripts/cached analytics-events --in prototype/src/analytics --in prototype/scripts/analytics-events.test.mjs -- node --test prototype/scripts/analytics-events.test.mjs
     # Moments are named by capture time: the clock parser and its fallback.
+    scripts/cached finish --in prototype/src/domain/moments.ts --in prototype/scripts/finish.test.mjs -- node --test prototype/scripts/finish.test.mjs
     scripts/cached moment-time --in prototype/src/data/momentTime.ts --in prototype/scripts/moment-time.test.mjs -- node --test prototype/scripts/moment-time.test.mjs
     scripts/cached meter-share --in prototype/src/data/meterShare.ts --in prototype/scripts/meter-share.test.mjs -- node --test prototype/scripts/meter-share.test.mjs
     # Same-named Shoots keep their places in the sidebar whichever one is open.
     scripts/cached shoot-order --in prototype/src/domain/shootOrder.ts --in prototype/scripts/shoot-order.test.mjs -- node --test prototype/scripts/shoot-order.test.mjs
     scripts/cached loupe-back --in prototype/src/domain/loupeBack.ts --in prototype/scripts/loupe-back.test.mjs -- node --test prototype/scripts/loupe-back.test.mjs
+    # The Edit view asks for the pixels the screen shows, at Fit too (soft on Retina until 2026-12-30).
+    scripts/cached frame-edge --in prototype/src/domain/frameEdge.ts --in prototype/scripts/frame-edge.test.mjs -- node --test prototype/scripts/frame-edge.test.mjs
     # The Library write queue: in order, and a write that never finishes says so.
     scripts/cached write-queue --in prototype/src/data/writeQueue.ts --in prototype/scripts/write-queue.test.mjs -- node --test prototype/scripts/write-queue.test.mjs
     # Settings' "When heavy AI runs": each answer reads back as itself from any settings.
@@ -88,7 +95,7 @@ shots-bless *names:
 layout:
     cd prototype && ../scripts/progress layout -- node scripts/layout.mjs
 
-# The heavy UI checks a release requires (cloud, ~5 min, side by side): `just layout`, every shot and smoke flow with the layout and stall checks, `shoot-look-check`, `framing-check` and `mac-e2e` in Chromium. A step that passed on the same app code is skipped on a rerun. On green it writes release/ui-gate.txt for this commit's prototype/ and engine/; commit and land it. `just release-candidate` refuses without a matching stamp.
+# The heavy UI checks a release requires (cloud, ~8 min, in two waves): `just layout`, every shot and smoke flow with the layout and stall checks, `shoot-look-check`, `framing-check`, `ask-check` and `mac-e2e` in Chromium. A step that passed on the same app code is skipped on a rerun. On green it writes release/ui-gate.txt for this commit's prototype/ and engine/; commit and land it. `just release-candidate` refuses without a matching stamp.
 ui-gate:
     scripts/progress ui-gate --stall 1200 -- scripts/ui-gate
 
@@ -106,6 +113,16 @@ shoot-look-check:
 apply-edit-check:
     scripts/progress build-cli -- cargo build --profile fast -p argus-cli
     cd prototype && ../scripts/progress apply-edit-check -- node scripts/apply-edit-check.mjs
+
+# A job for an AI app against a real engine, both sides: styles offered and chosen, the first three checked with a fix, saved, Undo all.
+ask-check:
+    scripts/progress build-cli -- cargo build --profile fast -p argus-cli
+    cd prototype && ../scripts/progress ask-check -- node scripts/ask-check.mjs
+
+# Does a new Claude chat with only the connector (no skill, settings or tools of its own) do a whole job from one sentence? Needs Claude Code signed in; spends plan allowance. Run after changing the guide or a tool's description.
+fresh-chat *args:
+    scripts/progress build-cli -- cargo build --profile fast -p argus-cli
+    scripts/fresh-chat {{args}}
 
 # Crop & straighten against a real engine on Greg's edits: proposals, untick, Apply, the hand crop kept, one Undo.
 framing-check:
@@ -135,7 +152,7 @@ speed *args:
 # Re-accept golden references after a deliberate pipeline change. View the PNGs before committing!
 bless:
     ARGUS_BLESS=1 scripts/progress bless -- cargo test --profile fast --test engine golden::
-    git status --short fixtures/golden
+    git status --short fixtures/golden fixtures/develop
 
 # Gut-check Argus against Greg's past Lightroom picks and edits (fixtures/bench). Runs the AI cull: heavy, prefer overnight. e.g. `just bench --shoot 2024-10-19`, `just bench --no-model`
 bench *args:

@@ -156,6 +156,20 @@ impl Library {
             .ok_or_else(|| crate::Error(format!("no Photo with id {id}")))
     }
 
+    /// Whether a job of this kind is queued or running, or was queued in the last `days`: for
+    /// background passes that needn't run again yet.
+    pub fn queued_within(&self, kind: &str, days: f64) -> Result<bool> {
+        self.db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM jobs WHERE kind = ?1
+                   AND (status IN ('queued', 'running')
+                        OR julianday('now') - julianday(created_at) < ?2))",
+                params![kind, days],
+                |r| r.get(0),
+            )
+            .map_err(db_err)
+    }
+
     /// A raw value from the Library's settings table.
     pub fn setting(&self, key: &str) -> Result<Option<Value>> {
         let v: Option<String> = self

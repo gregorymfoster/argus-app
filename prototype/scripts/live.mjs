@@ -18,10 +18,12 @@
 import { createServer } from 'vite';
 import { chromium, webkit } from 'playwright';
 import { spawn } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readdirSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { createServer as httpServer } from 'node:http';
 import { scratchDir } from './scratch.mjs';
 import { join } from 'node:path';
+// On the charger, whatever the Mac says (see mac-e2e.mjs; 0.1.40, 2026-12-21).
+process.env.ARGUS_POWER ??= 'ac';
 
 const source = process.argv[2];
 if (!source) {
@@ -29,7 +31,7 @@ if (!source) {
   process.exit(2);
 }
 // --only flags,zoom runs just those steps (each one navigates for itself), for a fast loop.
-const STEPS = ['grid', 'flags', 'rotate', 'zoom', 'cancel', 'cull', 'auto', 'export', 'sliders', 'suggest', 'masks', 'rename', 'remove', 'switch', 'views', 'keywords', 'search', 'backup', 'merge'];
+const STEPS = ['grid', 'flags', 'rotate', 'zoom', 'cancel', 'cull', 'auto', 'export', 'sliders', 'suggest', 'masks', 'rename', 'remove', 'switch', 'views', 'keywords', 'lensblur', 'deep', 'people', 'search', 'backup', 'merge'];
 const onlyArg = process.argv.indexOf('--only');
 const only = onlyArg > 0 ? process.argv[onlyArg + 1]?.split(',').filter(Boolean) ?? [] : (process.env.LIVE_ONLY?.split(',').filter(Boolean) ?? []);
 const unknown = only.filter((s) => !STEPS.includes(s));
@@ -517,11 +519,26 @@ try {
     await p.getByRole('button', { name: 'Choose…' }).click();
     await p.getByRole('button', { name: /^Web/ }).click();
     await p.getByTestId('export-start').click();
-    await p.getByText(/^Done\. /).waitFor({ timeout: 60000 });
+    // The result toast lives 10 s. Read it in the page in the same moment it is found: on a busy
+    // Mac the wait for its text returned late and the next read found it gone (0.1.40, 2026-12-21).
+    const saved = `${picks} ${picks === 1 ? 'file' : 'files'} saved`;
+    const { destination, fits } = await (await p.waitForFunction((want) => {
+      for (const el of document.querySelectorAll('[data-sonner-toast]')) {
+        const status = el.querySelector('[data-testid="export-status"]');
+        if (!status || !el.textContent?.includes(want)) continue;
+        const box = el.getBoundingClientRect();
+        const finder = el.querySelector('[data-button]')?.getBoundingClientRect();
+        return { destination: status.querySelector('[title]')?.getAttribute('title'),
+          fits: !!finder && finder.right <= box.right && finder.left >= box.left };
+      }
+      return null;
+    }, saved, { timeout: 60000, polling: 100 })).jsonValue();
+    check(fits, 'Show in Finder fits inside the result');
     await p.waitForTimeout(300); // let the bar finish its transition
     await p.screenshot({ path: `${out}live-exported.png` });
     const shootDir = readdirSync(exportDir);
     const files = shootDir.length === 1 ? readdirSync(join(exportDir, shootDir[0])) : [];
+    check(shootDir.length === 1 && destination === join(exportDir, shootDir[0]), 'the Export result points at the folder on disk');
     check(files.length === picks && files.every((f) => f.endsWith('.jpg') && !f.includes(' ') && f.startsWith(shootDir[0] + '_')), `Export wrote ${picks} Picks into a Shoot folder (${shootDir.join(', ')}: ${files.join(', ')})`);
     await p.keyboard.press('Escape');
   }
@@ -650,13 +667,15 @@ try {
     // Film is closed by default and remembers being opened; Suggested may list Warm film too.
     const film = p.getByTestId('section-presets-Film');
     if ((await film.locator('.dev-section-toggle').getAttribute('aria-expanded')) !== 'true') await film.locator('.dev-section-toggle').click();
+    // How much it warms is the preset's own business (halved for the new rendering, 2026-12-31).
+    const warmth = JSON.parse(readFileSync(new URL('../../engine/presets/builtin.json', import.meta.url), 'utf8')).presets.find((x) => x.id === 'warm-film').global.temp;
     await film.getByTestId('preset-warm-film').click();
-    await settle(1500, async () => { const preset = await api('/api/read_recipe', { method: 'POST', body: JSON.stringify({ photo_id: target }) }); const warmed = (preset?.recipe?.global?.temp ?? 0) - (autoed?.recipe?.global?.temp ?? 0); return warmed === 12 && preset?.recipe?.presets?.some((x) => x.id === 'warm-film') && preset?.recipe?.crop?.w === cropW; });
+    await settle(1500, async () => { const preset = await api('/api/read_recipe', { method: 'POST', body: JSON.stringify({ photo_id: target }) }); const warmed = (preset?.recipe?.global?.temp ?? 0) - (autoed?.recipe?.global?.temp ?? 0); return warmed === warmth && preset?.recipe?.presets?.some((x) => x.id === 'warm-film') && preset?.recipe?.crop?.w === cropW; });
     const preset = await api('/api/read_recipe', { method: 'POST', body: JSON.stringify({ photo_id: target }) });
     const warmed = (preset?.recipe?.global?.temp ?? 0) - (autoed?.recipe?.global?.temp ?? 0);
     // Every slider the preset moved, so a failure shows whether it started from Auto's Recipe.
     const moved = [...new Set([...Object.keys(autoed?.recipe?.global ?? {}), ...Object.keys(preset?.recipe?.global ?? {})])].filter((k) => typeof (preset?.recipe?.global?.[k] ?? 0) === 'number' && (preset?.recipe?.global?.[k] ?? 0) !== (autoed?.recipe?.global?.[k] ?? 0)).map((k) => `${k} ${autoed?.recipe?.global?.[k] ?? 0}→${preset?.recipe?.global?.[k] ?? 0}`);
-    check(warmed === 12 && preset?.recipe?.presets?.some((x) => x.id === 'warm-film') && preset?.recipe?.crop?.w === cropW, `the Warm film preset was saved on top of Auto (temp ${autoed?.recipe?.global?.temp ?? 0}→${preset?.recipe?.global?.temp ?? 0}, +${warmed}; moved ${moved.join(', ')}; remembered: ${(preset?.recipe?.presets ?? []).map((x) => x.id).join(', ')})`);
+    check(warmed === warmth && preset?.recipe?.presets?.some((x) => x.id === 'warm-film') && preset?.recipe?.crop?.w === cropW, `the Warm film preset was saved on top of Auto (temp ${autoed?.recipe?.global?.temp ?? 0}→${preset?.recipe?.global?.temp ?? 0}, +${warmed}; moved ${moved.join(', ')}; remembered: ${(preset?.recipe?.presets ?? []).map((x) => x.id).join(', ')})`);
     // The first look at the Presets asks the engine to rank them for the Shoot in the background.
     const ranking = await api('/api/list_jobs', { method: 'POST', body: JSON.stringify({ kind: 'rank_presets', limit: 5 }) });
     check(ranking?.some((j) => j.args?.shoot_id === shoot.id), 'opening Presets queued rank_presets for the Shoot');
@@ -700,7 +719,7 @@ try {
     // Lift shadows goes right after, with no wait for the Recipe: fast back-to-back clicks stay covered.
     await p.getByRole('tab', { name: 'Edit', exact: true }).click();
     // Auto may already have added Lift shadows (it adds the Quick fixes a Photo needs): the click toggles it.
-    if (await p.getByTestId('edit-helpers').getAttribute('aria-expanded') === 'false') await p.getByTestId('edit-helpers').click();
+    if ((await p.getByTestId('edit-helpers').count()) && (await p.getByTestId('edit-helpers').getAttribute('aria-expanded')) === 'false') await p.getByTestId('edit-helpers').click();
     const shadowsWas = (await p.getByTestId('fix-shadows').getAttribute('aria-pressed')) === 'true';
     await p.getByTestId('fix-shadows').click();
     const fixed = (on) => on.includes('fix-shadows') !== shadowsWas;
@@ -791,6 +810,51 @@ try {
     const changed = await p.waitForFunction((b) => document.querySelector('.stage .photo img')?.getAttribute('src') !== b, before, { timeout: 60000 }).then(() => true, () => false);
     check(changed, 'the photo re-rendered with Lens Blur');
     await p.screenshot({ path: `${out}live-lens-blur.png` });
+  }
+  if (run('deep')) {
+    // Deep mode: D opens the Layers panel, Dodge & Burn adds its pair, a stroke paints into it,
+    // blend and opacity save, and the engine draws the result. Esc puts the brush
+    // down, then leaves Deep mode, not Edit.
+    await gotoEdit();
+    const layers = async () => (await api('/api/read_recipe', { method: 'POST', body: JSON.stringify({ photo_id: target }) }))?.recipe?.local ?? [];
+    const had = (await layers()).length;
+    const stage = p.locator('.stage .photo img').first();
+    const before = await stage.getAttribute('src');
+    await p.keyboard.press('d');
+    await p.getByTestId('layers-panel').waitFor();
+    await p.getByTestId('layer-dodge-burn').click();
+    await soon(async () => (await p.getByTestId('layer-group-Dodge & Burn').count()) === 1);
+    const box = await p.getByTestId('edit-stage').locator('img').first().boundingBox();
+    await p.mouse.move(box.x + box.width * 0.3, box.y + box.height * 0.5);
+    await p.mouse.down();
+    await p.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.5, { steps: 8 });
+    await p.mouse.up();
+    await p.getByRole('slider', { name: 'Layer opacity' }).focus();
+    for (let i = 0; i < 5; i++) await p.keyboard.press('ArrowLeft');
+    const pair = async () => (await layers()).filter((l) => l.group === 'Dodge & Burn');
+    const saved = (l) => l.length === 2 && l.every((x) => x.blend === 'softLight') && l.some((x) => x.opacity < 100);
+    await settle(1200, async () => saved(await pair()));
+    const now = await pair();
+    check(saved(now), `Dodge & Burn, a stroke and a lower Opacity saved as Layers (${JSON.stringify(now.map((l) => [l.name, l.blend, l.opacity]))})`);
+    const drawn = await p.waitForFunction((b) => document.querySelector('.stage .photo img')?.getAttribute('src') !== b, before, { timeout: 60000 }).then(() => true, () => false);
+    check(drawn, 'the engine drew the photo with its Layers');
+    await p.screenshot({ path: `${out}live-deep.png` });
+    await p.keyboard.press('Escape');
+    check(await soon(async () => !(await p.getByTestId('mask-new-brush').innerText()).includes('Painting')) && (await p.getByTestId('layers-panel').count()) === 1, 'the first Esc puts the brush down');
+    await p.keyboard.press('Escape');
+    check(await soon(async () => (await p.getByTestId('layers-panel').count()) === 0 && /#\/edit/.test(p.url())), 'Esc left Deep mode and stayed in Edit');
+    // Words the engine doesn't know say so and leave no empty Layer (0.1.42 nearly shipped one).
+    await p.keyboard.press('d');
+    await p.getByTestId('layer-words').fill('the red bicycle');
+    await p.getByTestId('layer-words').press('Enter');
+    check(await soon(async () => (await p.getByText(/by words needs|Found no red bicycle/).count()) > 0, 30000), 'words it cannot find say so (which words work, or none found here)');
+    await p.getByTestId('layer-words').fill('the sky');
+    await p.getByTestId('layer-words').press('Enter');
+    check(await soon(async () => (await layers()).some((l) => l.mask.kind === 'words' && l.mask.text === 'the sky'), 20000), 'selecting the sky by words saved a Layer');
+    check(!(await layers()).some((l) => l.mask.text === 'the red bicycle'), 'no Layer for the words it could not find');
+    await p.getByTestId('layer-words').blur();
+    await p.keyboard.press('Escape');
+    check((await layers()).length === had + 3, `leaving Deep mode kept the Layers (${had} before, ${(await layers()).length} now)`);
   }
   if (run('people')) {
     // People: the face models read the Shoot in the Queue, and list_people groups the faces.

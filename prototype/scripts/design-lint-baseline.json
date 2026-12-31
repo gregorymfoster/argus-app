@@ -25,9 +25,6 @@
   "src/ui/Histogram.tsx": {
     "color": 4
   },
-  "src/ui/MaskingPanel.tsx": {
-    "color": 3
-  },
   "src/ui/Overlays.tsx": {
     "color": 4,
     "kbd": 1

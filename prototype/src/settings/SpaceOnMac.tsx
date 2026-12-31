@@ -4,6 +4,7 @@
 
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Slider } from '@/components/ui/slider';
 import { bytes } from '../data/libraries';
 import { LIMITS, downloadOriginals, freeUpSpace, setKeepOriginals, useCloudSummary, type Keep } from '../data/cloud';
@@ -12,10 +13,11 @@ import { errorText } from '../data/errors';
 
 const GB = 1e9;
 type Mode = Keep['keep'];
-const MODES: { value: Mode; label: string; title: string }[] = [
+// Three plain answers; counting previews and caches too is a tick under the limit, not a fourth
+// mode (Greg, 2026-12-30, design details review E).
+const MODES: { value: 'all' | 'limit' | 'previews'; label: string; title: string }[] = [
   { value: 'all', label: 'Keep all', title: 'Every original stays on this Mac' },
-  { value: 'limit', label: 'Up to a limit', title: 'Keep recent Picks first, then other recent originals' },
-  { value: 'working', label: 'Combined limit', title: 'Count copied originals, previews and caches together. Keep offline previews and active Photos even above the limit.' },
+  { value: 'limit', label: 'Up to a limit', title: 'Keep recent Picks first, then other recent originals; the rest stay only in Drive' },
   { value: 'previews', label: 'Only previews', title: 'Keep previews here after Drive verifies the originals' },
 ];
 const fail = (e: unknown) => toast(errorText(e), { id: 'argus' });
@@ -38,16 +40,16 @@ export function SpaceOnMac({ hasDrive, onChange }: { hasDrive: boolean; onChange
     <div className="store-space" data-testid="space-on-mac">
       <h3 className="store-h">
         Space on this Mac
-        <span className="faint">{mode === 'working' ? 'Includes previews and caches. Active Photos and offline previews can exceed the limit.' : hasDrive ? 'the limit covers originals only' : 'add a Google Drive backup to keep originals only in Drive'}</span>
+        {!hasDrive && <span className="faint">add a Google Drive backup to keep originals only in Drive</span>}
       </h3>
       <div className="lib-row">
-        <span>Originals on this Mac</span>
+        <span>Originals</span>
         <span className="grow" />
-        <Seg label="Which originals stay on this Mac" value={mode} onChange={(v: Mode) => set(v === 'limit' || v === 'working' ? { keep: v, limit_bytes: limitGb * GB } : { keep: v } as Keep)} items={MODES} />
+        <Seg label="Which originals stay on this Mac" value={mode === 'working' ? 'limit' : mode} onChange={(v: Mode) => v !== (mode === 'working' ? 'limit' : mode) && set(v === 'limit' ? { keep: v, limit_bytes: limitGb * GB } : { keep: v } as Keep)} items={MODES} />
       </div>
       {(mode === 'limit' || mode === 'working') && (
         <div className="lib-row">
-          <span className="muted nowrap">{mode === 'working' ? 'Combined limit' : 'Local originals limit'}</span>
+          <span className="muted nowrap">Limit</span>
           <Slider
             className="store-limit"
             aria-label="Space for originals on this Mac"
@@ -61,6 +63,12 @@ export function SpaceOnMac({ hasDrive, onChange }: { hasDrive: boolean; onChange
           <span className="faint">Recent Picks stay first</span>
         </div>
       )}
+      {(mode === 'limit' || mode === 'working') && (
+        <label className="lib-row" title="Active Photos and offline previews can still go over the limit">
+          <Checkbox checked={mode === 'working'} onCheckedChange={(c) => set({ keep: c === true ? 'working' : 'limit', limit_bytes: limitGb * GB })} data-testid="keep-count-all" />
+          Count previews and caches in the limit too
+        </label>
+      )}
       <div className="store-stats">
         <div className="store-stat">
           <span className="faint">Freed</span>
@@ -68,7 +76,7 @@ export function SpaceOnMac({ hasDrive, onChange }: { hasDrive: boolean; onChange
           <span className="faint">{c.photos.toLocaleString()} originals only in Drive</span>
         </div>
         <div className="store-stat">
-          <span className="faint">Could leave now</span>
+          <span className="faint">Ready to free</span>
           <span className="store-big muted">{bytes(here)}</span>
           <span className="faint">{c.can_free.toLocaleString()} on this Mac and checked in Drive</span>
         </div>
@@ -77,15 +85,22 @@ export function SpaceOnMac({ hasDrive, onChange }: { hasDrive: boolean; onChange
           <span className="faint">Drive may hold the only copy. Argus checks each file before freeing space and again when it downloads. Referenced files stay put.</span>
         </div>
       </div>
-      <div className="lib-row">
-        <span className="grow" />
-        <Button size="sm" variant="ghost" disabled={!c.photos} onClick={() => void downloadOriginals().then(() => toast('Downloading originals on the Queue'), fail)}>
-          Download all originals · {bytes(c.bytes)}
-        </Button>
-        <Button size="sm" variant="outline" disabled={!hasDrive || !c.can_free} onClick={() => void freeUpSpace().then(() => toast('Freeing space on the Queue'), fail)} data-testid="free-up-space">
-          Free up {bytes(here)} now
-        </Button>
-      </div>
+      {/* Only what there is to do: "Free up 0 KB now" and "Download all originals · 0 KB" were dead buttons (2026-12-30). */}
+      {(c.photos > 0 || (hasDrive && c.can_free > 0)) && (
+        <div className="lib-row">
+          <span className="grow" />
+          {c.photos > 0 && (
+            <Button size="sm" variant="ghost" onClick={() => void downloadOriginals().then(() => toast('Downloading originals on the Queue'), fail)}>
+              Download all originals · {bytes(c.bytes)}
+            </Button>
+          )}
+          {hasDrive && c.can_free > 0 && (
+            <Button size="sm" variant="outline" onClick={() => void freeUpSpace().then(() => toast('Freeing space on the Queue'), fail)} data-testid="free-up-space">
+              Free up {bytes(here)} now
+            </Button>
+          )}
+        </div>
+      )}
     </div>
   );
 }

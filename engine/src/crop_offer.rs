@@ -216,6 +216,7 @@ fn strip_marker(note: &str) -> &str {
     }
 }
 
-fn stem(file: &str) -> &str {
+/// A file's name without its extension, as Argus shows it.
+pub(crate) fn stem(file: &str) -> &str {
     file.rsplit_once('.').map_or(file, |(s, _)| s)
 }

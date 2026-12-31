@@ -93,7 +93,6 @@
 .side-thumbs button:hover { opacity: 1; }
 .side-thumbs button.on { opacity: 1; outline: 1.5px solid var(--accent); outline-offset: -1.5px; }
 .histogram svg { display: block; width: 100%; height: 56px; }
-.histogram-exif { display: flex; justify-content: space-between; font-size: 10px; color: var(--text-3); margin-top: 4px; }
 
 .ai-bar { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 6px 0 10px; border-radius: 6px; background: var(--fill); font-size: 12px; flex: none; min-width: 0; }
 .ai-bar > svg { color: var(--accent); flex: none; }
@@ -133,17 +132,27 @@
 .export-v2 .ex-num { flex: none; width: 90px; appearance: textfield; -moz-appearance: textfield; }
 .export-v2 .ex-num::-webkit-inner-spin-button, .export-v2 .ex-num::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
 .export-v2 .ex-example { flex: 1 1 auto; min-width: 0; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.export-toast { display: flex; flex-direction: column; gap: 6px; min-width: 240px; }
+.export-toast { display: flex; flex-direction: column; gap: 6px; overflow-wrap: anywhere; }
+[data-sonner-toast]:has(.export-toast) [data-content] { min-width: 0; }
 
 /* Cull mode's Survey (screens/CullMode.tsx): every frame of a moment side by side. */
 .burst-progress { width: 90px; height: 3px; border-radius: 2px; background: var(--fill); overflow: hidden; flex: none; }
 .burst-progress > span { display: block; height: 100%; background: var(--accent); transition: width 240ms ease; }
 .burst-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 10px; padding: 12px 14px 10px; background: var(--canvas); }
-.burst-grid { flex: 1 1 auto; min-height: 0; display: grid; gap: 8px; align-content: center; justify-content: center; grid-template-columns: repeat(var(--cols, 3), var(--cell-w, minmax(0, 1fr))); container-type: size; overflow: hidden; padding: 6px; }
+/* Wrapping rows rather than a grid, so a short last row sits centred instead of leaving a hole (Greg, 2026-12-30). */
+.burst-grid { flex: 1 1 auto; min-height: 0; display: flex; flex-wrap: wrap; gap: 8px; align-content: center; justify-content: center; container-type: size; overflow: hidden; padding: 6px; }
+.burst-grid > * { flex: 0 0 var(--cell-w, calc((100% - 8px * (var(--cols, 3) - 1)) / var(--cols, 3))); min-width: 0; }
 .burst-cell { margin: 0; min-width: 0; width: var(--cell-w, min(100%, calc(max(100cqh / var(--rows, 1) - 36px, 90px) * var(--ar, 1.5)))); display: flex; flex-direction: column; gap: 5px; cursor: default; }
 .burst-cell > .photo { width: 100%; aspect-ratio: var(--ar, 3 / 2); border-radius: 4px; overflow: hidden; box-shadow: 0 0 0 1px rgb(255 255 255 / 0.08); transition: box-shadow 120ms ease, opacity 120ms ease; }
-.burst-cell.kept > .photo { box-shadow: 0 0 0 3px var(--pick); }
-.burst-cell.focus > .photo { outline: 2px solid var(--text); outline-offset: 3px; }
+.burst-cell.kept > .photo { box-shadow: 0 0 0 2px var(--pick); }
+/* Four focus corners sit outside the Pick edge. The caption occupies the last 25px. */
+.burst-cell.focus::before, .burst-cell.focus::after {
+  content: ''; position: absolute; pointer-events: none; inset-inline: -4px; height: 13px;
+  border-inline: 2px solid var(--text);
+  background: linear-gradient(90deg, var(--text) 11px, transparent 11px calc(100% - 11px), var(--text) calc(100% - 11px)) top / 100% 2px no-repeat;
+}
+.burst-cell.focus::before { top: -4px; }
+.burst-cell.focus::after { bottom: 21px; transform: rotate(180deg); }
 .burst-cell.faded > .photo { opacity: 0.35; }
 .burst-cell figcaption { display: flex; align-items: center; gap: 6px; height: 20px; overflow: hidden; font-size: 11px; color: var(--text-3); min-width: 0; }
 .burst-cell figcaption .grow { flex: 1 1 0; }
@@ -154,7 +163,7 @@
 .mode-switch { display: inline-flex; align-items: center; gap: 2px; flex: none; }
 .mode-switch button { height: 26px; display: inline-flex; align-items: center; gap: 6px; padding: 0 8px; border: none; border-radius: 6px; background: transparent; color: var(--text-2); font-size: 12.5px; cursor: default; white-space: nowrap; transition: background var(--fast), color var(--fast); }
 .mode-switch button:hover { background: var(--hover); color: var(--text); }
-.mode-switch button.on { background: var(--chip); color: var(--text); }
+.mode-switch button.on { color: var(--accent-strong); }
 .mode-switch .count { font-size: 10.5px; color: var(--text-3); }
 /* The switch never moves between modes (Greg, 2026-11-02: "it layout shifts a ton"). It starts
    right after a --rail-w left column in every mode (the sidebar, a rail, or a HeadLead), and it
@@ -162,15 +171,12 @@
    width (Greg, 2026-11-29; it was five icons under 1600px), and the open mode looks like the
    rest but for its chip. `just layout` holds it. */
 .panel-head:has(> .mode-switch) { padding-left: 10px; }
-.panel-head:has(> .head-lead:not(.edit-lead)) { padding-left: 0; }
+.panel-head:has(> .head-lead) { padding-left: 0; }
 .head-lead { width: var(--rail-w); align-self: stretch; flex: none; display: flex; align-items: center; gap: 8px; min-width: 0; padding: 0 10px 0 14px; margin-right: 2px; border-right: 1px solid var(--border); }
 .head-lead > * { flex: none; }
 .head-lead .trunc { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mac-app .workspace.full > .panel:first-child .panel-head:has(> .head-lead:not(.edit-lead)) { padding-left: 0; }
+.mac-app .workspace.full > .panel:first-child .panel-head:has(> .head-lead) { padding-left: 0; }
 .mac-app .head-lead { padding-left: 84px; }
-/* Edit's lead stands in for the Picks rail only while the rail is hidden. */
-.head-lead.edit-lead { display: none; }
-@media (max-width: 1180px) { .head-lead.edit-lead { display: flex; } .panel-head:has(> .edit-lead) { padding-left: 0; } }
 @container (max-width: 1100px) { .cull-head h1 { display: none; } }
 
 /* Cull mode: the moments rail, then the Survey or rows of moments. */
@@ -222,21 +228,21 @@
 .rail-group { display: flex; align-items: center; justify-content: space-between; gap: 6px; height: 26px; padding: 6px 8px 0; font-size: 10.5px; color: var(--text-3); }
 .rail-group .mono { margin-left: 2px; }
 .rail-act { height: 20px; font-size: 11px; }
-/* Picks as thumbnails, two across; a group title spans both columns. */
-.picks-rail .rail-list { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; align-content: start; padding: 0 8px 8px; }
-.picks-rail .rail-group, .picks-rail .rail-empty { grid-column: 1 / -1; padding-left: 0; padding-right: 0; }
-.pick-row { position: relative; display: block; padding: 0; border: none; border-radius: 4px; background: var(--photo-well); cursor: default; }
-.pick-row .photo { width: 100%; aspect-ratio: 3 / 2; border-radius: 4px; overflow: hidden; }
+/* One row at every width. The Photo keeps the entire width of the stage. */
+.picks-rail { display:flex; align-items:center; flex:none; min-width:0; gap:8px; padding:0 10px; border-top:1px solid var(--border); background:var(--panel); }
+.picks-rail .rail-list { flex-direction:row; align-items:center; overflow-x:auto; overflow-y:hidden; min-width:0; padding:7px 4px; scrollbar-width:none; gap:7px; }
+.picks-rail .rail-list::-webkit-scrollbar { display:none; }
+.picks-rail .rail-group { flex:none; width:110px; height:auto; padding:0; }
+.picks-rail .rail-foot { border:0; padding:0; }
+.pick-summary { display:flex; flex:none; flex-direction:column; align-items:center; font-size:11px; }
+.pick-summary button { font-size:11px; padding:0; height:22px; }
+.pick-row { flex:none; width:72px; position:relative; display:block; padding:0; border:none; border-radius: 2px; background:var(--photo-well); cursor:default; }
+.pick-row .photo { width: 100%; aspect-ratio: 3 / 2; border-radius: 2px; overflow: hidden; }
 .pick-row:hover { outline: 1px solid var(--border-hover); outline-offset: 1px; }
 .pick-row.on { outline: 2px solid var(--text); outline-offset: 1px; }
 .rail-empty { padding: 10px 8px; font-size: 12px; }
 
-/* A narrow window gives Edit's stage the room; ⌘← ⌘→ still walk the Picks. The rail's right
-   edge is the column edge, so the panel after it adds no second hairline. */
 .workspace > .moment-rail + .panel { border-left: none; }
-@media (min-width: 1181px) { .picks-main .filmstrip { display: none; } }
-.picks-rail .rail-foot { white-space: normal; }
-@media (max-width: 1180px) { .picks-rail { display: none; } }
 /* Under the Mac's traffic lights (no sidebar): the rail starts below them, as the sidebar does. */
 .mac-app .workspace.full .moment-rail { padding-top: 26px; }
 /* The Survey's frames share one box from fitGrid; each Photo sits whole inside it. */
@@ -244,12 +250,10 @@
 .burst-grid .burst-cell > .photo img { object-fit: contain; }
 /* Cull flags at a glance: solid Pick, faded Reject with a red cross, dashed "needs a flag". */
 .burst-cell { position: relative; }
-.cell-flag { position: absolute; top: 8px; left: 8px; width: 24px; height: 24px; display: grid; place-items: center; border-radius: 6px; pointer-events: none; }
-.cell-flag.pick { background: var(--pick); color: var(--bg); }
-.cell-flag.reject { background: var(--reject); color: var(--bg); }
-.burst-cell .v-chip.pick { background: var(--pick); border-color: var(--pick); color: var(--bg); }
-.burst-cell .v-chip.reject { background: var(--reject-bg); border-color: var(--reject-line); }
-.burst-cell .v-chip.needs { background: transparent; border: 1px dashed var(--border-strong); color: var(--text-2); }
+.burst-cell .v-chip:is(.pick, .reject) { background: transparent; padding-inline: 2px; transform-origin: left center; }
+/* Unflagged reads as plain grey text; only the focused frame's gets the dashed box, so the grid isn't a wall of boxes (Greg, 2026-12-30). */
+.burst-cell .v-chip.needs { background: transparent; border: 1px dashed transparent; color: var(--text-3); padding-inline: 2px; }
+.burst-cell.focus .v-chip.needs { border-color: var(--border-strong); color: var(--text-2); padding-inline: 7px; }
 /* Pages of a big Stack: a bar above the Survey with dots per page (done ones green). */
 .page-bar { flex: none; display: flex; align-items: center; gap: 10px; height: 30px; padding: 0 4px; font-size: 12px; color: var(--text-2); }
 .page-dots { display: inline-flex; align-items: center; gap: 5px; }
@@ -273,16 +277,16 @@
 .wm-pills { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .wm-pill { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border-radius: 999px; background: var(--fill); color: var(--text-2); font-size: 11.5px; white-space: nowrap; }
 .wm-pill.warn { color: var(--shoot); }
-.wm-callout, .wm-runall { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--raised); font-size: 12.5px; }
-.wm-runall { border-color: var(--border-hover); }
+.wm-callout, .wm-runall { display: flex; align-items: center; gap: 12px; padding: 12px 0 4px; border-top: 1px solid var(--border); font-size: 12.5px; }
 .wm-h { font-size: 12.5px; font-weight: 600; color: var(--text); }
-.wm-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 12px; align-items: start; }
-.wm-card { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); min-width: 0; font-size: 12px; }
+/* One flat sheet split by hairlines, never cards (design.md; Greg 2026-12-30): Stages full width, Mac and the Queue side by side under it. */
+.wm-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); column-gap: 32px; align-items: start; }
+.wm-card { display: flex; flex-direction: column; gap: 8px; padding: 12px 0 8px; border-top: 1px solid var(--border); min-width: 0; font-size: 12px; }
 .wm-card-head { display: flex; align-items: center; gap: 8px; min-height: 20px; }
 .wm-stage, .wm-job { display: grid; align-items: center; gap: 8px; min-height: 22px; }
 .wm-stage { grid-template-columns: minmax(0, 1.3fr) minmax(60px, 1.4fr) 52px 76px 104px; }
 .wm-stage-head { min-height: 16px; font-size: 10.5px; color: var(--text-3); }
-@media (min-width: 900px) { .wm-stages { grid-column: span 2; } }
+.wm-stages { grid-column: 1 / -1; }
 .wm-stage-name { color: var(--text-2); }
 .wm-stage > :first-child, .wm-job > .trunc { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .wm-stage.running .wm-stage-name { color: var(--text); }
@@ -316,8 +320,104 @@
 .guide-now { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 
 .edit-helpers.dev-section-toggle { padding: 8px 12px; width: 100%; border-bottom: 1px solid var(--border); flex: none; }
+.edit-helpers.dev-section-toggle > .grow { min-width: 0; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.edit-helpers.dev-section-toggle > .dev-note { white-space: nowrap; }
 .export-v2 .ex-details > summary { cursor: pointer; padding: 12px 0; font-size: 12px; color: var(--text-2); }
 .export-v2 .ex-details > summary:hover { color: var(--text); }
 .export-v2 .ex-details { border-bottom: 1px solid var(--border); }
 
-@container (max-width: 1140px) { .export-facts { display: none; } }
+
+/* The last Pick settles into a contact strip. Actions are live from the first frame. */
+.finish { width: min(100%, 840px); }
+.finish-strip, .finish-actions { display: flex; align-items: center; justify-content: center; gap: 8px; }
+.finish-strip .photo { flex: 0 1 auto; min-width: 0; width: min(28vw, calc(24vh * var(--ar))); aspect-ratio: var(--ar); background: transparent; border-radius: 2px; }
+.finish-strip .landing { z-index: 1; pointer-events: none; }
+.finish-strip .photo:not(.landing) { animation: fade-in 180ms var(--ease-out); }
+.finish .empty-state { padding: 24px 0 0; gap: 8px; }
+.finish .empty-title { font-weight: 500; font-size: 15px; }
+.finish .empty-body { max-width: 100%; gap: 20px; }
+.finish :is(.empty-title, .empty-body) { animation: fade-in 120ms var(--ease-out) 100ms backwards; }
+.finish-actions { flex-wrap: wrap; }
+
+/* Hand to AI (ui/HandToAi.tsx): the job, as a small form in a popover. */
+.hand-ai { width: 392px; padding: 14px; }
+.hand-ai form { display: flex; flex-direction: column; gap: 12px; }
+.hand-title { font-size: 13px; font-weight: 500; color: var(--text); }
+.hand-line { display: grid; grid-template-columns: 48px minmax(0, 1fr); gap: 10px; align-items: start; }
+.hand-line > :first-child { color: var(--text-3); line-height: 26px; }
+.hand-line > [role='group'] { justify-self: start; }
+.hand-jobs { display: flex; flex-direction: column; gap: 1px; }
+.hand-jobs button { display: flex; flex-direction: column; gap: 1px; padding: 5px 8px; border: 0; border-radius: 6px; background: none; color: var(--text-2); text-align: left; cursor: default; }
+.hand-jobs button:hover { background: var(--hover); }
+.hand-jobs button.on { background: var(--chip); color: var(--text); }
+.hand-what { font-size: 11px; color: var(--text-3); }
+.hand-line .field { width: 100%; height: auto; padding: 6px 8px; font-size: 12px; line-height: 1.4; resize: none; }
+.hand-rules { display: flex; gap: 8px; color: var(--text-3); font-size: 11.5px; line-height: 1.45; }
+.hand-rules svg { flex: none; margin-top: 2px; }
+.hand-rules .import-link { font-size: 11.5px; padding: 0; text-decoration: underline; text-underline-offset: 2px; }
+.hand-foot { display: flex; flex-direction: column; gap: 10px; margin: 0 -14px -14px; padding: 10px 14px 12px; border-top: 1px solid var(--border); }
+.hand-foot p { margin: 0; color: var(--text-3); font-size: 11.5px; line-height: 1.45; }
+.hand-foot > div { display: flex; justify-content: flex-end; gap: 6px; }
+
+/* What the AI app asks (screens/Ask.tsx): styles side by side, one full size, or finished Photos to check. */
+.ask { flex-direction: column; border: 0; border-radius: 0; background: var(--bg); min-height: 0; }
+.ask-said { display: flex; align-items: center; gap: 6px; margin: 0; padding: 10px 16px 0; font-size: 12px; color: var(--text-2); }
+.ask-said svg { flex: none; }
+.ask-board, .ask-checks { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: grid; gap: 12px; padding: 12px 16px; align-items: start; }
+.ask-style { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 8px; border-radius: 8px; border: 1px solid transparent; background: var(--panel); transition: border-color var(--fast), background var(--fast); }
+.ask-style.on { border-color: var(--accent); background: var(--raised); }
+.ask-pick { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 0 2px 2px; border: 0; background: none; text-align: left; cursor: default; }
+.ask-letter { flex: none; width: 22px; height: 22px; line-height: 22px; border-radius: 5px; background: var(--chip); color: var(--text-2); font-size: 11.5px; text-align: center; }
+.ask-style.on .ask-letter { background: var(--accent-strong); color: var(--on-accent); }
+.ask-idea { display: flex; flex-direction: column; min-width: 0; flex: 1 1 auto; font-size: 11.5px; color: var(--text-3); }
+.ask-idea b { font-size: 13px; font-weight: 500; color: var(--text); }
+.ask-idea > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ask-suggested { flex: none; display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--text-2); }
+.ask-tile { display: block; width: 100%; padding: 0; border: 0; border-radius: 4px; overflow: hidden; background: var(--photo-well); cursor: zoom-in; }
+.ask-photo { display: block; width: 100%; height: auto; position: relative; overflow: hidden; }
+.ask-photo.drawing { opacity: 0.35; }
+.ask-rest { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.ask-rest > div { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.ask-does { list-style: none; margin: 0; padding: 2px 2px 0; display: flex; flex-direction: column; gap: 3px; font-size: 11.5px; line-height: 1.4; color: var(--text-2); }
+.ask-foot { flex: none; display: flex; align-items: center; gap: 8px; min-width: 0; padding: 10px 16px; border-top: 1px solid var(--border); }
+.ask-foot > .field { flex: 1 1 320px; max-width: 460px; min-width: 120px; }
+.ask-full { flex: 1 1 auto; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 12px 16px; background: var(--canvas); }
+.ask-full > img { width: auto; height: auto; max-width: 100%; max-height: 100%; }
+.ask-full > span { width: auto; height: 100%; max-width: 100%; }
+.ask-strip { display: inline-flex; gap: 4px; flex: none; }
+.ask-strip button { width: 48px; height: 34px; padding: 0; border: 1px solid transparent; border-radius: 4px; overflow: hidden; background: var(--photo-well); opacity: 0.6; }
+.ask-strip button.on { border-color: var(--accent); opacity: 1; }
+.ask-strip .ask-photo { width: 100%; height: 100%; object-fit: cover; }
+.ask-styles { display: inline-flex; gap: 2px; min-width: 0; }
+.ask-styles button { min-width: 0; }
+.ask-style-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ask-foot button.on, .ask-name button.on { background: var(--chip); color: var(--text); }
+.ask-checks section { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+/* Every Photo in the same frame, so a portrait and a landscape line up. */
+.ask-well { display: flex; align-items: center; justify-content: center; aspect-ratio: 4 / 3; padding: 0; border: 1px solid transparent; border-radius: 6px; overflow: hidden; background: var(--photo-well); cursor: zoom-in; }
+.ask-well.on { border-color: var(--border-hover); }
+.ask-well > img { width: auto; height: auto; max-width: 100%; max-height: 100%; }
+.ask-name { display: flex; align-items: center; gap: 8px; min-height: 26px; font-size: 12px; }
+.ask-checks .field { height: 28px; font-size: 12px; }
+.ask-checked { display: flex; gap: 6px; margin: 2px 0 0; font-size: 11.5px; line-height: 1.4; color: var(--text-2); }
+.ask-checked svg { flex: none; margin-top: 1px; color: var(--shoot); }
+.ask-checked.clean svg { color: var(--done); }
+/* Narrower than the four actions: the styles go by letter alone. */
+@media (max-width: 1280px) { .ask-style-name { display: none; } }
+
+/* The AI app's job in the Status bar (ui/AiWork.tsx). */
+.ai-work { width: 360px; padding: 0; }
+.ai-work-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; padding: 12px 12px 0; white-space: nowrap; font-size: 11.5px; }
+.ai-work-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 13px; font-weight: 500; color: var(--text); }
+.ai-work-note { margin: 0; padding: 6px 12px 0; font-size: 11.5px; line-height: 1.45; color: var(--text-3); }
+.ai-work-steps { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px 10px; align-items: center; padding: 10px 12px; color: var(--text-2); font-size: 11.5px; }
+.ai-work-steps .mono { text-align: right; }
+.ai-work-log { list-style: none; margin: 0; padding: 8px 12px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; font-size: 11.5px; color: var(--text-2); }
+.ai-work-log li { display: flex; align-items: center; gap: 7px; min-width: 0; white-space: nowrap; }
+.ai-work-log svg { flex: none; color: var(--text-3); }
+.ai-work-log [data-kind='refused'] svg { color: var(--shoot); }
+.ai-work-log li > span:first-of-type { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ai-work-foot { display: flex; align-items: center; gap: 2px; padding: 6px; border-top: 1px solid var(--border); }
+
+/* Settings › AI apps: the smallest Export. */
+.set-edge { width: 76px; height: 26px; padding: 0 8px; font-size: 12px; text-align: right; }

@@ -38,3 +38,21 @@ test('Combine keeps the earliest name, then the biggest, then the oldest Import'
   assert.equal(earliestShoot(twins).id, '7');
   assert.equal(earliestShoot(twins.slice().reverse()).id, '7');
 });
+
+test('Shoots list by when their Photos were taken, not by name (Greg, 2026-12-30)', () => {
+  // Same day: the later afternoon Shoot comes first, whatever its name says.
+  const cafe = { id: '20', name: '2026-12-12_Cafe-Hugs', taken: '2026-12-12T16:05:00' };
+  const dog = { id: '21', name: '2026-12-12_The-Dog-Park', taken: '2026-12-12T09:30:00' };
+  // A name whose date is off: its Photos were taken the day before.
+  const odd = { id: '22', name: '2026-12-13_Coffee', taken: '2026-12-11T18:00:00' };
+  const old = { id: '3', name: '2026-10-10_halloween', taken: '2026-10-10T20:00:00' };
+  assert.deepEqual([dog, old, odd, cafe].sort(newestShootFirst).map((s) => s.id), ['20', '21', '22', '3']);
+});
+
+test('a Shoot with no capture time (empty, or the demo) sorts by its name', () => {
+  const empty = { id: '30', name: '2026-12-01_Empty', taken: null };
+  const full = { id: '31', name: '2026-11-01_Full', taken: '2026-11-01T10:00:00' };
+  assert.deepEqual([full, empty].sort(newestShootFirst).map((s) => s.id), ['30', '31']);
+  // Numeric ids from the engine compare as numbers too.
+  assert.deepEqual([{ id: 9, name: 'A' }, { id: 10, name: 'A' }].sort(newestShootFirst).map((s) => s.id), [10, 9]);
+});

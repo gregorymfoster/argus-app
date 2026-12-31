@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { useHotkeys } from '@/ui/hotkeys';
+import { useOpenPhotos } from './data/openPhotos';
 import { useKeyEcho } from './ui/motion';
 import { toast } from 'sonner';
-import { EmptyState } from './ui/Empty';
+import { EmptyState, SavedTray } from './ui/Empty';
 import { Button } from './components/ui/button';
 import { PHOTOS, PHOTO_BY_ID, SHOOT } from './data/shoot';
 import { lastRemovalAt, takeRemovedToast, undoRemoval } from './data/remove';
@@ -13,7 +14,7 @@ import { ApplyEditHost, askAuto } from './ui/ApplyEdit';
 import { CreatePresetDialog } from './ui/CreatePreset';
 import { AiGuideDialog, openAiGuide } from './ui/AiGuide';
 import { useDamagedWarning } from './data/damaged';
-import { LIVE, inCollection, exportAfterLoad, takeNoteAfterLoad, refreshLivePhotos, takeCullAfterLoad, noteAnalyzeJobs, type AnalyzeJob } from './data/live';
+import { LIVE, isOpenedSet, inCollection, exportAfterLoad, takeNoteAfterLoad, refreshLivePhotos, takeCullAfterLoad, noteAnalyzeJobs, type AnalyzeJob } from './data/live';
 import { noteImportFinished, watchImportEnd, importFailureText, importDoneText, runningImport } from './data/import';
 import { useJobs } from './data/jobs';
 import { zoom } from './ui/zoom';
@@ -29,7 +30,7 @@ import { Sidebar } from './ui/Sidebar';
 import { Palette, VariantsPanel, type Command } from './ui/Overlays';
 import { exportDraft, forgetExport } from './data/exportDraft';
 import { exportWithPrevious } from './ui/Export';
-import { picksOf } from './data/modes';
+import { editPhotos, picksOf } from './data/modes';
 import { TipProvider } from './ui/kit';
 import { Toaster } from '@/components/ui/sonner';
 import { SlowCalls } from './ui/SlowCalls';
@@ -40,6 +41,8 @@ import { PeopleScreen } from './screens/People';
 import { CullModeScreen } from './screens/CullMode';
 import { ExportScreen } from './screens/ExportMode';
 import { WorkScreen } from './screens/WorkMode';
+import { AskScreen } from './screens/Ask';
+import { useAskArrives } from './ui/AiWork';
 import { runAll, stopPrepare, usePrepare, useReadyNotice } from './data/prepare';
 import { goMode } from './ui/ViewBar';
 import type { Mode } from './data/modes';
@@ -55,6 +58,7 @@ const TOAST_GAP = 150;
 export function App() {
   const route = useRoute();
   useKeyEcho();
+  useOpenPhotos();
   const { state, dispatch } = useLibrary();
   useDeliveries();
   const [palette, setPalette] = useState(false);
@@ -112,10 +116,19 @@ export function App() {
     let live = true;
     void watchImportEnd(() => live).then((end) => {
       if (!live || !end) return;
-      if (end.failed.length) toast.error(importFailureText(end.failed), { id: 'import-failed', duration: Infinity, closeButton: true });
+      if (end.failed.length) {
+        toast.error(importFailureText(end.failed), {
+          id: 'import-failed', duration: Infinity, closeButton: true,
+          description: end.all?.imported ? importDoneText(end.all) : undefined,
+        });
+        return;
+      }
       // The finish line: without it a split card landed in its first, smallest Shoot and nothing
       // said the other 80 Photos had come in too (Greg, 2026-11-27).
-      if (end.all && (end.all.imported > 0 || !end.failed.length)) toast.success(importDoneText(end.all), { id: 'import-done', duration: 12000, closeButton: true });
+      if (end.all) toast(importDoneText(end.all), {
+        id: 'import-done', duration: 12000, closeButton: true,
+        icon: end.all.imported > 0 ? <SavedTray /> : undefined,
+      });
     });
     return () => {
       live = false;
@@ -123,6 +136,7 @@ export function App() {
   }, []);
 
   useDamagedWarning();
+  useAskArrives();
 
   // Live: a real import asked to cull the Shoot it just opened.
   useEffect(() => {
@@ -162,7 +176,8 @@ export function App() {
       const t = f.t;
       if (!t) return;
       const action = t.undo ? { label: 'Undo', onClick: () => dispatch({ type: 'undo' }) } : t.redo ? { label: 'Redo', onClick: () => dispatch({ type: 'redo' }) } : undefined;
-      toast(t.text, { id: 'argus', action });
+      const showToast = t.success ? toast.success : toast;
+      showToast(t.text, { id: 'argus', action });
     };
     f.timer = window.setTimeout(show, Math.max(0, f.last + TOAST_GAP - Date.now()));
   }, [state.toast, dispatch]);
@@ -227,7 +242,7 @@ export function App() {
       }, picksOf(state)),
       // Left Work's Stages card (Greg, 2026-11-29): rare, so it lives here.
       ...(preparing ? [{ label: 'Stop preparing the Shoot', run: () => void stopPrepare() }] : []),
-      { label: 'Export Picks with Previous', hint: '⌥⇧⌘E', run: () => exportWithPrevious(picksOf(state)) },
+      { label: isOpenedSet() ? 'Export opened photos with Previous' : 'Export Picks with Previous', hint: '⌥⇧⌘E', run: () => exportWithPrevious(editPhotos(state)) },
       { label: 'How the AI helps', run: openAiGuide },
       { label: 'Settings…', hint: '⌘,', run: () => openSettings() },
       { label: 'Keyboard shortcuts', hint: '⌘/', run: () => openSettings('keys') },
@@ -258,7 +273,7 @@ export function App() {
   }, { preventDefault: true });
   useHotkeys('mod+shift+e', () => { forgetExport(); go({ name: 'export' }); }, { preventDefault: true, enabled: route.name !== 'export' });
   // Lightroom's Export with Previous: last settings, no dialog.
-  useHotkeys('mod+alt+shift+e', () => exportWithPrevious(picksOf(state)), { preventDefault: true }, [state]);
+  useHotkeys('mod+alt+shift+e', () => exportWithPrevious(editPhotos(state)), { preventDefault: true }, [state]);
   useHotkeys('mod+shift+i', () => go({ name: 'import' }), { preventDefault: true });
   // Run it all: every held job now at Full, from anywhere (Greg, 2026-11-02: "a big 'run all the hard work' button").
   useHotkeys('mod+shift+r', () => void runAll().then(() => toast('Running it all: every waiting job, at Full', { id: 'argus' })), { preventDefault: true });
@@ -304,6 +319,9 @@ export function App() {
       break;
     case 'work':
       body = <WorkScreen />;
+      break;
+    case 'ask':
+      body = <AskScreen />;
       break;
     case 'edit':
       body = <EditScreen key={route.id} id={route.id} />;

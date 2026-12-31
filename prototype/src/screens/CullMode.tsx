@@ -11,7 +11,7 @@ import { useEyeFlags } from '../data/facts';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useHotkeys } from '@/ui/hotkeys';
-import { ChevronLeft, ChevronRight, Flag, Layers, Merge, Repeat, Sparkles, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Flag, Layers, Merge, Sparkles, X } from 'lucide-react';
 import { PHOTOS, PHOTO_BY_ID } from '../data/shoot';
 import type { Photo, Verdict } from '../domain/types';
 import { fitGrid, keptOnEnter, moments, pageSize, pages, type Moment } from '../domain/moments';
@@ -21,6 +21,8 @@ import { inPass } from '../domain/rounds';
 import { go, openFrom } from '../router';
 import { PhotoView, photoRatio } from '../ui/PhotoView';
 import { Stars } from '../ui/Stars';
+import { CullFinish, landingFor } from '../ui/CullFinish';
+import { Tick, useChanged } from '../ui/motion';
 import { EmptyState } from '../ui/Empty';
 import { Button } from '@/components/ui/button';
 import { Kbd, Seg, Tip, VERDICT_LABEL, ESC_OUTSIDE_DIALOGS } from '../ui/kit';
@@ -72,6 +74,17 @@ const holds = (m: Moment) => (m.kind === 'stack' ? `Stack of ${m.photoIds.length
 /** What a Round calls your two marks. */
 const ROUND_LABEL = { pick: 'Kept', reject: 'Cut' } as const;
 
+function MomentMark({ mine, children, title }: { mine: 'pick' | 'reject' | null; children: React.ReactNode; title?: string }) {
+  const change = useChanged(mine);
+  return (
+    <span key={change} className={`v-chip ${mine ?? 'needs'}${mine && change ? ' stamp' : ''}`} title={title}>
+      {mine === 'pick' && <Flag size={10} strokeWidth={2.2} fill="currentColor" />}
+      {mine === 'reject' && <X size={10} strokeWidth={2.6} />}
+      {children}
+    </span>
+  );
+}
+
 /** `only`: a selection from the grid (C) to go through as one moment, in place of the Shoot's own. */
 export function CullModeScreen({ start, pass = 1, only }: { start?: string; pass?: number; only?: string[] }) {
   const { state, dispatch } = useLibrary();
@@ -112,11 +125,15 @@ export function CullModeScreen({ start, pass = 1, only }: { start?: string; pass
   const cutWord = pass > 1 ? 'cut' : 'rejected';
   const doneCount = list.filter(isDone).length;
   const unflagged = list.reduce((n, m) => n + m.photoIds.filter((id) => !settled(id)).length, 0);
-  const [at, setAt] = useState(() => {
+  const [position, setAt] = useState(() => {
     const i = list.findIndex((m) => m.id === start || m.photoIds.includes(start ?? ''));
     if (i >= 0) return i;
     return Math.max(0, list.findIndex((m) => !isDone(m)));
   });
+  // Undo can reopen the last decision. Resolve the moment before rendering
+  // its title or grid, including the frame between Undo and the next effect.
+  const at = position >= list.length && unflagged ? list.findIndex((m) => !isDone(m)) : position;
+  if (at !== position) setAt(at);
   // How many moments show together, from `at`: 1 is the Survey, more are rows.
   const [span, setSpan] = useState(1);
   const shown = list.slice(at, at + span);
@@ -160,7 +177,10 @@ export function CullModeScreen({ start, pass = 1, only }: { start?: string; pass
   // The change that marks a frame: a flag in pass 1, a keep or cut in a Round.
   const markAction = (id: string, v: Verdict): Action =>
     pass > 1 ? { type: 'pass/set', id, pass, kept: v === 'unflagged' ? null : v === 'pick' } : { type: 'verdict/set', id, verdict: v, by: 'you' };
+  const lastPick = useRef<string | undefined>(undefined);
+  const [landing, setLanding] = useState<ReturnType<typeof landingFor>>();
   const set = (id: string, v: Verdict) => {
+    if (v === 'pick') lastPick.current = id;
     if (pass > 1) return dispatch(markAction(id, v));
     if (v === 'pick') pickedHere.add(id);
     else pickedHere.delete(id);
@@ -209,7 +229,11 @@ export function CullModeScreen({ start, pass = 1, only }: { start?: string; pass
         if (!same) actions.push(markAction(id, target));
       }
     const n = screen.reduce((a, m) => a + m.photoIds.length, 0);
-    dispatch({ type: 'batch', label: `${pass > 1 ? `Round ${pass}: kept` : 'Kept'} ${keptHere.size}, ${cutWord} ${n - keptHere.size}`, actions });
+    // The last Undo may cover only a page even as the finish shows the whole Shoot.
+    const scope = finals ? 'Final review' : book.length > 1 ? `Page ${page + 1}`
+      : span > 1 ? `Moments ${at + 1}–${at + span}` : list.length > 1 ? `Moment ${at + 1}` : '';
+    const label = [pass > 1 && `Round ${pass}`, scope, `${keptHere.size} kept, ${n - keptHere.size} ${cutWord}`].filter(Boolean).join(' · ');
+    dispatch({ type: 'batch', label, actions });
     const pickedSoFar = new Set([...elsewhere, ...keptHere]);
     if (span === 1 && book.length > 1 && !finals) {
       if (page < book.length - 1) return setPage(page + 1);
@@ -240,7 +264,13 @@ export function CullModeScreen({ start, pass = 1, only }: { start?: string; pass
     const after = at + span;
     setSpan(1);
     // `state` is this render's, so the moments just flagged still read as open: skip them.
-    setAt(next(after, new Set(shown.map((m) => m.id))));
+    const destination = next(after, new Set(shown.map((m) => m.id)));
+    if (!selection && destination === list.length) {
+      const last = lastPick.current;
+      const id = last && keptHere.has(last) ? last : cur && keptHere.has(cur.id) ? cur.id : [...keptHere].at(-1);
+      setLanding(id ? landingFor(id) : last ? { id: last } : undefined);
+    }
+    setAt(destination);
   };
 
   // To do (Greg, 2026-11-02: "filter down to just the ones that we still need to decide on"): the
@@ -356,11 +386,6 @@ export function CullModeScreen({ start, pass = 1, only }: { start?: string; pass
 
   const total = list.length;
   const finished = at >= total && unflagged === 0;
-  // An Undo after the last moment reopens one: go back to it rather than show an empty view.
-  useEffect(() => {
-    if (at >= total && unflagged > 0) setAt(next(0));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [at, total, unflagged]);
   const first = shown[0];
   // A selection has no done screen of its own: once it is settled, back to the grid it came from.
   useEffect(() => {
@@ -372,9 +397,9 @@ export function CullModeScreen({ start, pass = 1, only }: { start?: string; pass
   const round = pass > 1 ? `Round ${pass} · ` : '';
   const title = finished || !total ? (pass > 1 ? `Round ${pass}` : 'Cull') : `${round}${span > 1 ? `Moments ${at + 1} to ${at + span} together` : `${selection ? `Selection · ${first.photoIds.length} frames` : `${label(first, at + 1)} · ${at + 1} of ${total} · ${holds(first)}`}${pageNote}`}`;
   // The next Round goes over this one's keepers (Round 1's are your Picks).
-  const keepers = imported.filter((p) => roundIn(state, p.id).round >= pass).length;
+  const keptPhotos = finished && !selection ? imported.filter((p) => roundIn(state, p.id).round >= pass) : [];
   const nextRound = () => go({ name: 'moments', pass: pass + 1 });
-  const canNext = finished && keepers >= 2;
+  const canNext = finished && keptPhotos.length >= 2;
   const best = first?.kind === 'stack' ? PHOTO_BY_ID[first.photoIds[0]] : undefined;
   // Only what the person kept: an AI pick they haven't confirmed still "Needs a flag".
   const pickedCount = frames.filter((p) => yourPick(p.id)).length;
@@ -385,8 +410,7 @@ export function CullModeScreen({ start, pass = 1, only }: { start?: string; pass
   const cell = (p: Photo, m: Moment, i: number, size: 'full' | 'thumb') => {
     const v = verdictOf(state, p.id);
     const r = starsOf(state, p.id);
-    // Your flag, told apart at a glance (Greg, 2026-11-01): a Pick gets a thick blue ring and a
-    // solid badge, a Reject fades with a red cross, and a frame you haven't flagged says so.
+    // Focus corners and the Pick edge can coexist. Only the photo fades on Reject.
     const mine = markOf(p.id);
     const eyes = selection && eyesOf(p.id);
     return (
@@ -398,16 +422,14 @@ export function CullModeScreen({ start, pass = 1, only }: { start?: string; pass
         onDoubleClick={() => zoom(p.id)}
         data-testid={`burst-${p.id}`}
         data-verdict={v ?? 'unflagged'}
+        data-mark={mine ?? undefined}
       >
         <PhotoView photo={p} size={size} recipe={state.recipes[p.id]} look={state.look} edits />
-        {mine && <span className={`cell-flag ${mine}`}>{mine === 'pick' ? <Flag size={12} strokeWidth={2.4} fill="currentColor" /> : <X size={13} strokeWidth={2.8} />}</span>}
         <figcaption>
           {/* Until you flag it, the AI's Verdict is only a suggestion and reads as one. */}
-          <span className={`v-chip ${mine ?? 'needs'}`} title={mine ? undefined : pass > 1 ? `Not marked in Round ${pass} yet: Z keeps, X cuts` : 'Not flagged by you yet: Z keeps, X rejects'}>
-            {mine === 'pick' && <Flag size={10} strokeWidth={2.2} fill="currentColor" />}
-            {mine === 'reject' && <X size={10} strokeWidth={2.6} />}
+          <MomentMark mine={mine} title={mine ? undefined : pass > 1 ? `Not marked in Round ${pass} yet: Z keeps, X cuts` : 'Not flagged by you yet: Z keeps, X rejects'}>
             {mine ? markWord[mine] : pass > 1 ? 'Keep or cut' : v === 'pick' || v === 'reject' ? `Needs a flag · AI ${VERDICT_LABEL[v].toLowerCase()}` : 'Needs a flag'}
-          </span>
+          </MomentMark>
           {m.kind === 'stack' && i === 0 && (
             <span className="v-chip accent" title="Best frame of this Stack: the AI cull's pick, else the sharpest frame with eyes open">
               <Sparkles size={10} /> Best
@@ -508,40 +530,15 @@ export function CullModeScreen({ start, pass = 1, only }: { start?: string; pass
               )}
             </>
           )}
-          {canNext && (
-            <Tip label={`Restack your ${keepers} keepers and go through them again`} keys="R">
-              <Button variant="ghost" size="sm" onClick={nextRound} data-testid="next-round-head">
-                <Repeat size={12} /> Round {pass + 1}
-              </Button>
-            </Tip>
-          )}
         </header>
         {!total || finished ? (
           <div className="burst-empty">
-            <EmptyState
-              art={total ? 'culled' : 'tray'}
-              title={total ? (pass > 1 ? `Round ${pass} done: ${keepers} of ${list.reduce((a, m) => a + m.photoIds.length, 0)} kept` : `All ${total} moments culled`) : pass > 1 ? `Nothing to go through in Round ${pass}` : 'Nothing to cull yet'}
-              testId="bursts-done"
-            >
-              {!total && (pass > 1 ? `Round ${pass} runs over Round ${pass - 1}'s keepers, and there are none yet.` : 'Import a Shoot first.')}
-              {canNext ? (
-                <>
-                  <span>{pass > 1 ? `Go through your ${keepers} keepers again, restacked into moments.` : `Go through your ${keepers} Picks again, restacked into moments. Cuts stay Picks.`}</span>
-                  <span className="row" style={{ gap: 8 }}>
-                    <Button size="sm" onClick={nextRound} data-testid="next-round">
-                      <Repeat size={12} /> Start Round {pass + 1} <Kbd>R</Kbd>
-                    </Button>
-                    <Button size="sm" variant="ghost" onClick={() => go({ name: 'cull' })}>
-                      Back to the Library <Kbd>Esc</Kbd>
-                    </Button>
-                  </span>
-                </>
-              ) : (
-                <Button size="sm" onClick={() => go({ name: 'cull' })}>
-                  Back to the Library <Kbd>Esc</Kbd>
-                </Button>
-              )}
-            </EmptyState>
+            {!total ? (
+              <EmptyState art="tray" title={pass > 1 ? `Nothing to go through in Round ${pass}` : 'Nothing to cull yet'} testId="bursts-done">
+                {pass > 1 ? `Round ${pass} runs over Round ${pass - 1}'s keepers, and there are none yet.` : 'Import a Shoot first.'}
+                <Button size="sm" onClick={() => go({ name: 'cull' })}>Back to the Library <Kbd>Esc</Kbd></Button>
+              </EmptyState>
+            ) : !selection && <CullFinish list={list} keepers={keptPhotos} pass={pass} landing={landing} nextRound={nextRound} />}
           </div>
         ) : (
           <div className="burst-body">
@@ -600,9 +597,10 @@ export function CullModeScreen({ start, pass = 1, only }: { start?: string; pass
           </div>
         )}
         <StatusFoot className="view-foot">
-          <span>{frames.length ? `${frames.length} ${frames.length === 1 ? 'frame' : 'frames'} · ${pickedCount} kept` : ''}</span>
+          {!!frames.length && <span>{frames.length} {frames.length === 1 ? 'frame' : 'frames'} · <Tick value={pickedCount} /> kept</span>}
           <span className="grow" />
-          <Hints items={[['← →', 'Frame'], ['Z', 'Keep'], ['X', pass > 1 ? 'Cut' : 'Reject'], ['↵', pass > 1 ? 'Keep, cut rest' : 'Keep, reject rest'], ['⇧↓', 'Show next too'], [span > 1 ? '↑ ↓' : 'Tab', span > 1 ? 'Row' : 'Moment'], ...(span === 1 && book.length > 1 ? [['[ ]', 'Page'] as [string, string]] : []), ['Space', 'Loupe'], ['T', todo ? 'All' : 'To do'], ['Esc', 'Library']]} />
+{/* The keys that decide a moment; ⌘/ lists the rest (arrows, ⇧↓, Space, T, Esc), Greg 2026-12-30. */}
+          {!!frames.length && <Hints items={[['Z', 'Keep'], ['X', pass > 1 ? 'Cut' : 'Reject'], ['↵', pass > 1 ? 'Keep, cut rest' : 'Keep, reject rest'], [span > 1 ? '↑ ↓' : 'Tab', span > 1 ? 'Row' : 'Moment'], ...(span === 1 && book.length > 1 ? [['[ ]', 'Page'] as [string, string]] : []), ['⌘/', 'All keys']]} />}
         </StatusFoot>
       </div>
     </div>

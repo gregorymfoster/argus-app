@@ -60,9 +60,9 @@ fn an_exif_pointer_into_the_pixels_fails_instead_of_aborting() {
         return;
     };
     let e = rawcheck::check(&bad).expect_err("the check catches it").0;
-    assert!(e.starts_with("corrupt RAW file: "), "{e}");
+    assert!(e.starts_with("Damaged RAW file: "), "{e}");
     let e = decode(&bad).err().expect("decode refuses it").0;
-    assert!(e.starts_with("corrupt RAW file: "), "{e}");
+    assert!(e.starts_with("Damaged RAW file: "), "{e}");
 }
 
 #[test]
@@ -99,7 +99,7 @@ fn import_lists_a_corrupt_raw_as_failed_and_takes_the_rest() {
         failed[0]["error"]
             .as_str()
             .unwrap()
-            .starts_with("corrupt RAW file: "),
+            .starts_with("Damaged RAW file: "),
         "{r}"
     );
 }

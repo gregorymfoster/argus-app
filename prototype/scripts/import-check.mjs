@@ -115,17 +115,21 @@ try {
   await p.evaluate(() => localStorage.setItem('argus-pref-grid-filter', 'pick'));
   await p.getByTestId('import-start').click();
   // The Shoot opens while the engine is still importing (a few sample RAWs go fast, so
-  // watch the engine's task and the page together).
+  // watch the engine's task and the page together). Auto runs between the two
+  // Shoots. A gap in copy tasks doesn't mean that the split Import ended.
   let early = false;
   for (const t0 = Date.now(); Date.now() - t0 < 60000; ) {
     const running = (await fetch('http://127.0.0.1:7878/api/progress').then((r) => r.json())).tasks.some((t) => t.kind === 'import');
-    if (p.url().includes('#/cull') && running) {
+    if (p.url().includes('#/cull') && running && await p.locator('.tile').count()) {
       early = true;
       await p.screenshot({ path: `${out}import-filling.png` }).catch(() => {});
       break;
     }
-    if (!running && p.url().includes('#/cull')) break;
-    await new Promise((r) => setTimeout(r, 100));
+    if (!running && p.url().includes('#/cull')) {
+      const result = await fetch('http://127.0.0.1:7878/api/import_result').then(r => r.json());
+      if (!result.running) break;
+    }
+    await new Promise((r) => setTimeout(r, 40));
   }
   check(early, 'the grid opens while the Import still runs');
   await p.getByTestId('import-strip').waitFor({ state: 'detached', timeout: 600000 });

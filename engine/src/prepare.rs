@@ -2,7 +2,7 @@
 //! come back to a Shoot where nothing waits (Greg, 2026-11-02, "everything up front").
 //!
 //! Import starts it by itself. The Shoot's jobs then go first in the Queue and skip the
-//! idle and overnight holds: previews, the Analyzers, the cull, model Suggestions and a
+//! idle and overnight holds: previews, the Analyzers, the cull, Suggestions for Picks and a
 //! denoised base for every likely keeper that is noisy enough to want one. The queue runs
 //! it at Full and keeps the Mac awake ([`crate::power::Awake`]); "Cull now" drops it to
 //! Gentle so the Loupe stays quick. On battery it waits for the charger like any background
@@ -29,7 +29,7 @@ pub const STAGES: &[(&str, &[&str])] = &[
     ("Previews", &["render_previews"]),
     ("Faces, focus, level", &["analyze"]),
     ("Stacks and AI flags", &["check_shoot", "cull_shoot"]),
-    ("Edits for likely keepers", &["suggest_shoot", "suggest"]),
+    ("Suggestions for Picks", &["suggest_shoot", "suggest"]),
     ("Denoise noisy keepers", &["denoise"]),
     ("Keywords", &["tag_photos"]),
     ("Backup", &["backup"]),
@@ -48,9 +48,18 @@ fn guess_seconds(kind: &str) -> f64 {
 
 /// Start preparing `shoot`, counting its jobs created from `since` (RFC 3339; the Import's
 /// start). A card that splits into several Shoots prepares them together. Queues the Shoot's
-/// Suggestions pass with Prepare's denoise, replacing the plain one Import queued.
+/// Suggestions and denoise pass. Automatic Import defers Suggestions until a Pick.
 pub fn start(lib: &mut Library, shoot: ShootId, since: &str) -> Result<Value> {
-    let mut args = json!({ "shoot_id": shoot, "prepare": true });
+    start_pass(lib, shoot, since, false)
+}
+
+pub(crate) fn start_pass(
+    lib: &mut Library,
+    shoot: ShootId,
+    since: &str,
+    import: bool,
+) -> Result<Value> {
+    let mut args = json!({ "shoot_id": shoot, "prepare": true, "import":import });
     if let Some(j) = lib
         .jobs(
             Some(crate::library::JobStatus::Queued),
@@ -58,7 +67,11 @@ pub fn start(lib: &mut Library, shoot: ShootId, since: &str) -> Result<Value> {
             1000,
         )?
         .into_iter()
-        .find(|j| j.args["shoot_id"] == json!(shoot) && j.args.get("prepare").is_none())
+        .find(|j| {
+            j.args["shoot_id"] == json!(shoot)
+                && j.args.get("prepare").is_none()
+                && (j.args["import"] == true) == import
+        })
     {
         if let Some(p) = j.args.get("provider") {
             args["provider"] = p.clone();

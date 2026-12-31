@@ -480,6 +480,9 @@ pub struct CullReport {
     /// Photos the Provider skipped (left as they were) and numbers it made up (ignored).
     pub missing: usize,
     pub ignored: usize,
+    /// The AI batch this cull wrote, so its toast's Undo reverts this cull and not whatever
+    /// AI change landed after it (Auto, a Queue job).
+    pub batch_id: crate::library::BatchId,
 }
 
 /// How far a cull has got. A Shoot over [`max_per_request`] Photos takes one Provider
@@ -1339,6 +1342,7 @@ pub fn apply(lib: &mut Library, sheet: &ContactSheet, result: &CullResult) -> Re
         kept_person_ratings: kept_ratings,
         missing: by_n.len() - seen.len(),
         ignored,
+        batch_id: batch,
     })
 }
 

@@ -19,6 +19,7 @@ const SCENE_SIZE: usize = 513;
 pub const SCENE_OUT: usize = 129;
 /// ADE20K's sky class in DeepLab's 151-class numbering (0 = unlabelled).
 const ADE_SKY: usize = 3;
+const ADE_PERSON: u8 = 13;
 
 /// Face detector input size (square; the image is letterboxed into it).
 const DET_SIZE: usize = 640;
@@ -69,7 +70,7 @@ fn scene_logits(img: &RgbImage) -> Result<tract_ndarray::Array4<f32>> {
         .map_err(|e| Error(format!("scene segmenter output: {e}")))
 }
 
-/// Sky probability at [`SCENE_OUT`]², from the scene segmenter's softmax.
+/// Sky at [`SCENE_OUT`]² (0..1): the scene segmenter's softmax, finished by [`super::sky`].
 pub fn sky(img: &RgbImage) -> Result<Vec<f32>> {
     let v = scene_logits(img)?;
     let (h, w, k) = (v.shape()[1], v.shape()[2], v.shape()[3]);
@@ -81,24 +82,45 @@ pub fn sky(img: &RgbImage) -> Result<Vec<f32>> {
             plane[y * w + x] = (v[[0, y, x, ADE_SKY]] - mx).exp() / sum;
         }
     }
-    Ok(plane)
+    let people: Vec<bool> = classes(&v).iter().map(|c| *c == ADE_PERSON).collect();
+    Ok(super::sky::complete(&plane, &cells(img, w, h), &people, w))
+}
+
+/// The mean colour (0..1) of each cell of a `w` x `h` grid over `img`.
+fn cells(img: &RgbImage, w: usize, h: usize) -> Vec<[f32; 3]> {
+    const TAPS: usize = 4;
+    let at =
+        |i: usize, tap: usize, n: usize| (i as f32 + (tap as f32 + 0.5) / TAPS as f32) / n as f32;
+    (0..w * h)
+        .map(|i| {
+            let mut sum = [0f32; 3];
+            for t in 0..TAPS * TAPS {
+                let p = sample(img, at(i % w, t % TAPS, w), at(i / w, t / TAPS, h));
+                (0..3).for_each(|c| sum[c] += p[c]);
+            }
+            sum.map(|v| v / (TAPS * TAPS) as f32)
+        })
+        .collect()
 }
 
 /// The likeliest ADE20K class of each [`SCENE_OUT`]² cell, row by row from the top (DeepLab's
 /// numbering: 0 unlabelled, 1 wall, 2 building, 3 sky, 13 person, 27 sea...).
 pub fn scene_labels(img: &RgbImage) -> Result<Vec<u8>> {
-    let v = scene_logits(img)?;
-    let (h, w, k) = (v.shape()[1], v.shape()[2], v.shape()[3]);
+    Ok(classes(&scene_logits(img)?))
+}
+
+fn classes(logits: &tract_ndarray::Array4<f32>) -> Vec<u8> {
+    let (h, w, k) = (logits.shape()[1], logits.shape()[2], logits.shape()[3]);
     let mut out = vec![0u8; h * w];
     for y in 0..h {
         for x in 0..w {
             let best = (0..k)
-                .max_by(|&a, &b| v[[0, y, x, a]].total_cmp(&v[[0, y, x, b]]))
+                .max_by(|&a, &b| logits[[0, y, x, a]].total_cmp(&logits[[0, y, x, b]]))
                 .unwrap_or(0);
             out[y * w + x] = best.min(255) as u8;
         }
     }
-    Ok(out)
+    out
 }
 
 /// Segmenter classes, in output order.

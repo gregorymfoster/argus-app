@@ -19,6 +19,7 @@ export interface Running {
   label: string;
   /** What it's on now, or what it waits for. */
   detail?: string;
+  held?: boolean;
   done?: number;
   /** Unset or 0: size unknown, the bar runs without a fill. */
   total?: number;
@@ -84,6 +85,7 @@ export function useRunning(q: QueueStatus | null, { queue = true } = {}): Runnin
       key: `task-${t.kind}`,
       kind: t.kind,
       label: t.kind === 'auto' ? t.label : `${FOREGROUND[t.kind]} · ${t.label}`,
+      held: !!t.waiting,
       detail: t.waiting ? `Waiting: ${plain(t.waiting)}` : undefined,
       done: t.done,
       total: t.total,
@@ -98,6 +100,7 @@ export function useRunning(q: QueueStatus | null, { queue = true } = {}): Runnin
       key: `job-${r.id}`,
       kind: r.kind,
       label: r.label,
+      held: !!r.waiting || q?.paused,
       detail: r.waiting ? `Waiting: ${plain(r.waiting)}` : r.stage && r.stage !== r.label ? r.stage : (sleptOver(r.started_at) ?? undefined),
       done: r.done,
       total: r.total,
@@ -126,7 +129,7 @@ export function RunningRow({ w }: { w: Running }) {
         {w.label}
         {w.detail && <span className="faint"> · {w.detail}</span>}
       </span>
-      <span className={`job-bar ${sized ? '' : 'indeterminate'}`}>
+      <span className={`job-bar ${w.held ? 'held' : ''} ${sized ? '' : 'indeterminate'}`}>
         <span style={sized ? { width: `${Math.min(100, (100 * (w.done ?? 0)) / w.total!)}%` } : undefined} />
       </span>
       <span className="mono faint wm-num">{sized ? `${w.done}/${w.total}` : ''}</span>

@@ -10,6 +10,7 @@
 import { useEffect, useState } from 'react';
 import { call, libraryUrl } from './backend';
 import { photosQuery } from './live';
+import { onAnswer } from './poll';
 import type { Photo } from '../domain/types';
 
 const stamps = new Map<string, string | null>();
@@ -25,6 +26,23 @@ const keyOf = (id: string, edge: number) => {
   return s ? `${id}|${edge}|${s}` : null;
 };
 const notify = () => listeners.forEach((f) => f());
+
+// A completed download changes quality even when the Recipe didn't change.
+// Discard only provisional files and refresh visible demand.
+let originals = new Set<string>();
+onAnswer('cloud_originals', (answer) => {
+  const offline = new Set(((answer as { photo_ids?: number[] })?.photo_ids ?? []).map(String));
+  let changed = false;
+  for (const [key, url] of urls) {
+    const id = key.split('|')[0];
+    if (url.includes('-draft-') && originals.has(id) && !offline.has(id)) {
+      urls.delete(key);
+      changed = true;
+    }
+  }
+  originals = offline;
+  if (changed) notify();
+});
 
 /** The grid's tile size: changed Photos are rendered ahead at this size. */
 export const TILE_EDGE = 400;
@@ -106,30 +124,30 @@ export function useEdited(photo: Photo, on: boolean, edge: number): string | nul
     return () => void listeners.delete(f);
   }, [on]);
   const key = on ? keyOf(photo.id, edge) : null;
+  const loaded = !!key && urls.has(key);
   useEffect(() => {
-    if (!key || urls.has(key)) return;
+    if (!key || loaded) return;
     wanted = [...wanted.filter((k) => k !== key), key];
     pump();
     return () => void (wanted = wanted.filter((k) => k !== key));
-  }, [key]);
+  }, [key, loaded]);
   if (!key) return null;
-  return urls.get(key) ?? standIn(photo.id, edge, key.slice(key.lastIndexOf('|') + 1));
+  return urls.get(key) ?? standIn(photo.id, key.slice(key.lastIndexOf('|') + 1));
 }
 
 /** The edited render a tile of `photo` would show right now without asking the engine, or null. */
 export function peekEdited(photo: Photo, edge = TILE_EDGE): string | null {
   if (!photo.edit) return null;
-  return urls.get(`${photo.id}|${edge}|${photo.edit}`) ?? standIn(photo.id, edge, photo.edit);
+  return urls.get(`${photo.id}|${edge}|${photo.edit}`) ?? standIn(photo.id, photo.edit);
 }
 
 /** What to show while `id`'s render at `edge` is on its way: the same edit at another size
- *  (biggest first), else the previous edit at this size; either beats the unedited preview. */
-function standIn(id: string, edge: number, stamp: string): string | null {
+ *  (biggest first). A different edit can have entirely different framing. */
+function standIn(id: string, stamp: string): string | null {
   let best: [number, string] | null = null;
   for (const [k, u] of urls) {
     const [i, e, s] = k.split('|');
     if (i === id && s === stamp && (!best || Number(e) > best[0])) best = [Number(e), u];
   }
-  if (best) return best[1];
-  return [...urls].reverse().find(([k]) => k.startsWith(`${id}|${edge}|`))?.[1] ?? null;
+  return best?.[1] ?? null;
 }

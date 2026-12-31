@@ -7,6 +7,7 @@ import { editsSaved } from '../store/library';
 import { PHOTO_BY_ID } from './shoot';
 import { go } from '../router';
 import type { Photo } from '../domain/types';
+import { errorText } from './errors';
 
 type Review = { selection: string; photo_ids: number[]; revisions: Record<string, string> };
 export async function review(ids: string[], { picksOf, short }: { picksOf?: number; short?: boolean } = {}) {
@@ -60,7 +61,7 @@ export function reviewCommands(selected: () => string[], picks: Photo[]) {
     const key = [p.shootId, p.stackId].join('/');
     groups.set(key, [...(groups.get(key) ?? []), p]);
   }
-  const failure = (e: unknown) => toast.error(String(e));
+  const failure = (e: unknown) => toast.error(errorText(e));
   const pairs = [...groups.values()].filter((group) => group.length > 1);
   return [
     ...(LIVE ? [

@@ -40,15 +40,7 @@ const KEEP_KEY: f64 = 0.5;
 // rarely darkens, and pulling bright Photos toward mid-grey cost up to 12 L* against his
 // edits. Tuned with `python3 bench/score.py --only edit --auto` (2026-10-18) on a cloud
 // bench where 11 of the 14 cases were camera JPEGs: dE 8.97 -> 6.74 on those.
-//
-// A RAW is different: the pipeline's Default Look already lifts it toward Greg's edits
-// (+0.15 EV, Shadows +35, Highlights -20), so the JPEG rescue on top of that overshot. On
-// all 14 bench RAWs (Greg's Mac, d58f0dd) no edit was dE 7.36 and that Auto 8.02, closer on
-// only 3; the worst cases brightened an already-bright develop. So on a RAW Auto keeps the
-// Look's brightness and tone and only fixes what the Look can't know about the Photo:
-// white balance, clipped highlights, the white and black points and vibrance.
-// On the 3 RAWs in fixtures/raw that took Auto from dE 8.32 to 7.23 (no edit 7.32), the
-// camera JPEGs unchanged; the other 11 RAWs still need a re-score on the Mac.
+// A RAW is different: see `on_the_profile`.
 
 /// Auto's dials. The defaults are the tuned built-in Auto; a harness variant's `auto` field
 /// (crate::variant, `ARGUS_VARIANT`) overrides any of them, so Auto can be tuned on the bench
@@ -60,10 +52,6 @@ pub struct Params {
     pub target_mean: f64,
     /// How much of a dark Photo's own key is kept (0 = all the way to the target).
     pub keep_key: f64,
-    /// RAWs solve Exposure too (default false: the Default Look's brightness stays).
-    pub raw_exposure: bool,
-    /// RAWs get Shadows and Contrast too (default false: the Look's tone fit stays).
-    pub raw_tone: bool,
     /// White balance: Temp per stop of blue/red cast, Tint per stop of green cast.
     pub wb_temp: f64,
     pub wb_tint: f64,
@@ -84,9 +72,8 @@ pub struct Params {
     pub vibrance_target: f64,
     pub vibrance_gain: f64,
     pub vibrance_max: f64,
-    /// RAWs get the Edit head's offset on top (crate::edit_head): the person's own style,
-    /// learned from their finished edits. On by default since Greg's review-page taps
-    /// picked it over plain Auto 9 to 2 (2026-10-22); a variant can turn it off.
+    /// RAWs get the person's own usual look (crate::edit_head), learned from their finished
+    /// edits. Off, Auto leaves a RAW as it is.
     pub edit_head: bool,
 }
 
@@ -95,8 +82,6 @@ impl Default for Params {
         Params {
             target_mean: TARGET_MEAN,
             keep_key: KEEP_KEY,
-            raw_exposure: false,
-            raw_tone: false,
             wb_temp: 35.0,
             wb_tint: 70.0,
             highlights_gain: 500.0,
@@ -142,6 +127,8 @@ pub fn cleared(recipe: &Recipe) -> Recipe {
     ] {
         *v = 0.0;
     }
+    // Auto's values are made for today's rendering.
+    g.process = None;
     r
 }
 
@@ -165,11 +152,11 @@ pub fn applied(recipe: &Recipe, auto: &Adjust) -> Recipe {
 /// Auto white balance (Temp, Tint) for a render made with neither set: the mid-tones'
 /// average pulled a third of the way toward grey. None for a Photo without mid-tones.
 pub fn white_balance(img: &RgbImage) -> Option<(f64, f64)> {
-    white_balance_with(img, &Params::default())
+    white_balance_with(&Stats::of(img), &Params::default())
 }
 
-fn white_balance_with(img: &RgbImage, k: &Params) -> Option<(f64, f64)> {
-    let [r, g, b] = Stats::of(img).mid_mean?;
+fn white_balance_with(stats: &Stats, k: &Params) -> Option<(f64, f64)> {
+    let [r, g, b] = stats.mid_mean?;
     // +1 of temp moves R/B by one stop (pipeline::wb_gains); +1 of tint moves G by half a stop.
     let temp = (k.wb_temp * (b / r).log2()).clamp(-25.0, 25.0).round();
     let m = (r * 2f64.powf(temp / 200.0) + b * 2f64.powf(-temp / 200.0)) / 2.0;
@@ -179,7 +166,7 @@ fn white_balance_with(img: &RgbImage, k: &Params) -> Option<(f64, f64)> {
 
 /// Work out Auto's sliders. `render` renders the Photo with Auto's sliders set to the
 /// given ones (on top of everything else in its Recipe), small. `raw`: the Photo is a RAW,
-/// whose render already carries the Default Look's tone fit.
+/// which gets the person's usual look rather than a rescue.
 pub fn auto_adjust(render: impl Fn(&Adjust) -> Result<RgbImage>, raw: bool) -> Result<Adjust> {
     auto_adjust_with(render, raw, &Params::current()?)
 }
@@ -231,11 +218,16 @@ pub fn auto_adjust_in(
     input: Option<&HeadInput>,
 ) -> Result<Adjust> {
     let mut a = Adjust::default();
+    if raw {
+        return Ok(on_the_profile(&render(&a)?, k, input));
+    }
 
     // White balance: pull the average of the mid-tones a third of the way toward grey, as
     // camera white balance is usually close and a sunset should stay warm (on Greg's bench
     // Photos, going halfway overshot his own white balance).
-    if let Some((temp, tint)) = white_balance_with(&render(&a)?, k) {
+    let original = render(&a)?;
+    let light = Stats::of(&original);
+    if let Some((temp, tint)) = white_balance_with(&light, k).filter(|_| !light.colored_light) {
         (a.temp, a.tint) = (temp, tint);
     }
 
@@ -243,34 +235,23 @@ pub fn auto_adjust_in(
     let start = Stats::of(&render(&a)?).mean;
     // A bright Photo keeps its brightness, blown-out sky included: on the bench Greg kept
     // even a quarter of a frame clipped rather than darken it.
-    let solves = !raw || k.raw_exposure;
-    let target = if solves && start <= k.target_mean {
+    let target = if start <= k.target_mean {
         k.target_mean + k.keep_key * (start - k.target_mean)
     } else {
         start
     };
-    // On a RAW, Exposure stays where the Look put it: re-solving it after Highlights pulled
-    // the top down brightened the mid-tones of Photos Greg had kept darker.
-    let solve = |a: &Adjust| {
-        if !solves {
-            Ok(0.0)
-        } else {
-            solve_exposure(&render, a, target)
-        }
-    };
+    let solve = |a: &Adjust| solve_exposure(&render, a, target);
     a.exposure = solve(&a)?;
     let s = Stats::of(&render(&a)?);
     a.highlights = -(s.above(0.93) * k.highlights_gain)
         .clamp(0.0, k.highlights_max)
         .round();
-    if !raw || k.raw_tone {
-        a.shadows = (s.below(0.10) * k.shadows_gain)
-            .clamp(0.0, k.shadows_max)
-            .round();
-        a.contrast = ((k.contrast_std - s.std) * k.contrast_gain)
-            .clamp(-25.0, 30.0)
-            .round();
-    }
+    a.shadows = (s.below(0.10) * k.shadows_gain)
+        .clamp(0.0, k.shadows_max)
+        .round();
+    a.contrast = ((k.contrast_std - s.std) * k.contrast_gain)
+        .clamp(-25.0, 30.0)
+        .round();
 
     // White and black points: stretch toward the ends without clipping.
     a.exposure = solve(&a)?;
@@ -297,13 +278,42 @@ pub fn auto_adjust_in(
         .round();
 
     a.exposure = solve(&a)?;
-    if raw && k.edit_head {
+    respect_colored_light(&mut a, &light);
+    Ok(a)
+}
+
+/// Auto for a RAW drawn through the profile (crate::develop), from its unedited render: the
+/// person's usual look, with Exposure following the light and the scene, and the white
+/// balance as shot. There a slider means what it means in Lightroom, so the Edit head is
+/// their own settings and there is nothing to measure or correct first. Greg's bench RAWs
+/// land 9.3 dE from his edits this way (docs/research/lightroom-gap.md). Without the head,
+/// plain Auto leaves a RAW as it is.
+fn on_the_profile(original: &RgbImage, k: &Params, input: Option<&HeadInput>) -> Adjust {
+    let mut a = Adjust::default();
+    if k.edit_head {
         let head = input.map_or(crate::edit_head::Head::shipped(), |i| &i.head);
         let analysis = input.and_then(|i| i.analysis.as_deref());
-        let head = head.offset(&render(&Adjust::default())?, &a, analysis);
-        a = a.plus(&head);
+        a = head.offset(original, &a, analysis);
+        respect_colored_light(&mut a, &Stats::of(original));
     }
-    Ok(a)
+    a
+}
+
+/// Under gels and LEDs the dominant color is the light itself. Leave the camera
+/// balance and Look in charge, including after the learned offsets.
+fn respect_colored_light(a: &mut Adjust, light: &Stats) {
+    if light.colored_light {
+        a.temp = 0.;
+        a.tint = 0.;
+        // Saturated red and blue channels can clip while luma still reads as
+        // deep shadow. Don't stretch their whites as if the room were gray.
+        a.whites = a.whites.min(30.);
+        if light.channel_clipping > 0.005 {
+            a.highlights = a.highlights.min(-8.);
+        }
+        a.vibrance = a.vibrance.min(5.);
+        a.blacks = a.blacks.min(5.);
+    }
 }
 
 /// The exposure (stops, to 0.05) that puts the mean luma on `target`, the other sliders
@@ -342,6 +352,8 @@ struct Stats {
     chroma: f64,
     /// Mean linear R, G, B of the unclipped mid-tones, if there are enough of them.
     mid_mean: Option<[f64; 3]>,
+    colored_light: bool,
+    channel_clipping: f64,
 }
 
 impl Stats {
@@ -355,6 +367,8 @@ impl Stats {
             }
         };
         let mut hist = [0u32; 256];
+        let (mut lit, mut vivid, mut neutral) = (0, 0, 0);
+        let mut clipped = 0;
         let (mut sum, mut sq, mut chroma) = (0.0, 0.0, 0.0);
         let (mut mid, mut mid_n) = ([0.0f64; 3], 0u32);
         let px = img.data.as_chunks::<3>().0;
@@ -366,6 +380,13 @@ impl Stats {
             sq += y * y;
             let (mx, mn) = (p.iter().max().unwrap(), p.iter().min().unwrap());
             chroma += (mx - mn) as f64 / 255.0;
+            // Count blue light even where perceptual luma falls below the WB gate.
+            clipped += usize::from(*mx >= 250);
+            if *mx >= 65 {
+                lit += 1;
+                vivid += usize::from(3 * u16::from(*mn) < u16::from(*mx));
+                neutral += usize::from(mx - mn < 20);
+            }
             if (0.15..0.85).contains(&y) && *mx < 250 {
                 for c in 0..3 {
                     mid[c] += lin(p[c]);
@@ -381,6 +402,11 @@ impl Stats {
             mean,
             std: (sq / nf - mean * mean).max(0.0).sqrt(),
             chroma: chroma / nf,
+            channel_clipping: clipped as f64 / nf,
+            colored_light: mean < 0.34
+                && lit * 10 >= px.len()
+                && vivid * 2 > lit
+                && neutral * 6 < lit,
             mid_mean: (mid_n as f64 > nf * 0.05).then(|| mid.map(|v| v / mid_n as f64)),
         }
     }
@@ -430,11 +456,16 @@ pub(crate) fn auto_input(lib: &Library, p: &Photo, own: &Recipe) -> Result<AutoI
     let (own, kept) = crate::quick_fixes::strip(own)?;
     let base = lib.with_look(p, &cleared(&own))?;
     let masks = crate::render::masks_for(lib, p, &base);
-    let head = head_input(lib, p);
+    let mut head = head_input(lib, p);
     let scene = match head.as_ref().and_then(|h| h.analysis.clone()) {
         Some(a) => Some(a),
         None => crate::render::analysis(lib, p).ok(),
     };
+    // The learned head expects whole-frame segmentation. Its training means are a
+    // better fallback than sampling regions that have moved outside the crop.
+    if let Some(h) = head.as_mut().filter(|_| !base.crop.is_identity()) {
+        h.analysis = None;
+    }
     Ok(AutoInput {
         own,
         kept,
@@ -476,7 +507,11 @@ pub(crate) fn auto_from(p: &Photo, input: &AutoInput) -> Result<Recipe> {
         None => {
             let a = auto_adjust_for(render, p.kind == "raw", input.head.as_ref())?;
             // What the Photo needs, read off it as Auto left it.
-            let picks = crate::quick_fixes::pick(&render(&a)?, input.scene.as_deref(), &a);
+            let noisy =
+                p.exposure.iso.unwrap_or(0) >= 3200 || input.base.global.more("denoise") > 0.;
+            let transform = crate::geometry::to_original(p.width, p.height, &input.base.crop);
+            let f = crate::quick_fixes::meter(&render(&a)?, input.scene.as_deref(), transform);
+            let picks = crate::quick_fixes::choose_in(&f, &a, noisy);
             let mut m = memo.lock().unwrap();
             if m.len() > 4096 {
                 m.clear();
@@ -494,6 +529,33 @@ pub(crate) fn auto_from(p: &Photo, input: &AutoInput) -> Result<Recipe> {
 mod tests {
     use super::*;
     use crate::develop_rgb8;
+
+    #[test]
+    fn preserve_stage_color_but_still_correct_an_ordinary_cast() {
+        let stage = |rgb: [u8; 3]| {
+            let mut data = [4, 3, 2].repeat(2048);
+            data.extend(rgb.repeat(2048));
+            RgbImage {
+                width: 64,
+                height: 64,
+                data,
+            }
+        };
+        for rgb in [[190, 25, 38], [25, 30, 219], [255, 22, 32]] {
+            let img = stage(rgb);
+            assert!(Stats::of(&img).colored_light);
+            let a = auto_adjust_with(|_| Ok(stage(rgb)), true, &Params::default()).unwrap();
+            assert_eq!((a.temp, a.tint), (0., 0.));
+            assert!(a.whites <= 30.);
+            if rgb[0] == 255 {
+                assert!(a.highlights <= -8.);
+            }
+            assert!(a.vibrance <= 5. && a.blacks <= 5.);
+        }
+        let blue = stage([80, 90, 110]);
+        assert!(!Stats::of(&blue).colored_light);
+        assert!(white_balance(&blue).unwrap().0 > 6.);
+    }
 
     /// A soft gradient scene with a colour cast, `gain` darker or brighter than it should be.
     fn scene(gain: f64, cast: [f64; 3]) -> RgbImage {
@@ -542,62 +604,48 @@ mod tests {
         let before = Stats::of(&develop_rgb8(&img, &Recipe::default())).mean;
         let (dark, s) = auto_on(&img);
         assert!(dark.exposure > 0.5, "{dark:?}");
-        // Most of the way to the target, keeping a little of the dark key.
+        // Halfway to the target, to a step of Exposure: a dark scene stays the darker one.
+        let halfway = before + (1.0 - KEEP_KEY) * (TARGET_MEAN - before);
         assert!(
-            s.mean > before + 0.5 * (TARGET_MEAN - before),
+            (s.mean - halfway).abs() < 0.01,
             "{before} -> {} {dark:?}",
             s.mean
         );
-        assert!(s.mean < TARGET_MEAN + 0.02);
         // A bright Photo keeps its brightness; Highlights pull back what's near clipping.
         let (bright, _) = auto_on(&scene(1.3, [1.0; 3]));
         assert!(bright.highlights < 0.0, "{bright:?}");
         assert!(bright.exposure.abs() <= 0.3, "{bright:?}");
     }
 
+    /// On a RAW Auto is the person's usual look, brighter where the light was low, and
+    /// nothing is measured or corrected first.
     #[test]
-    fn raw_keeps_the_default_looks_brightness_and_tone() {
-        let img = scene(0.55, [0.8, 0.95, 1.25]);
-        let before = Stats::of(&develop_rgb8(&img, &Recipe::default())).mean;
-        let (a, s) = auto_with(&img, true);
-        assert_eq!((a.shadows, a.contrast), (0.0, 0.0), "{a:?}");
-        assert!(
-            (s.mean - before).abs() < 0.02,
-            "{before} -> {} {a:?}",
-            s.mean
-        );
-        // What the Look can't know is still fixed.
-        assert!(a.temp > 5.0, "{a:?}");
-    }
-
-    #[test]
-    fn edit_head_adds_the_persons_style_on_a_raw_only() {
-        let img = scene(0.9, [1.0; 3]);
-        let render = |a: &Adjust| Ok(develop_rgb8(&img, &applied(&Recipe::default(), a)));
-        let on = Params::default();
-        let off = Params {
-            edit_head: false,
-            ..Params::default()
+    fn auto_on_a_raw_is_the_edit_head_alone() {
+        let auto = |light: f64, edit_head: bool| {
+            let img = scene(light, [1.0; 3]);
+            let render = |a: &Adjust| Ok(develop_rgb8(&img, &applied(&Recipe::default(), a)));
+            let k = Params {
+                edit_head,
+                ..Params::default()
+            };
+            let head = crate::edit_head::Head::shipped().offset(
+                &render(&Adjust::default()).unwrap(),
+                &Adjust::default(),
+                None,
+            );
+            let jpeg = auto_adjust_with(render, false, &k).unwrap();
+            (auto_adjust_with(render, true, &k).unwrap(), head, jpeg)
         };
-        let plain = auto_adjust_with(render, true, &off).unwrap();
-        let head = auto_adjust_with(render, true, &on).unwrap();
-        // Greg's finished edits run punchier and warmer than Auto (docs/research/edit-head.md).
-        assert!(
-            head.contrast > plain.contrast + 15.0,
-            "{plain:?} -> {head:?}"
-        );
-        assert!(head.temp > plain.temp + 5.0, "{plain:?} -> {head:?}");
-        let expect = plain.plus(&crate::edit_head::offset(
-            &render(&Adjust::default()).unwrap(),
-            &plain,
-            None,
-        ));
-        assert_eq!(head, expect);
-        // A JPEG is not what the head learned from: Auto as before.
-        assert_eq!(
-            auto_adjust_with(render, false, &on).unwrap(),
-            auto_adjust_with(render, false, &off).unwrap()
-        );
+        let (dim, head, jpeg) = auto(0.2, true);
+        assert_eq!(dim, head);
+        // Greg's own settings (docs/research/lightroom-gap.md), white balance as shot.
+        assert!(dim.highlights < -40.0 && dim.shadows > 30.0, "{dim:?}");
+        assert_eq!((dim.temp, dim.tint), (0.0, 0.0));
+        let (bright, ..) = auto(0.9, true);
+        assert!(dim.exposure > bright.exposure, "{dim:?} {bright:?}");
+        let (plain, _, plain_jpeg) = auto(0.2, false);
+        assert_eq!(plain, Adjust::default());
+        assert_eq!(jpeg, plain_jpeg, "a JPEG is not what it learned from");
     }
 
     #[test]

@@ -16,9 +16,9 @@ export const filters = process.argv.slice(2);
 export const out = new URL('../../out/shots/', import.meta.url).pathname;
 mkdirSync(out, { recursive: true });
 
-export const server = await createServer({ configFile: new URL('../../vite.config.ts', import.meta.url).pathname, server: { port: 5199, strictPort: true }, logLevel: 'error' });
+export const server = await createServer({ configFile: new URL('../../vite.config.ts', import.meta.url).pathname, server: { port: 5199, strictPort: false }, logLevel: 'error' });
 await server.listen();
-export const base = 'http://localhost:5199/';
+export const base = `http://localhost:${server.httpServer.address().port}/`;
 
 export const browser = await chromium.launch(process.env.PW_CHROMIUM ? { executablePath: process.env.PW_CHROMIUM } : {});
 export const errors = [];
@@ -29,6 +29,7 @@ export const JOBS = Math.max(1, Number(process.env.SHOTS_JOBS) || Math.min(4, av
 console.log(`shots: ${JOBS} at a time`);
 export const queued = [];
 export let running = 0;
+let completed = 0;
 export const free = [];
 export function enqueue(fn) {
   queued.push((async () => {
@@ -38,6 +39,10 @@ export function enqueue(fn) {
       await fn();
     } finally {
       running--;
+      completed++;
+      if (completed % 5 === 0 || completed === queued.length) {
+        console.log(`::progress ${completed}/${queued.length} shots and smoke checks`);
+      }
       free.shift()?.();
     }
   })());

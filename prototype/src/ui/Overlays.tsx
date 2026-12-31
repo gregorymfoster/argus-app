@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { LIVE } from '../data/live';
+import { openPhotos } from '../data/openPhotos';
+import { LIVE, isOpenedSet } from '../data/live';
 import { FlaskConical, X } from 'lucide-react';
 import { PHOTOS, PHOTO_BY_ID } from '../data/shoot';
 import { useLibrary } from '../store/library';
@@ -18,6 +19,8 @@ import { matchedText, saveAsAlbum, useSearch } from './Search';
 export interface Command {
   label: string;
   hint?: string;
+  /** Match the label only, not the hint (a Photo's AI reason made "look" find six photos). */
+  labelOnly?: boolean;
   run: () => void;
 }
 
@@ -43,10 +46,12 @@ export function Palette({ open, onOpenChange, extra }: { open: boolean; onOpenCh
         // as "Cull", the name of another mode (design audit, 2026-11-29).
         { label: 'Library', hint: '⌘1', run: () => goMode('library', state, dispatch) },
         { label: 'Cull', hint: '⌘2', run: () => goMode('cull', state, dispatch) },
-        { label: 'Edit the Picks', hint: '⌘3', run: () => goMode('edit', state, dispatch) },
+        { label: isOpenedSet() ? 'Edit opened photos' : 'Edit the Picks', hint: '⌘3', run: () => goMode('edit', state, dispatch) },
         { label: 'Export', hint: '⌘4', run: () => goMode('export', state, dispatch) },
         { label: 'Work', hint: '⌘5', run: () => goMode('work', state, dispatch) },
         { label: 'Import a Shoot', hint: '⇧⌘I', run: () => go({ name: 'import' }) },
+        { label: 'Open photos…', hint: '⌘O', run: () => void openPhotos('files') },
+        { label: 'Open folder…', hint: '⇧⌘O', run: () => void openPhotos('folder') },
       ],
     ],
     [
@@ -61,7 +66,7 @@ export function Palette({ open, onOpenChange, extra }: { open: boolean; onOpenCh
         ...(LIVE ? [] : [{ label: 'Reset the demo', run: () => dispatch({ type: 'reset' }) }]),
       ],
     ],
-    ['Photos', PHOTOS.slice(0, state.imported).map((p) => ({ label: `Open ${p.file}`, hint: p.reason, run: () => go({ name: 'loupe', id: p.id }) }))],
+    ['Photos', PHOTOS.slice(0, state.imported).map((p) => ({ label: `Open ${p.file}`, hint: p.reason, labelOnly: true, run: () => go({ name: 'loupe', id: p.id }) }))],
   ];
   return (
     <CommandDialog open={open} onOpenChange={onOpenChange} label="Command palette">
@@ -147,7 +152,7 @@ export function Palette({ open, onOpenChange, extra }: { open: boolean; onOpenCh
             {items.map((c) => (
               <CommandItem
                 key={c.label}
-                value={`${c.label} ${c.hint ?? ''}`}
+                value={c.labelOnly ? c.label : `${c.label} ${c.hint ?? ''}`}
                 onSelect={() => {
                   onOpenChange(false);
                   c.run();

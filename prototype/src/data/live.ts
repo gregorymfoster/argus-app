@@ -51,6 +51,7 @@ interface EngineShoot {
   id: number;
   name: string;
   photos: number;
+  taken?: string | null;
 }
 
 /** Exposure settings as Lightroom writes them: 1/250, f/2.8, ISO 400, 35mm. */
@@ -138,9 +139,9 @@ let switching = false;
 /** Open `shoot` with `photos` in the grid and `others` in the sidebar. While switching Shoots,
  *  their first images load first: the old screen is still up, so none of this data has changed
  *  under it yet. */
-async function show(shoot: Pick<Shoot, 'id' | 'name'>, photos: Photo[], others: EngineShoot[]) {
+async function show(shoot: Pick<Shoot, 'id' | 'name' | 'taken'>, photos: Photo[], others: EngineShoot[]) {
   if (switching && warm) await warm(photos).catch(() => {});
-  showShoot({ ...shoot, count: photos.length, live: true }, photos, others.map((s) => ({ id: String(s.id), name: s.name, count: s.photos, live: false })));
+  showShoot({ ...shoot, count: photos.length, live: true }, photos, others.map((s) => ({ id: String(s.id), name: s.name, count: s.photos, live: false, taken: s.taken })));
 }
 
 let opening: Promise<void> = Promise.resolve();
@@ -203,7 +204,7 @@ export async function loadLive(): Promise<boolean> {
   const [shoots] = await Promise.all([call<EngineShoot[]>('list_shoots'), loadProviders()]);
   const key = remembered(SHOOT_KEY) ?? '';
   if (shoots.length && key in COLLECTIONS) return loadCollection(key as Collection, shoots);
-  if (shoots.length && /^(search|album|person):/.test(key)) return loadFound(key, shoots);
+  if (shoots.length && /^(search|album|person|opened):/.test(key)) return loadFound(key, shoots);
   const want = Number(key);
   const shoot = shoots.find((s) => s.id === want) ?? shoots[shoots.length - 1];
   if (!shoot) {
@@ -212,7 +213,7 @@ export async function loadLive(): Promise<boolean> {
   }
   photosQuery = { shoot_id: shoot.id };
   const photos = (await call<EnginePhoto[]>('photos', photosQuery)).map(toPhoto);
-  await show({ id: String(shoot.id), name: shoot.name }, photos, shoots.filter((s) => s.id !== shoot.id).reverse());
+  await show({ id: String(shoot.id), name: shoot.name, taken: shoot.taken }, photos, shoots.filter((s) => s.id !== shoot.id).reverse());
   liveShoot = shoot.id;
   return true;
 }
@@ -226,7 +227,15 @@ type Collection = keyof typeof COLLECTIONS;
 
 /** True when the grid shows a Library-wide view, not one Shoot (so Shoot-only work is off). */
 export function inCollection(): boolean {
-  return LIVE && (SHOOT.id in COLLECTIONS || /^(search|album|person):/.test(SHOOT.id));
+  return LIVE && (SHOOT.id in COLLECTIONS || /^(search|album|person|opened):/.test(SHOOT.id));
+}
+
+// This view spans Shoots without moving any Photo or changing its Verdict.
+export const isOpenedSet = () => SHOOT.id.startsWith('opened:');
+export const openedFolder = () => remembered('argus:opened-folder');
+export function openSelection(ids: number[], folder: string | null) {
+  remember('argus:opened-folder', folder);
+  return openShoot('opened:' + ids.join(','), '#/edit/' + ids[0]);
 }
 
 /** Open the grid on the Photos a search finds, across the Library (⌘↵ in ⌘K). */
@@ -256,7 +265,10 @@ export const openQuery = (): string | null => (SHOOT.id.startsWith('search:') ? 
 async function loadFound(key: string, shoots: EngineShoot[]): Promise<boolean> {
   const [kind, rest] = [key.slice(0, key.indexOf(':')), key.slice(key.indexOf(':') + 1)];
   let name = `“${rest}”`;
-  if (kind === 'album') {
+  if (kind === 'opened') {
+    name = 'Opened photos';
+    photosQuery = { photo_ids: rest.split(',').map(Number) };
+  } else if (kind === 'album') {
     const album = (await call<Album[]>('list_albums')).find((a) => String(a.id) === rest);
     if (!album) {
       remember(SHOOT_KEY, null);
@@ -275,6 +287,10 @@ async function loadFound(key: string, shoots: EngineShoot[]): Promise<boolean> {
     photosQuery = { person_id: Number(rest) };
   } else photosQuery = { query: rest };
   const found = await call<EnginePhoto[]>('photos', photosQuery);
+  if (kind === 'opened' && !found.length) {
+    remember(SHOOT_KEY, null);
+    return loadLive();
+  }
   foundShoots = new Set(found.map((p) => p.shoot_id)).size;
   const photos = found.map(toPhoto);
   await show({ id: key, name }, photos, shoots.slice().reverse());
@@ -331,6 +347,7 @@ export interface ShootRow {
   id: number;
   name: string;
   photos: number;
+  taken?: string | null;
 }
 /** The Library's Shoots, oldest first. */
 export const listShoots = () => call<ShootRow[]>('list_shoots');
@@ -361,6 +378,8 @@ export interface CullReport {
   best: number[];
   kept_person_verdicts: number;
   kept_person_ratings: number;
+  /** The AI batch the cull wrote (its Undo reverts exactly this one). */
+  batch_id?: number;
 }
 
 /** Ask the engine to AI cull the live Shoot (the model sees the whole Shoot at once). */

@@ -37,8 +37,13 @@
 //! (its `segment`, `sky` and `faces` Facts, ADR 0013) and are refined against the render, so
 //! their edges follow the image.
 
+pub mod cache;
 pub mod models;
+pub mod owl;
 pub mod refine;
+pub mod sam;
+pub mod select;
+pub mod sky;
 
 pub use models::Face;
 
@@ -141,6 +146,17 @@ pub enum Shape {
         points: Vec<Point>,
         #[serde(default = "half")]
         range: f64,
+    },
+    /// Click and box selection ([`select`]).
+    Select {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        points: Vec<select::Pick>,
+        #[serde(default, rename = "box", skip_serializing_if = "Option::is_none")]
+        area: Option<select::Area>,
+    },
+    /// Select by words, e.g. "the sky" or "the bride" ([`select::from_words`]).
+    Words {
+        text: String,
     },
 }
 
@@ -259,7 +275,30 @@ impl Mask {
                 | Shape::Hair
                 | Shape::Sky
                 | Shape::Person { .. }
+                | Shape::Words { .. }
+                | Shape::Select { .. }
         ) || self.components.iter().any(|c| c.mask.needs_analysis())
+    }
+
+    /// Whether resolving it reads the base render's colours (Canvas::rgb). An exhaustive
+    /// match, so a new kind has to say: a select Mask once rendered empty because only
+    /// colour Masks asked for them.
+    pub fn needs_colours(&self) -> bool {
+        self.all().iter().any(|m| match m.shape {
+            Shape::Color { .. } | Shape::Select { .. } | Shape::Words { .. } => true,
+            Shape::Subject
+            | Shape::Background
+            | Shape::Faces { .. }
+            | Shape::Skin
+            | Shape::Hair
+            | Shape::Sky
+            | Shape::Person { .. }
+            | Shape::Brush { .. }
+            | Shape::Linear { .. }
+            | Shape::Radial { .. }
+            | Shape::Gradient { .. }
+            | Shape::Luminance { .. } => false,
+        })
     }
 
     /// Every Mask this one is made of: itself, then its components in order.
@@ -286,6 +325,8 @@ impl Mask {
             Shape::Gradient { .. } => "gradient",
             Shape::Luminance { .. } => "luminance",
             Shape::Color { .. } => "color",
+            Shape::Select { .. } => "select",
+            Shape::Words { .. } => "words",
         }
     }
 }
@@ -644,6 +685,105 @@ impl Canvas<'_> {
                     })
                     .collect()
             }
+            Shape::Select { points, area } => {
+                let rgb = self
+                    .rgb
+                    .ok_or_else(|| Error("a select Mask needs the render's colours".into()))?;
+                if sam::available() {
+                    let key = match self.analysis {
+                        Some(a) => cache::analysis_key(a),
+                        None => cache::key_of(rgb),
+                    };
+                    let emb = sam::embeddings(key, rgb, w, h)?;
+                    return sam::select(&emb, self.guide, w, h, points, *area);
+                }
+                // On a person, grow over the person segmenter's map as well as the colours, so
+                // a click on a face takes the whole person (hair, beard, clothes), not one tone.
+                let people = match self.analysis {
+                    Some(_) => Some(self.shape_plane(&Mask::new(Shape::Person {
+                        person: None,
+                        parts: vec![PersonPart::Whole],
+                    }))?),
+                    None => None,
+                };
+                let on_person = |x: f64, y: f64| {
+                    people.as_ref().is_some_and(|p| {
+                        let (px, py) = (
+                            (x.clamp(0.0, 1.0) * (w - 1) as f64) as usize,
+                            (y.clamp(0.0, 1.0) * (h - 1) as f64) as usize,
+                        );
+                        p[py * w + px] > 0.5
+                    })
+                };
+                let seeds: Vec<(f64, f64)> = match area {
+                    Some(a) if points.iter().all(|p| !p.keep) => {
+                        vec![((a.x0 + a.x1) / 2.0, (a.y0 + a.y1) / 2.0)]
+                    }
+                    _ => points
+                        .iter()
+                        .filter(|p| p.keep)
+                        .map(|p| (p.x, p.y))
+                        .collect(),
+                };
+                // Which people: the one whose face is nearest each click on a person, so a
+                // click takes that person and not everyone touching them.
+                let faces = self.analysis.map(|a| a.faces.as_slice()).unwrap_or(&[]);
+                let mut picked: Vec<usize> = seeds
+                    .iter()
+                    .filter(|&&(x, y)| on_person(x, y))
+                    .filter_map(|&(x, y)| {
+                        let d = |f: &models::Face| {
+                            ((f.x + f.w / 2.0) as f64 - x)
+                                .hypot(((f.y + f.h / 2.0) as f64 - y) * 0.5)
+                        };
+                        (0..faces.len()).min_by(|&i, &j| d(&faces[i]).total_cmp(&d(&faces[j])))
+                    })
+                    .collect();
+                picked.sort_unstable();
+                picked.dedup();
+                let chosen = match &people {
+                    Some(all) if seeds.iter().any(|&(x, y)| on_person(x, y)) => {
+                        Some(if picked.is_empty() {
+                            all.clone()
+                        } else {
+                            let mut out = vec![0f32; w * h];
+                            for i in picked {
+                                let one = self.shape_plane(&Mask::new(Shape::Person {
+                                    person: Some(i),
+                                    parts: vec![PersonPart::Whole],
+                                }))?;
+                                out.iter_mut().zip(one).for_each(|(o, v)| *o = o.max(v));
+                            }
+                            out
+                        })
+                    }
+                    _ => None,
+                };
+                match chosen.as_ref() {
+                    Some(pp) => {
+                        let mixed: Vec<f32> = rgb
+                            .par_iter()
+                            .enumerate()
+                            .map(|(i, &c)| 0.05 * c + 0.95 * pp[i / 3])
+                            .collect();
+                        select::grow(&mixed, self.guide, w, h, points, *area)?
+                    }
+                    None => select::grow(rgb, self.guide, w, h, points, *area)?,
+                }
+            }
+            Shape::Words { text } => match owl::plan(text)? {
+                Some(shape) => self.shape_plane(&Mask::new(shape))?,
+                None => {
+                    let rgb = self
+                        .rgb
+                        .ok_or_else(|| Error("a words Mask needs the render's colours".into()))?;
+                    let key = match self.analysis {
+                        Some(a) => cache::analysis_key(a),
+                        None => cache::key_of(rgb),
+                    };
+                    owl::select(key, rgb, self.guide, w, h, text)?
+                }
+            },
         };
         if m.invert {
             p.par_iter_mut().for_each(|v| *v = 1.0 - *v);

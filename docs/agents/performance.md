@@ -81,6 +81,21 @@ Greg (2026-12-12): dragging sliders was slow to show the change. On any Photo wi
 
 Now a base is cached by inode (a base is only replaced by a rename), and `denoise::fit` resamples a one-pixel rounding difference. `denoise::slider_renders_read_the_denoise_base_once` (engine tests) asserts one base read for a drag of full and Drag preview renders. Cloud, 42 MP A7R II RAW, Denoise 60, per render: before 1,343 to 1,514 ms (every render, previews failing), after 18 to 26 ms for a Drag preview and 77 to 84 ms full; the first render on open still reads the base (~1.5 s). Not yet seen on the Mac.
 
+## Sharp at Fit on Retina, 2026-12-30
+
+Edit never drew more than 1536 px at Fit, while a full-screen window on a Retina laptop shows the photo about 2,240 (14-inch) to 2,670 (16-inch) device pixels wide, so every photo looked soft until zoomed. Now the zoomed view's render (`render_detail`) also runs at Fit, capped at 3072 px, 220 ms after the Recipe rests; a cropped Photo asks for a bigger frame, since the engine crops after it renders. With AI Denoise on it waits for the half-size base instead of asking for one. The Loupe keeps its preview at Fit so a cull never waits on renders.
+
+`just drag-latency` now runs at 2x (`--scale`). Cloud, one A7R V RAW, 5 drags each, median (range):
+
+| | before | after |
+|---|---|---|
+| Plain: frame age while dragging | 88 ms (85-100) | 89 ms (88-94) |
+| Greg's look and effects: frame age | 85 ms (84-91) | 84 ms (84-91) |
+| Plain: let go to the 1536 px render | 208 ms (197-227) | 210 ms (179-223) |
+| Greg's look and effects: the same | 220 ms (188-232) | 257 ms (213-285) |
+
+The engine takes about 140 ms for the 3072 px frame, or 575 ms with Clarity, Texture and Sharpening (cloud, 4 cores). Not timed on the Mac.
+
 ## Rules
 
 - Poll through `usePoll` or `whileShown`, never a bare `setInterval`: they pause while the window is hidden and skip unchanged answers.
@@ -107,4 +122,4 @@ For the RAW benchmark, use `node scripts/drag-latency.mjs --browser webkit --raw
 
 To compare Export, I used six 61 MP RAWs, five plain and one cropped with four Masks and a full Denoise base. I rendered the same 1600 px JPEGs with two concurrent per-Photo calls and with the engine loop, alternating order after a warm-up. The old call pattern took 1.46 and 2.63 seconds. The engine loop took 1.74 and 1.95 seconds. Every filename and byte matched. Two trials tell us little about sustained throughput. A separate cold run without full bases was stopped during Denoise and is excluded.
 
-The first Import fix released SQLite between batches, but under parallel tests a stream of small JPEGs kept reacquiring the writer. Foreground Queue and Verdict write pairs hit 493 ms at the 95th percentile. Import now publishes the first Photo and then gathers up to 16 arrivals for at most 16 ms outside SQLite. In a focused 110-JPEG run, the first Photo appeared after 9 ms and Import finished in 95 ms. The slowest of eight foreground pairs took 0.5 ms. This is a small synthetic sample. See `importing_a_card_leaves_room_for_foreground_writes` for the fixture.
+The first Import fix released SQLite between batches, but under parallel tests a stream of small JPEGs kept reacquiring the writer. Foreground Queue and Verdict write pairs hit 493 ms at the 95th percentile. Import now publishes the first Photo and then gathers up to 16 arrivals for at most 16 ms outside SQLite. In a focused 110-JPEG run, the first Photo appeared after 9 ms and Import finished in 95 ms. The slowest of eight foreground pairs took 0.5 ms. This is a small synthetic sample. Two tests hold the behaviour without timing it: `a_card_that_stops_mid_import_leaves_the_library_writable` and `a_batch_is_bounded_and_leaves_the_writer_free_before_it`.

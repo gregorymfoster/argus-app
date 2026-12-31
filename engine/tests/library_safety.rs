@@ -97,7 +97,8 @@ fn an_old_library_upgrades_to_the_same_schema_as_a_new_one_and_keeps_its_data() 
     assert_eq!(photos[0].verdict, Verdict::Pick);
     assert_eq!(
         lib.read_recipe(1).unwrap().unwrap().recipe,
-        json!({"global":{"exposure":0.5}})
+        json!({"global":{"exposure":0.5,"process":1}}),
+        "as it was, marked as made on the rendering of its time (ADR 0023)"
     );
     let pre: Vec<_> = lib
         .backups()

@@ -26,6 +26,7 @@ fn type_size(t: u16) -> u64 {
 
 struct Reader {
     file: File,
+    head: Vec<u8>,
     len: u64,
     le: bool,
 }
@@ -33,6 +34,9 @@ struct Reader {
 impl Reader {
     fn bytes<const N: usize>(&self, at: u64) -> Option<[u8; N]> {
         use std::os::unix::fs::FileExt;
+        if let Some(bytes) = self.head.get(at as usize..at as usize + N) {
+            return bytes.try_into().ok();
+        }
         let mut b = [0u8; N];
         (at + N as u64 <= self.len && self.file.read_exact_at(&mut b, at).is_ok()).then_some(b)
     }
@@ -121,8 +125,17 @@ pub fn sniff(path: &Path, head: &[u8]) -> Result<()> {
 pub fn check(path: &Path) -> Result<()> {
     let file = File::open(path).map_err(|e| Error(format!("read {}: {e}", path.display())))?;
     let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    // TIFF tags sit together. Do one read for the usual header instead of
+    // hundreds of 2 and 4 byte preads on compressed originals. Later IFDs
+    // and boundary-straddling values still use the checked positional read.
+    use std::os::unix::fs::FileExt;
+    let mut head = vec![0u8; len.min(65536) as usize];
+    if file.read_exact_at(&mut head, 0).is_err() {
+        head.clear();
+    }
     let mut r = Reader {
         file,
+        head,
         len,
         le: true,
     };
@@ -132,7 +145,7 @@ pub fn check(path: &Path) -> Result<()> {
         _ => return Ok(()),
     };
     r.le = le;
-    let corrupt = |what: String| Err(Error(format!("corrupt RAW file: {what}")));
+    let corrupt = |what: String| Err(Error(format!("Damaged RAW file: {what}")));
     // Where the image data ends, by the strips and tiles every IFD points at. A file shorter
     // than that was cut off, usually a copy that didn't finish (2026-11-30 stress card:
     // rawler said "decompress_16le(): buffer too short (42168832 < 85120000)").

@@ -25,10 +25,10 @@ function Slider({ className, track, bipolar, ...props }: React.ComponentProps<ty
       onKeyDownCapture={touch}
       {...props}
     >
-      <SliderPrimitive.Track className="relative h-[3px] grow overflow-hidden rounded-full bg-white/10" style={track ? { background: track } : undefined}>
+      <SliderPrimitive.Track className="relative h-[2px] grow overflow-hidden rounded-full bg-white/10" style={track ? { background: track } : undefined}>
         <SliderPrimitive.Range className={cn('slider-range absolute h-full bg-white/35 transition-colors group-hover:bg-white/50', (track || bipolar) && 'opacity-0')} />
       </SliderPrimitive.Track>
-      <SliderPrimitive.Thumb aria-label={props['aria-label']} className="slider-thumb block size-3 rounded-full bg-text shadow-[0_0_0_1px_rgb(0_0_0/0.4),0_1px_3px_rgb(0_0_0/0.5)] outline-none transition-transform duration-[120ms] hover:scale-[1.2] active:scale-[1.25] focus-visible:ring-[1.5px] focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg" />
+      <SliderPrimitive.Thumb aria-label={props['aria-label']} className="slider-thumb block size-3 rounded-full border border-transparent bg-text bg-clip-padding shadow-[0_0_0_1px_rgb(0_0_0/0.4),0_1px_3px_rgb(0_0_0/0.5)] outline-none transition-transform duration-[120ms] hover:scale-[1.2] active:scale-[1.25] focus-visible:ring-[1.5px] focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg" />
     </SliderPrimitive.Root>
   );
 }

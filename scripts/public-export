@@ -12,11 +12,13 @@ dest="${1:?usage: scripts/public-export DIR}"
 
 # Private: Greg's photos and Lightroom data (bench fixtures, goldens rendered from his RAWs)
 # and the bench tooling that reads his catalog. Add a path here before it can go public.
-# Public on purpose (Greg, 2026-11-01): engine/src/edit_head.json and shoot_match.json, models fitted
-# on his Lightroom edits. They hold numbers only, no photos, and ship inside the app anyway.
+# Public on purpose: models fitted on Greg's Lightroom edits. They hold numbers only, no photos,
+# and ship inside the app anyway. He said so of edit_head.json and shoot_match.json (2026-11-01);
+# engine/src/develop/*.json took their place on 2026-12-31.
 PRIVATE=(
   fixtures/bench
   fixtures/golden
+  fixtures/develop
   .claude/skills/bench-report
   docs/blog
   # The homepage and privacy policy deploy from Hydra; its images may be Greg's photos (2026-12-01).
@@ -44,6 +46,9 @@ if grep -rlq '^version https://git-lfs.github.com/spec/v1' "$tmp" 2>/dev/null; t
 fi
 for p in "${PRIVATE[@]}"; do rm -rf "${tmp:?}/$p"; done
 find "$tmp/bench" -mindepth 1 -maxdepth 1 -not -name "$KEEP_IN_BENCH" -exec rm -rf {} +
+# Greg's App Store Connect key and issuer IDs are defaults in the release script. They aren't
+# secrets, but they're his account's: the public copy takes them from the environment.
+perl -pi -e 's/(\$\{ASC_(?:KEY_ID|ISSUER):-)[^}]*\}/$1}/g' "$tmp"/scripts/release/*.sh
 
 # Leak check: no photos outside the app icons, Greg's brand art and the README's media, no personal paths or addresses.
 # docs/media/ holds README screenshots of the public-domain sample card only: each file there must be
@@ -55,7 +60,7 @@ credited=$(grep -m1 '^Files:' "$tmp/docs/media/CREDITS.md" 2>/dev/null | tr ' ,'
 for f in $(cd "$tmp" && find docs/media -type f -not -name CREDITS.md 2>/dev/null); do
   grep -qxF "$(basename "$f")" <<<"$credited" || leaks="$leaks $f"
 done
-words=$(grep -rlE --exclude=public-export 'gregorymfoster@gmail|GoogleDrive-gregorymfoster|/Users/gregfoster|lrlibrary' "$tmp" | sed "s|$tmp/||" | sort || true)
+words=$(grep -rlE --exclude=public-export 'gregorymfoster@gmail|GoogleDrive-gregorymfoster|/Users/gregfoster|lrlibrary|ASC_(KEY_ID|ISSUER):-[^}]|AuthKey_[A-Z0-9]{10}' "$tmp" | sed "s|$tmp/||" | sort || true)
 if [ -n "$leaks$words" ]; then
   echo "public-export: private files or text left in the tree, add them to PRIVATE or scrub them:" >&2
   printf '%s\n' $leaks $words >&2

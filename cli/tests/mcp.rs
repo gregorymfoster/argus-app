@@ -1,7 +1,10 @@
 //! `argus mcp` end to end: a real MCP client spawns the binary over stdio, as Claude
 //! Desktop does, and drives a temp Library through the tools.
 
-use rmcp::model::{CallToolRequestParams, CallToolResult, ContentBlock};
+use rmcp::model::{
+    CallToolRequestParams, CallToolResult, ClientCapabilities, ClientConfig, ContentBlock,
+    Implementation,
+};
 use rmcp::transport::{ConfigureCommandExt, TokioChildProcess};
 use rmcp::ServiceExt;
 use serde_json::{json, Value};
@@ -65,7 +68,7 @@ async fn claude_desktop_style_session_over_stdio() {
         .instructions
         .as_deref()
         .unwrap_or("")
-        .contains("Contact sheet"));
+        .contains("start_here"));
 
     let tools = client.list_all_tools().await.unwrap();
     let names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
@@ -94,6 +97,13 @@ async fn claude_desktop_style_session_over_stdio() {
                 .unwrap()
         }
     };
+
+    // Nothing runs before the guide, which holds the whole workflow.
+    let r = call("list_shoots", json!({})).await;
+    assert_eq!(r.is_error, Some(true));
+    assert!(text(&r).as_str().unwrap().contains("start_here"), "{r:?}");
+    let start = text(&call("start_here", json!({})).await);
+    assert!(start["guide"].as_str().unwrap().contains("ask_person"));
 
     let r = call("import_folder", json!({ "folder": src })).await;
     assert_eq!(text(&r)["imported"], 3, "{r:?}");
@@ -221,7 +231,14 @@ async fn compact_agent_finishes_a_shoot_and_leaves_a_verified_handoff() {
     .unwrap();
     let client = ().serve(transport).await.unwrap();
     let tools = client.list_all_tools().await.unwrap();
-    assert!(tools.len() <= 18 && serde_json::to_vec(&tools).unwrap().len() < 17000);
+    // Every chat pays for this listing before its first word. How to work belongs in the guide,
+    // so shorten a description before raising this.
+    let bytes = serde_json::to_vec(&tools).unwrap().len();
+    assert!(
+        tools.len() <= 22 && bytes < 17_000,
+        "{} {bytes}",
+        tools.len()
+    );
     let call = |name: &'static str, a: Value| {
         let client = &client;
         async move {
@@ -231,6 +248,7 @@ async fn compact_agent_finishes_a_shoot_and_leaves_a_verified_handoff() {
                 .unwrap()
         }
     };
+    call("start_here", json!({})).await;
     let import = json!({"name":"import_folder","arguments":{"folder":source}});
     assert_eq!(
         text(&call("find_tools", json!({"name":"import_folder"})).await)["readOnly"],
@@ -263,14 +281,29 @@ async fn compact_agent_finishes_a_shoot_and_leaves_a_verified_handoff() {
         Some(ContentBlock::Image(_))
     ));
     assert!(text(&render).get("recipe").is_none());
-    let applied = text(
-        &call(
-            "propose_edits",
-            json!({"expected":review["revisions"],"apply":true,
-        "edits":[{"photo_id":1,"set":{"exposure":0.2}},{"photo_id":2,"set":{"contrast":10}}]}),
-        )
-        .await,
+    // Drafts leave the reviewed edits alone until they're committed.
+    let drafts = json!({"drafts":[{"photo_ids":[1,2],"name":"Natural"}],"apply":true});
+    call(
+        "save_draft",
+        json!({"drafts":[
+            {"photo_ids":[1],"name":"Natural","set":{"exposure":0.2}},
+            {"photo_ids":[2],"name":"Natural","set":{"contrast":10}}]}),
+    )
+    .await;
+    let proofs = call("render_proofs", json!({"photo_ids":[1,2]})).await;
+    assert!(matches!(
+        proofs.content.get(1),
+        Some(ContentBlock::Image(_))
+    ));
+    let unseen = call("commit_drafts", drafts.clone()).await;
+    assert_eq!(unseen.is_error, Some(true), "{unseen:?}");
+    let seen = call("inspect_edit", json!({"photo_ids":[1,2],"edit":"Natural"})).await;
+    assert_eq!(text(&seen)["left"], json!([]));
+    assert_eq!(
+        text(&call("review_selection", json!({"picks_of":1})).await)["revisions"],
+        review["revisions"]
     );
+    let applied = text(&call("commit_drafts", drafts).await);
     assert_eq!(
         call("review_selection", json!({"selection":review["selection"]}))
             .await
@@ -279,6 +312,22 @@ async fn compact_agent_finishes_a_shoot_and_leaves_a_verified_handoff() {
     );
     let reviewed = text(&call("review_selection", json!({"picks_of":1})).await);
     assert_eq!(reviewed["revisions"], applied["revisions"]);
+    // Finishing the edits says nothing about whether Argus recorded an Export.
+    let shoot_status = || {
+        let reply = argus_engine::tools::Tools::new(&lib)
+            .call_agent("agent_status", json!({"shoot_id":1}))
+            .unwrap();
+        let argus_engine::tools::Part::Json(status) = &reply[0] else {
+            panic!()
+        };
+        status["shoot"].clone()
+    };
+    let before = shoot_status();
+    assert_eq!(before["remaining_ids"], json!([]));
+    assert_eq!(
+        before["picks_without_recorded_export"],
+        reviewed["photo_ids"]
+    );
     let export = json!({"folder":tmp.path().join("final"),"format":"jpeg"});
     let mut plan = json!({"expected":reviewed["revisions"],"selection":reviewed["selection"],
         "photo_ids":reviewed["photo_ids"],"picks_of":1,"export":export});
@@ -307,12 +356,97 @@ async fn compact_agent_finishes_a_shoot_and_leaves_a_verified_handoff() {
     );
     assert_eq!(saved["verified_files"], 2, "{saved}");
     client.cancel().await.unwrap();
-    let status = argus_engine::tools::Tools::new(&lib)
-        .call_agent("agent_status", json!({"shoot_id":1}))
+    let after = shoot_status();
+    assert_eq!(after["last_handoff"], saved);
+    assert_eq!(after["remaining_ids"], json!([]));
+    assert_eq!(after["picks_without_recorded_export"], json!([]));
+    argus_engine::library::Library::open(&lib)
+        .unwrap()
+        .set_recording_usage(false)
         .unwrap();
-    let argus_engine::tools::Part::Json(status) = &status[0] else {
-        panic!()
+    assert_eq!(shoot_status()["picks_without_recorded_export"], Value::Null);
+}
+
+/// Set up as the person would: `argus connect claude`, the extension unpacked as Claude
+/// unpacks it, and its launcher started with nothing but the person's home and config.
+#[tokio::test(flavor = "multi_thread")]
+async fn claudes_extension_follows_the_library_open_in_argus() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = tmp.path().join("config/libraries.json");
+    let cli = |args: &[&str]| {
+        let p = std::process::Command::new(env!("CARGO_BIN_EXE_argus"))
+            .args(args)
+            .env("HOME", tmp.path())
+            .env("ARGUS_CONFIG", &config)
+            .env_remove("CODEX_HOME")
+            .output()
+            .unwrap();
+        assert!(p.status.success(), "{}", String::from_utf8_lossy(&p.stderr));
+        serde_json::from_slice::<Value>(&p.stdout).unwrap()
     };
-    assert_eq!(status["shoot"]["last_handoff"], saved);
-    assert_eq!(status["shoot"]["remaining_ids"], json!([]));
+    let made = cli(&["connect", "claude"]);
+    let unpacked = tmp.path().join("extension");
+    let unzip = std::process::Command::new("unzip")
+        .args(["-q", made["file"].as_str().unwrap(), "-d"])
+        .arg(&unpacked)
+        .status()
+        .unwrap();
+    assert!(unzip.success());
+    let manifest: Value =
+        serde_json::from_slice(&std::fs::read(unpacked.join("manifest.json")).unwrap()).unwrap();
+    let start = &manifest["server"]["mcp_config"];
+    let script = start["args"][0]
+        .as_str()
+        .unwrap()
+        .replace("${__dirname}", unpacked.to_str().unwrap());
+    let transport = TokioChildProcess::new(
+        tokio::process::Command::new(start["command"].as_str().unwrap()).configure(|c| {
+            c.arg(script)
+                .env("HOME", tmp.path())
+                .env("ARGUS_CONFIG", &config)
+                .env("ARGUS_LOG_DIR", tmp.path());
+        }),
+    )
+    .unwrap();
+    let client = ClientConfig::new(
+        ClientCapabilities::default(),
+        Implementation::new("claude-ai", "0.1.0"),
+    )
+    .serve(transport)
+    .await
+    .unwrap();
+    let call = |name: &'static str| {
+        let client = &client;
+        async move {
+            client
+                .call_tool(CallToolRequestParams::new(name).with_arguments(args(json!({}))))
+                .await
+                .unwrap()
+        }
+    };
+    // Claude may start it before Argus has a Library.
+    let none = call("start_here").await;
+    assert_eq!(none.is_error, Some(true));
+    assert!(text(&none).as_str().unwrap().contains("Open Argus"));
+
+    let open = |name: &str| {
+        let dir = tmp.path().join(name);
+        argus_engine::library::Library::open(&dir).unwrap();
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        std::fs::write(&config, json!({ "current": dir }).to_string()).unwrap();
+    };
+    open("first");
+    call("start_here").await;
+    assert_eq!(text(&call("list_shoots").await), json!([]));
+    open("second");
+    let switched = call("list_shoots").await;
+    assert_eq!(switched.is_error, Some(true));
+    assert!(text(&switched).as_str().unwrap().contains("start_here"));
+    let now = text(&call("start_here").await);
+    assert!(now["library"].as_str().unwrap().ends_with("second"));
+    assert_eq!(text(&call("list_shoots").await), json!([]));
+
+    let apps = cli(&["connect"]);
+    assert_eq!(apps["apps"][0]["connected"], true, "it has called: {apps}");
+    client.cancel().await.unwrap();
 }

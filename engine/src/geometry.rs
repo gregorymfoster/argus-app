@@ -148,6 +148,14 @@ pub fn to_original(width: u32, height: u32, crop: &Crop) -> [f64; 6] {
     [a - x, b - y, d - x, e - y, x, y]
 }
 
+/// Where a point of the upright original (0..1) lands on the visible image: the inverse of
+/// [`to_original`]. Outside 0..1 when the crop leaves it out.
+pub fn to_visible([a, b, c, d, tx, ty]: [f64; 6], (x, y): (f64, f64)) -> (f64, f64) {
+    let (u, v) = (x - tx, y - ty);
+    let det = a * d - b * c;
+    ((d * u - c * v) / det, (a * v - b * u) / det)
+}
+
 /// Rotate, straighten and crop `img`. The identity Crop returns it unchanged.
 pub fn apply(img: RgbImage, crop: &Crop) -> RgbImage {
     let crop = crop.clamped();
@@ -184,7 +192,7 @@ pub fn apply(img: RgbImage, crop: &Crop) -> RgbImage {
     }
 }
 
-fn bilinear(img: &RgbImage, x: f64, y: f64) -> [u8; 3] {
+pub(crate) fn bilinear(img: &RgbImage, x: f64, y: f64) -> [u8; 3] {
     let x = x.clamp(0.0, (img.width - 1) as f64);
     let y = y.clamp(0.0, (img.height - 1) as f64);
     let (x0, y0) = (x.floor() as usize, y.floor() as usize);

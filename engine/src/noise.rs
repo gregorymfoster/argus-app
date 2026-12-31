@@ -232,6 +232,7 @@ mod tests {
             xyz_to_cam: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
             orientation: crate::Orientation::Normal,
             lens: None,
+            process: crate::develop::Process::New,
         }
     }
 

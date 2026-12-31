@@ -62,10 +62,12 @@ Two Export runs side by side (see the residual risk above); disk full or other I
 
 ## Coverage record
 
+2026-12-16. The Queue now distinguishes requested Suggestions from automatic ones and names the size of a Denoise job. Neither change affects an Export claim, file write or decision to resume.
+
 2026-12-14. Pick membership, flag stamps and Recipe revisions are checked in the transaction that freezes the Run. The model starts with that immutable selection. Filename claims and resume steps are unchanged.
 
 model: ExportRun
-sync: 23201ec2581c27c0389d7892d98d70bcde10e4bc
+sync: be9f8501f59b50657541e9969613d1c646d3d538
 
 - covers: engine/src/export.rs
 - covers: engine/src/library/runs.rs
@@ -79,3 +81,5 @@ Functions: `export::{claim, claim_again, Slot, Reuse, put, tmp_of, finished, cle
 The model follows one delivery chunk and assumes reconciliation correctly identifies files the destination accepted. It abstracts the two render lanes as independent file claims. The resume tests exercise the frozen edits and the fake destination tests partial acceptance.
 
 Repeat Export checks run before a new Run starts. They only narrow the reviewed IDs. A previous file never becomes a claim in the new Run. Sequence positions change the proposed name only. Rebuildable previews and optional usage events cannot mark a Run item done. The existing model still covers the claim, write, rename and resume steps.
+
+2026-12-16. Open Photos uses the same Export Run. PNG, TIFF and HEIC use the JPEG white balance fields in XMP. Claims, writes, renames and resume steps are unchanged.

@@ -1,6 +1,7 @@
 //! Explicit pipeline stages. Each is a pure function over flat buffers so it can
 //! be ported 1:1 to a WGSL compute shader.
 
+use crate::develop::Process;
 use crate::{CfaPattern, Orientation, RawPhoto, RgbImage};
 use rayon::prelude::*;
 
@@ -38,6 +39,16 @@ pub fn white_balance(mosaic: &mut [f32], width: usize, cfa: CfaPattern, wb: [f32
         });
 }
 
+/// The lowest value stages 1 and 2 let through. Noise in the darkest parts falls on both
+/// sides of black; cutting its lower half off lifts and tints them, so the new rendering
+/// keeps it and averages it out.
+fn darkest(raw: &RawPhoto) -> f32 {
+    match raw.process {
+        Process::New => -1.0,
+        Process::Old => 0.0,
+    }
+}
+
 /// Stages 1+2 fused: black-subtract, scale, clamp, white-balance, clamp. Equivalent to
 /// [`normalize`] followed by [`white_balance`] but touches the mosaic once.
 pub fn normalize_white_balance(raw: &RawPhoto) -> Vec<f32> {
@@ -49,6 +60,7 @@ pub fn normalize_white_balance(raw: &RawPhoto) -> Vec<f32> {
     let black = raw.black;
     let scale: [f32; 4] = std::array::from_fn(|i| 1.0 / (raw.white[i] - raw.black[i]).max(1.0));
     let gain: [f32; 4] = std::array::from_fn(|k| mul[(raw.cfa[k >> 1][k & 1] as usize).min(2)]);
+    let floor = darkest(raw);
     let mut out = vec![0f32; cw * ch];
     out.par_chunks_mut(cw)
         .enumerate()
@@ -59,7 +71,7 @@ pub fn normalize_white_balance(raw: &RawPhoto) -> Vec<f32> {
             let base = (sy & 1) * 2;
             for (x, (o, &s)) in row.iter_mut().zip(src).enumerate() {
                 let k = base + (x & 1);
-                *o = (((s as f32 - black[k]) * scale[k]).clamp(0.0, 1.0) * gain[k]).min(1.0);
+                *o = (((s as f32 - black[k]) * scale[k]).clamp(floor, 1.0) * gain[k]).min(1.0);
             }
         });
     out
@@ -203,6 +215,7 @@ pub fn normalize_demosaic_half(raw: &RawPhoto) -> (Vec<f32>, usize, usize) {
     let black = raw.black;
     let scale: [f32; 4] = std::array::from_fn(|i| 1.0 / (raw.white[i] - raw.black[i]).max(1.0));
     let gain: [f32; 4] = std::array::from_fn(|k| mul[(raw.cfa[k >> 1][k & 1] as usize).min(2)]);
+    let floor = darkest(raw);
     let mut cnt = [0f32; 3];
     for row in raw.cfa {
         for c in row {
@@ -224,7 +237,8 @@ pub fn normalize_demosaic_half(raw: &RawPhoto) -> (Vec<f32>, usize, usize) {
                 let q = [r0[ox * 2], r0[ox * 2 + 1], r1[ox * 2], r1[ox * 2 + 1]];
                 let mut sum = [0f32; 3];
                 for (k, s) in q.into_iter().enumerate() {
-                    let v = (((s as f32 - black[k]) * scale[k]).clamp(0.0, 1.0) * gain[k]).min(1.0);
+                    let v =
+                        (((s as f32 - black[k]) * scale[k]).clamp(floor, 1.0) * gain[k]).min(1.0);
                     sum[site[k]] += v;
                 }
                 for c in 0..3 {
@@ -290,13 +304,13 @@ pub fn resize_area(src: &[f32], w: usize, h: usize, target: usize) -> (Vec<f32>,
     (out, ow, oh)
 }
 
-const SRGB_TO_XYZ: [[f32; 3]; 3] = [
+pub(crate) const SRGB_TO_XYZ: [[f32; 3]; 3] = [
     [0.412_456_4, 0.357_576_1, 0.180_437_5],
     [0.212_672_9, 0.715_152_2, 0.072_175_0],
     [0.019_333_9, 0.119_192, 0.950_304_1],
 ];
 
-fn mul33(a: &[[f32; 3]; 3], b: &[[f32; 3]; 3]) -> [[f32; 3]; 3] {
+pub(crate) fn mul33(a: &[[f32; 3]; 3], b: &[[f32; 3]; 3]) -> [[f32; 3]; 3] {
     let mut r = [[0f32; 3]; 3];
     for i in 0..3 {
         for j in 0..3 {
@@ -1074,6 +1088,7 @@ mod tests {
             xyz_to_cam: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
             orientation: Orientation::Normal,
             lens: None,
+            process: Process::Old, // stage 1 on its own is the old rendering's
         };
         let mut want = normalize(&raw);
         white_balance(&mut want, 6, raw.cfa, raw.wb);
@@ -1101,6 +1116,7 @@ mod tests {
                 xyz_to_cam: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
                 orientation: Orientation::Normal,
                 lens: None,
+                process: crate::develop::Process::New,
             };
             let (cw, ch) = raw.crop_size();
             let want = demosaic_half(&normalize_white_balance(&raw), cw, ch, cfa);

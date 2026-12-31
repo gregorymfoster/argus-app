@@ -50,28 +50,28 @@ const FONTS: &[(&str, u32)] = &[
     ),
 ];
 
-fn font() -> Result<FontVec> {
-    for (path, index) in FONTS {
-        if let Ok(data) = std::fs::read(path) {
-            if let Ok(f) = FontVec::try_from_vec_and_index(data, *index) {
-                return Ok(f);
-            }
-        }
-    }
-    Err(Error("watermark: no system font found to draw with".into()))
+fn font() -> Result<&'static FontVec> {
+    static FONT: std::sync::OnceLock<Option<FontVec>> = std::sync::OnceLock::new();
+    FONT.get_or_init(|| {
+        FONTS.iter().find_map(|(path, index)| {
+            FontVec::try_from_vec_and_index(std::fs::read(path).ok()?, *index).ok()
+        })
+    })
+    .as_ref()
+    .ok_or_else(|| Error("watermark: no system font found to draw with".into()))
 }
 
-/// Draw `w` onto `img` in white, with a soft dark edge so it reads on skies and snow.
-pub fn apply(img: &mut RgbImage, w: &Watermark) -> Result<()> {
-    let text = w.text.trim();
-    if text.is_empty() || img.width < 16 || img.height < 16 {
-        return Ok(());
-    }
+/// One line of text as coverage, 0..1 per pixel.
+pub(crate) struct Line {
+    pub cover: Vec<f32>,
+    pub width: usize,
+    pub height: usize,
+}
+
+/// Lay out `text` at `px` pixels high in the system font.
+pub(crate) fn line(text: &str, px: f32) -> Result<Line> {
     let font = font()?;
-    let short = img.width.min(img.height) as f32;
-    let px = (short * w.size.clamp(0.5, 20.0) / 100.0).max(8.0);
     let scaled = font.as_scaled(PxScale::from(px));
-    // Lay the line out.
     let mut glyphs = Vec::new();
     let mut x = 0.0f32;
     let mut prev = None;
@@ -84,23 +84,41 @@ pub fn apply(img: &mut RgbImage, w: &Watermark) -> Result<()> {
         x += scaled.h_advance(id);
         prev = Some(id);
     }
-    let (tw, th) = (
-        x.ceil() as usize,
-        (scaled.ascent() - scaled.descent()).ceil() as usize,
-    );
-    let mut cover = vec![0f32; tw.max(1) * th.max(1)];
+    let width = (x.ceil() as usize).max(1);
+    let height = ((scaled.ascent() - scaled.descent()).ceil() as usize).max(1);
+    let mut cover = vec![0f32; width * height];
     for g in glyphs {
         if let Some(o) = font.outline_glyph(g) {
             let b = o.px_bounds();
             o.draw(|gx, gy, c| {
                 let (x, y) = (b.min.x as i64 + gx as i64, b.min.y as i64 + gy as i64);
-                if x >= 0 && y >= 0 && (x as usize) < tw && (y as usize) < th {
-                    let v = &mut cover[y as usize * tw + x as usize];
+                if x >= 0 && y >= 0 && (x as usize) < width && (y as usize) < height {
+                    let v = &mut cover[y as usize * width + x as usize];
                     *v = v.max(c);
                 }
             });
         }
     }
+    Ok(Line {
+        cover,
+        width,
+        height,
+    })
+}
+
+/// Draw `w` onto `img` in white, with a soft dark edge so it reads on skies and snow.
+pub fn apply(img: &mut RgbImage, w: &Watermark) -> Result<()> {
+    let text = w.text.trim();
+    if text.is_empty() || img.width < 16 || img.height < 16 {
+        return Ok(());
+    }
+    let short = img.width.min(img.height) as f32;
+    let px = (short * w.size.clamp(0.5, 20.0) / 100.0).max(8.0);
+    let Line {
+        cover,
+        width: tw,
+        height: th,
+    } = line(text, px)?;
     let margin = (short * 0.025).round() as i64;
     let (iw, ih) = (img.width as i64, img.height as i64);
     let (tw, th) = (tw as i64, th as i64);

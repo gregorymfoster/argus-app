@@ -47,11 +47,11 @@ pub(super) fn specs() -> Vec<ToolSpec> {
                 "photo_id": id,
                 "set":{"type":"object","description":"Try edit_recipe slider paths on the selected Recipe without saving."},
                 "relative":{"type":"boolean"}, "compact":{"type":"boolean","description":"Omit the full Recipe and numeric light_stats."},
-                "compare":{"type":"boolean","description":"Place the saved edit beside the requested edit. All panels use the requested framing."},
-                "original":{"type":"boolean","description":"Prepend the original. With compare, shows original, saved, draft from left to right."},
+                "compare":{"type":"boolean","description":"Place the saved edit beside the requested one, in its framing."},
+                "original":{"type":"boolean","description":"Show the original first. With compare: original, saved, draft."},
                 "before_version":{"type":"integer","description":"Show this Version instead of the saved edit. Use 0 for original."},
                 "region": inspection::region_schema(),
-                "face":{"type":"integer","minimum":0,"description":"1:1 crop around an analyze_photo face instead of region. long_edge sets crop size (default 512)."},
+                "face":{"type":"integer","minimum":0,"description":"1:1 crop around this analyze_photo face. long_edge sets its size (default 512)."},
                 "version":id, "framing_version":id, "long_edge": { "type": "integer", "minimum": 64, "maximum": MAX_PREVIEW_EDGE },
                 "recipe": { "type": "object", "description": "Try a Recipe without saving it" },
                 "preset": { "type": "string", "description": "Try a Preset (list_presets) on top, without saving it" },
@@ -191,7 +191,7 @@ grain 0..100 with grainSize 0..100 (default 25) and grainRoughness 0..100 (defau
 DETAIL: sharpen 0..150 (Lightroom applies 40 to RAWs), sharpenRadius 0.5..3 px (default 1), sharpenDetail 0..100 (default 25), sharpenMasking 0..100 (higher = edges only); \
 noise 0..100 luminance noise reduction with noiseDetail (default 50) and noiseContrast; colorNoise 0..100 with colorNoiseDetail and colorNoiseSmoothness (default 50). Detail shows at full size more than in a small render. \
 denoise 0..100 is AI Denoise (RAW only, like Lightroom's Denoise; 0 = off, 50 is a good start for high-ISO indoor and night shots, higher looks smoother and waxier): far cleaner than noise, which it replaces. Auto Denoise already sets it on noisy RAWs from the noise measured in the file (none on clean frames, about 60 at ISO 12800 indoors, at most 70), so leave it unless the person asks or you want it smoother or crisper. The first time it runs the model over the whole frame as a background job (minutes); renders show it once that finishes. \
-OPTICS: lensCorrections \"camera\" (default: the corrections the camera made to its own JPEG, from the lens data Sony writes into each ARW), \"on\" (distortion, vignetting and chromatic aberration from that data) or \"off\"; removeCA 1 removes lateral chromatic aberration; defringePurple, defringeGreen 0..20 take colour out of fringes at strong edges; distortion -100..100 (+ straightens barrel); lensVignette -100..100 (+ brightens dark lens corners) with lensVignetteMidpoint (default 50). \
+OPTICS: lensCorrections \"off\" (default), \"on\" (distortion, vignetting and chromatic aberration, from the lens data Sony writes into each ARW) or \"camera\" (only the corrections the camera made to its own JPEG); removeCA 1 removes lateral chromatic aberration; defringePurple, defringeGreen 0..20 take colour out of fringes at strong edges; distortion -100..100 (+ straightens barrel); lensVignette -100..100 (+ brightens dark lens corners) with lensVignetteMidpoint (default 50). \
 CALIBRATION: calibration.shadowsTint -100..100 (+ magenta); calibration.<red|green|blue>.<hue|sat> -100..100 shift the camera primaries (blue sat +30 is a popular richer-colour trick). \
 LENS BLUR (Lightroom's, from a depth model; nothing is generated): lensBlur.amount 0..100 (0 = off; 40-60 reads as a fast prime, 100 is very shallow), lensBlur.boost 0..100 (default 50, how much out-of-focus highlights bloom), lensBlur.bokeh \"circle\" | \"bubble\" | \"blade\" | \"ring\", lensBlur.focus [from, to] on depth 0 (farthest) .. 100 (nearest), or null to focus on the subject (the default); lensBlur.focusBrush and lensBlur.blurBrush take brush dots [{x, y, r}] to keep areas sharp or blur them. view_depth shows the depth map, the focal range and the range around a point. \
 RETOUCH: skin (natural smoothing of every person's skin), eyes (brighter, crisper eyes) and teeth (whiter teeth), 0..100, found by local models. \

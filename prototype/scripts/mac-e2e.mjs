@@ -19,6 +19,9 @@ import { once } from 'node:events';
 import { constants, copyFileSync, existsSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { scratchDir } from './scratch.mjs';
 import { join, relative, resolve } from 'node:path';
+// Every engine this starts thinks the Mac is on the charger, as the tests do: 0.1.40 failed here on
+// 2026-12-21 because the Mac was unplugged and the engine held its work "Waiting for the charger".
+process.env.ARGUS_POWER ??= 'ac';
 
 const root = new URL('../../', import.meta.url).pathname;
 const rawDir = resolve(process.argv[2] ?? [join(root, 'fixtures/raw-a7rv'), join(root, 'fixtures/raw')].find((d) => existsSync(d) && raws(d).length) ?? '');

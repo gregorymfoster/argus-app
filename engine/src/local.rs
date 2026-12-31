@@ -6,11 +6,27 @@
 //!
 //! Retouching never moves a pixel: no reshaping, no warping, no generative fill (spec).
 
+use crate::develop::{Engine, Scene};
 use crate::masks::{refine, Analysis, Canvas, Mask, Shape};
-use crate::pipeline::{to8, Finish, Look, LUMA};
-use crate::recipe::{Adjust, Recipe};
+use crate::pipeline::{to8, Look, Primaries, LUMA};
+use crate::recipe::{Adjust, Blend, Recipe};
 use crate::RgbImage;
 use rayon::prelude::*;
+
+/// What every rendering of one image shares: the image and how its colours come out.
+#[derive(Clone, Copy)]
+pub struct Render<'a> {
+    /// Upright, like the image.
+    pub scene: &'a Scene,
+    pub look: &'a Look,
+    pub primaries: Primaries,
+}
+
+impl Render<'_> {
+    pub fn engine(&self, adjust: &Adjust) -> Engine {
+        Engine::new(self.scene, self.look, adjust, self.primaries)
+    }
+}
 
 /// Finish an upright linear camera-RGB image (`w` x `h`, interleaved) with a Recipe that
 /// has Masks. Without an `analysis`, one is made from the base render when an AI Mask or
@@ -18,28 +34,23 @@ use rayon::prelude::*;
 pub fn finish(
     cam: &[f32],
     (w, h, scale): (usize, usize, f32),
-    matrix: [[f32; 3]; 3],
-    look: &Look,
+    render: Render,
     recipe: &Recipe,
     analysis: Option<&Analysis>,
 ) -> Vec<u8> {
     let blurred;
     let cam = match recipe.lens_blur.active() {
         true => {
-            blurred = lens_blur(cam, (w, h), matrix, look, recipe, analysis);
+            blurred = lens_blur(cam, (w, h), render, recipe, analysis);
             blurred.as_deref().unwrap_or(cam)
         }
         false => cam,
     };
     let global = recipe.render_adjust();
-    let base_fin = Finish::new(matrix, look, &global);
-    let mut out: Vec<f32> = cam
-        .par_chunks(3)
-        .flat_map_iter(|p| base_fin.px([p[0], p[1], p[2]]))
-        .collect();
+    let mut out = render.engine(&global).image(cam, w, h);
     // Each local with its Amount (Lightroom's, 0..2 here): how much of the adjusted render
     // the Mask lets through, so 150% pushes past the sliders the way Lightroom's does.
-    let mut locals: Vec<(Mask, Adjust, f32)> = Vec::new();
+    let mut locals: Vec<(Mask, Adjust, f32, Layering)> = Vec::new();
     if recipe.correction.face != 0.0 {
         locals.push((
             Mask::new(Shape::Faces { face: None }),
@@ -48,19 +59,26 @@ pub fn finish(
                 ..Default::default()
             },
             1.0,
+            Layering::default(),
         ));
     }
-    locals.extend(recipe.local.iter().map(|l| {
+    locals.extend(recipe.local.iter().filter(|l| !l.hidden).map(|l| {
         let amount = l.amount.unwrap_or(100.0).clamp(0.0, 200.0) / 100.0;
-        (l.mask.clone(), l.adjust.clone(), amount as f32)
+        let layering = Layering {
+            blend: l.blend,
+            opacity: (l.opacity.unwrap_or(100.0).clamp(0.0, 100.0) / 100.0) as f32,
+        };
+        (l.mask.clone(), l.adjust.clone(), amount as f32, layering)
     }));
 
     let g = &recipe.global;
-    let wants_ai = locals.iter().any(|(m, _, _)| m.needs_analysis())
+    let wants_ai = locals.iter().any(|(m, _, _, _)| m.needs_analysis())
         || g.skin > 0.0
         || g.eyes > 0.0
         || g.teeth > 0.0
-        || locals.iter().any(|(_, a, _)| a.eyes > 0.0 || a.teeth > 0.0);
+        || locals
+            .iter()
+            .any(|(_, a, _, _)| a.eyes > 0.0 || a.teeth > 0.0);
     let made;
     let analysis = match analysis {
         Some(a) => Some(a),
@@ -81,13 +99,9 @@ pub fn finish(
         }
         None => None,
     };
-    let wants_rgb = locals.iter().any(|(m, _, _)| {
-        m.all()
-            .iter()
-            .any(|x| matches!(x.shape, Shape::Color { .. }))
-    });
+    let wants_rgb = locals.iter().any(|(m, _, _, _)| m.needs_colours());
     let wants_guide = wants_ai
-        || locals.iter().any(|(m, _, _)| {
+        || locals.iter().any(|(m, _, _, _)| {
             m.all()
                 .iter()
                 .any(|x| matches!(x.shape, Shape::Luminance { .. }))
@@ -108,42 +122,46 @@ pub fn finish(
         rgb: base_rgb.as_deref(),
         analysis,
     };
+    // Hashed once, so each Layer's Mask comes from the cache when only its sliders moved.
+    let stamp = crate::masks::cache::Stamp::of(&canvas);
 
     let n = w * h;
     let plane = |needed| if needed { vec![0f32; n] } else { Vec::new() };
-    let mut skin = plane(g.skin > 0.0 || locals.iter().any(|(_, a, _)| a.skin > 0.0));
-    let mut eyes = plane(g.eyes > 0.0 || locals.iter().any(|(_, a, _)| a.eyes > 0.0));
-    let mut teeth = plane(g.teeth > 0.0 || locals.iter().any(|(_, a, _)| a.teeth > 0.0));
+    let mut skin = plane(g.skin > 0.0 || locals.iter().any(|(_, a, _, _)| a.skin > 0.0));
+    let mut eyes = plane(g.eyes > 0.0 || locals.iter().any(|(_, a, _, _)| a.eyes > 0.0));
+    let mut teeth = plane(g.teeth > 0.0 || locals.iter().any(|(_, a, _, _)| a.teeth > 0.0));
     let add = |dst: &mut [f32], src: &[f32], k: f32| {
         dst.par_iter_mut().zip(src).for_each(|(d, s)| *d += s * k);
     };
     let eye_plane =
-        (g.eyes > 0.0 || locals.iter().any(|(_, a, _)| a.eyes > 0.0)).then(|| canvas.eyes());
+        (g.eyes > 0.0 || locals.iter().any(|(_, a, _, _)| a.eyes > 0.0)).then(|| canvas.eyes());
     let mouth_plane =
-        (g.teeth > 0.0 || locals.iter().any(|(_, a, _)| a.teeth > 0.0)).then(|| canvas.mouths());
+        (g.teeth > 0.0 || locals.iter().any(|(_, a, _, _)| a.teeth > 0.0)).then(|| canvas.mouths());
 
-    for (mask, delta, amount) in &locals {
+    for (mask, delta, amount, layering) in &locals {
         let effects = crate::effects::local_part(delta);
         if effects.is_none() && delta.skin <= 0.0 && delta.eyes <= 0.0 && delta.teeth <= 0.0 {
             if let Some(radial) = crate::masks::Radial::simple(mask) {
                 if delta.is_tonally_neutral() || *amount == 0.0 {
                     continue;
                 }
-                let fin = Finish::new(matrix, look, &global.plus(delta).clamped());
+                let fin = render.engine(&global.plus(delta).clamped());
                 let (xs, ys) = radial.bounds(w, h);
                 out[ys.start * w * 3..ys.end * w * 3]
                     .par_chunks_mut(3 * w)
                     .enumerate()
                     .for_each(|(row, pixels)| {
                         let y = row + ys.start;
+                        let line = fin.row(y, w, h);
                         for x in xs.clone() {
-                            let k = radial.weight(x, y, w, h) * amount;
+                            let k = radial.weight(x, y, w, h) * amount * layering.opacity;
                             if k > 1e-3 {
                                 let j = (y * w + x) * 3;
-                                let t = fin.px([cam[j], cam[j + 1], cam[j + 2]]);
+                                let t = line.at(x, [cam[j], cam[j + 1], cam[j + 2]]);
+                                let o = &mut pixels[3 * x..3 * x + 3];
+                                let t = layering.over([o[0], o[1], o[2]], t);
                                 for i in 0..3 {
-                                    let channel = &mut pixels[3 * x + i];
-                                    *channel += (t[i] - *channel) * k;
+                                    o[i] += (t[i] - o[i]) * k;
                                 }
                             }
                         }
@@ -151,12 +169,10 @@ pub fn finish(
                 continue;
             }
         }
-        let weight = match canvas.plane(mask) {
-            Ok(mut p) => {
-                if *amount != 1.0 {
-                    p.par_iter_mut().for_each(|v| *v *= amount);
-                }
-                p
+        let weight: Vec<f32> = match crate::masks::cache::plane(&canvas, &stamp, mask) {
+            Ok(p) => {
+                let k = amount * layering.opacity;
+                p.par_iter().map(|v| v * k).collect()
             }
             Err(e) => {
                 eprintln!("masks: skipping a {} Mask: {e}", mask.kind());
@@ -164,15 +180,22 @@ pub fn finish(
             }
         };
         if !delta.is_tonally_neutral() {
-            let fin = Finish::new(matrix, look, &global.plus(delta).clamped());
-            out.par_chunks_mut(3)
-                .zip(cam.par_chunks(3))
-                .zip(&weight)
-                .for_each(|((o, c), &k)| {
-                    if k > 1e-3 {
-                        let t = fin.px([c[0], c[1], c[2]]);
-                        for i in 0..3 {
-                            o[i] += (t[i] - o[i]) * k;
+            let fin = render.engine(&global.plus(delta).clamped());
+            out.par_chunks_mut(3 * w)
+                .zip(cam.par_chunks(3 * w))
+                .zip(weight.par_chunks(w))
+                .enumerate()
+                .for_each(|(y, ((out, cam), weight))| {
+                    let line = fin.row(y, w, h);
+                    let pixels = out.as_chunks_mut::<3>().0.iter_mut();
+                    for (x, ((o, c), &k)) in
+                        pixels.zip(cam.as_chunks::<3>().0).zip(weight).enumerate()
+                    {
+                        if k > 1e-3 {
+                            let t = layering.over(*o, line.at(x, *c));
+                            for i in 0..3 {
+                                o[i] += (t[i] - o[i]) * k;
+                            }
                         }
                     }
                 });
@@ -184,6 +207,7 @@ pub fn finish(
                 .zip(e.par_chunks(3))
                 .zip(&weight)
                 .for_each(|((o, t), &k)| {
+                    let t = layering.over([o[0], o[1], o[2]], [t[0], t[1], t[2]]);
                     for i in 0..3 {
                         o[i] += (t[i] - o[i]) * k;
                     }
@@ -239,14 +263,35 @@ pub fn finish(
     out.into_par_iter().map(to8).collect()
 }
 
+/// How one layer sits on the ones under it: its blend mode and opacity.
+#[derive(Clone, Copy)]
+struct Layering {
+    blend: Blend,
+    opacity: f32,
+}
+
+impl Default for Layering {
+    fn default() -> Self {
+        Layering {
+            blend: Blend::Normal,
+            opacity: 1.0,
+        }
+    }
+}
+
+impl Layering {
+    fn over(&self, base: [f32; 3], top: [f32; 3]) -> [f32; 3] {
+        self.blend.mix(base, top)
+    }
+}
+
 /// Lens Blur ([`crate::lens_blur`]) over the upright camera RGB, before anything else, with
 /// the Photo's depth map and subject, or ones found in the image itself when there's no
 /// Analysis (a render with no Photo behind it). None when there's no depth to go on.
 fn lens_blur(
     cam: &[f32],
     (w, h): (usize, usize),
-    matrix: [[f32; 3]; 3],
-    look: &Look,
+    render: Render,
     recipe: &Recipe,
     analysis: Option<&Analysis>,
 ) -> Option<Vec<f32>> {
@@ -269,10 +314,9 @@ fn lens_blur(
     let small = std::sync::OnceLock::new();
     let small = || {
         crate::get_or_compute(&small, || {
-            let fin = Finish::new(matrix, look, &recipe.render_adjust());
             let f = (w.max(h) / (2 * crate::analyzers::SMALL_EDGE)).max(1);
             let (sw, sh) = (w / f, h / f);
-            let data = (0..sw * sh)
+            let cam: Vec<f32> = (0..sw * sh)
                 .into_par_iter()
                 .flat_map_iter(|i| {
                     let (x0, y0) = ((i % sw) * f, (i / sw) * f);
@@ -284,9 +328,10 @@ fn lens_blur(
                         }
                     }
                     let n = (f * f) as f32;
-                    fin.px([a[0] / n, a[1] / n, a[2] / n]).map(to8)
+                    a.map(|v| v / n)
                 })
                 .collect();
+            let data = render.engine(&recipe.render_adjust()).image8(&cam, sw, sh);
             let img = RgbImage {
                 width: sw,
                 height: sh,
@@ -365,10 +410,6 @@ fn lens_blur(
     Some(out)
 }
 
-fn channel(img: &[f32], c: usize) -> Vec<f32> {
-    img.par_chunks(3).map(|p| p[c]).collect()
-}
-
 /// Natural skin smoothing, frequency-separation style: an edge-preserving smooth (guided
 /// filter, radius from the face size) evens out blotches and blemishes while edges (eyes,
 /// lips, jaw) stay; some of the finest detail (pores) is put back so skin keeps its texture.
@@ -376,47 +417,117 @@ fn channel(img: &[f32], c: usize) -> Vec<f32> {
 pub fn smooth_skin(img: &mut [f32], w: usize, h: usize, amount: &[f32], face_px: f32) {
     let r = ((face_px / 22.0).round() as usize).clamp(1, 64);
     let fine_r = ((face_px / 220.0).round() as usize).max(1);
-    let planes: Vec<Vec<f32>> = (0..3)
-        .into_par_iter()
-        .map(|c| {
-            let ch = channel(img, c);
-            let smooth = refine::guided_filter(&ch, &ch, w, h, r, 0.004);
-            let fine = refine::box_blur(&ch, w, h, fine_r);
+    // The guided filter averages twice, so a pixel depends on the ones within two radii.
+    let Some(area) = Area::around(amount, w, h, 2 * r + 2) else {
+        return;
+    };
+    area.change(
+        img,
+        w,
+        |ch, aw, ah| {
+            let smooth = refine::guided_filter(ch, ch, aw, ah, r, 0.004);
+            let fine = refine::box_blur(ch, aw, ah, fine_r);
             ch.iter()
                 .zip(smooth)
                 .zip(fine)
                 .map(|((&v, s), f)| s + 0.55 * (v - f))
                 .collect()
+        },
+        |i, v, smooth| v + (smooth - v) * (amount[i] * 0.9).clamp(0.0, 0.9),
+    );
+}
+
+/// A retouch weaker than this changes nothing anyone could see (an AI Mask is rarely exactly
+/// zero anywhere).
+const TRACE: f32 = 2e-3;
+
+/// The part of the frame a retouch reaches, with a margin for what its filters read, so
+/// smoothing one face in a 60 MP frame doesn't filter all of it.
+struct Area {
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+}
+
+impl Area {
+    /// The box around every pixel `amount` retouches, grown by `margin`; None when it
+    /// retouches nothing.
+    fn around(amount: &[f32], w: usize, h: usize, margin: usize) -> Option<Self> {
+        let rows: Vec<Option<(usize, usize)>> = amount
+            .par_chunks(w)
+            .map(|row| {
+                let x0 = row.iter().position(|&k| k > TRACE)?;
+                Some((x0, row.iter().rposition(|&k| k > TRACE)?))
+            })
+            .collect();
+        let y0 = rows.iter().position(Option::is_some)?;
+        let y1 = rows.iter().rposition(Option::is_some)?;
+        let (x0, x1) = rows
+            .iter()
+            .flatten()
+            .fold((w, 0), |(a, b), &(c, d)| (a.min(c), b.max(d)));
+        let (x, y) = (x0.saturating_sub(margin), y0.saturating_sub(margin));
+        Some(Area {
+            x,
+            y,
+            w: (x1 + 1 + margin).min(w) - x,
+            h: (y1 + 1 + margin).min(h) - y,
         })
-        .collect();
-    img.par_chunks_mut(3).enumerate().for_each(|(i, p)| {
-        let k = (amount[i] * 0.9).clamp(0.0, 0.9);
-        if k > 0.0 {
-            for (c, v) in p.iter_mut().enumerate() {
-                *v += (planes[c][i] - *v) * k;
-            }
+    }
+
+    /// Filter the area's three channels, one at a time (each filter runs in parallel and
+    /// needs several planes of its own), and `mix` the result in: `mix(index, value,
+    /// filtered)` is the new value of a pixel of the whole frame.
+    fn change(
+        &self,
+        img: &mut [f32],
+        w: usize,
+        filter: impl Fn(&[f32], usize, usize) -> Vec<f32>,
+        mix: impl Fn(usize, f32, f32) -> f32 + Sync,
+    ) {
+        for c in 0..3 {
+            let rows = self.y * w * 3..(self.y + self.h) * w * 3;
+            let mut ch = vec![0f32; self.w * self.h];
+            ch.par_chunks_mut(self.w)
+                .zip(img[rows.clone()].par_chunks(3 * w))
+                .for_each(|(out, row)| {
+                    for (k, v) in out.iter_mut().enumerate() {
+                        *v = row[3 * (self.x + k) + c];
+                    }
+                });
+            let done = filter(&ch, self.w, self.h);
+            img[rows]
+                .par_chunks_mut(3 * w)
+                .zip(done.par_chunks(self.w))
+                .enumerate()
+                .for_each(|(j, (row, done))| {
+                    for (k, &d) in done.iter().enumerate() {
+                        let x = self.x + k;
+                        let v = &mut row[3 * x + c];
+                        *v = mix((self.y + j) * w + x, *v, d);
+                    }
+                });
         }
-    });
+    }
 }
 
 /// Brighter, crisper eyes: a little lift on the whites and irises plus local contrast
 /// (unsharp mask at a radius from the face size). `amount` is 0..1 per pixel.
 pub fn brighten_eyes(img: &mut [f32], w: usize, h: usize, amount: &[f32], face_px: f32) {
     let r = ((face_px / 60.0).round() as usize).max(1);
-    let blurred: Vec<Vec<f32>> = (0..3)
-        .into_par_iter()
-        .map(|c| refine::box_blur(&channel(img, c), w, h, r))
-        .collect();
-    img.par_chunks_mut(3).enumerate().for_each(|(i, p)| {
-        let k = amount[i].clamp(0.0, 1.0);
-        if k > 0.0 {
-            for (c, v) in p.iter_mut().enumerate() {
-                let detail = *v - blurred[c][i];
-                let lifted = *v + 0.08 * k * (1.0 - *v) + 0.9 * k * detail;
-                *v = lifted;
-            }
-        }
-    });
+    let Some(area) = Area::around(amount, w, h, r + 1) else {
+        return;
+    };
+    area.change(
+        img,
+        w,
+        |ch, aw, ah| refine::box_blur(ch, aw, ah, r),
+        |i, v, blurred| {
+            let k = amount[i].clamp(0.0, 1.0);
+            v + 0.08 * k * (1.0 - v) + 0.9 * k * (v - blurred)
+        },
+    );
 }
 
 /// Whiter teeth: inside the mouth, bright low-saturation pixels (teeth, not lips or
@@ -481,6 +592,30 @@ mod tests {
         let mut same = img.clone();
         smooth_skin(&mut same, w, h, &vec![0.0; w * h], 120.0);
         assert_eq!(same, img);
+    }
+
+    #[test]
+    fn retouching_one_corner_matches_filtering_the_whole_frame() {
+        let (w, h) = (300, 200);
+        let img: Vec<f32> = (0..w * h * 3)
+            .map(|i| 0.5 + 0.2 * ((i / 3) as f32 * 0.37).sin() + 0.1 * (i as f32 * 1.9).cos())
+            .collect();
+        // Skin in one corner; the same plus a speck far away, so the area is the whole frame.
+        let corner: Vec<f32> = (0..w * h)
+            .map(|i| ((i % w) < 40 && (i / w) < 30) as u8 as f32)
+            .collect();
+        let mut both = corner.clone();
+        both[w * h - 1] = 1.0;
+        for f in [smooth_skin, brighten_eyes] {
+            let (mut a, mut b) = (img.clone(), img.clone());
+            f(&mut a, w, h, &corner, 160.0);
+            f(&mut b, w, h, &both, 160.0);
+            assert_ne!(a, img, "the corner is retouched");
+            for i in 0..w * h - 1 {
+                let d = (0..3).map(|c| (a[3 * i + c] - b[3 * i + c]).abs());
+                assert!(d.fold(0.0, f32::max) < 1e-5, "pixel {i}");
+            }
+        }
     }
 
     #[test]

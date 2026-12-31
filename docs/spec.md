@@ -18,6 +18,12 @@ The AI can be a local open-source model through Ollama, Claude or OpenAI on Greg
 
 ## User Stories
 
+### Open Photos
+
+For a few files already on the Mac, open the selection or the photos directly inside one folder. Go straight to Edit with that set in the filmstrip. Keep originals in place and Versions in the Library. Reopening a Photo brings back its edits even if it belongs to another Shoot. Leave Cards to Import.
+
+Export starts with the opened Photos, no Picks required. Suggest an Edited folder beside the originals and keep prior copies on repeat exports. A folder opened again skips its subfolders, including Edited. Report unreadable files while keeping the Photos that opened. Neither opening nor exporting this way changes camera Import or its Export defaults.
+
 ### Import
 
 1. As a photographer, I want to import a folder of photos, so that Argus can work on a shoot I've already copied off the card.
@@ -133,11 +139,13 @@ AI work always uses **Shoot context**. Before a model judges any Photo it reads 
 
 The **ML models** run locally through ONNX Runtime with the CoreML backend. They cover scoring signals (sharpness, eyes open, exposure), face detection and landmarks, image embeddings for Stacks, and segmentation for Masks (for now three small embedded models run on the CPU through tract, ADR 0012). The vision LLM adds judgment on top ("best expression", the reason text). Both are needed. The local models are fast and run on every Photo, while the LLM is slower and sees fewer, smaller images.
 
-**Retouching** is natural only. It works through face and skin Masks with frequency-separation smoothing, blemish healing, eye and teeth brightening, and face-weighted exposure, plus Lightroom's Heal and Clone for single spots (a blemish, a stray hair, sensor dust), which copy pixels from elsewhere in the same Photo and generate nothing. There is no reshaping and no warping.
+**Retouching** is natural only. It works through face and skin Masks with frequency-separation smoothing, blemish healing, eye and teeth brightening, and face-weighted exposure, plus Lightroom's Heal and Clone for single spots (a blemish, a stray hair, sensor dust) and Remove for distractions, which copy pixels from elsewhere in the same Photo and generate nothing. There is no reshaping and no warping.
+
+**Deep mode** (Greg, 2026-12-30: "build everything you think is useful photoshop wise, but all in a deep mode that the user/ai can enter when they want to") is Photoshop-level work on one Photo: a stack of Layers with blend modes, opacity and groups, selections by click, box or words, and retouching layers. It stays inside the Recipe, so a layered edit is still one non-destructive edit that undoes, versions, exports and applies across a Shoot like any other. The batch flow stays as simple as it is; Deep mode is entered on purpose (D) and left with Esc. Plan: https://claude.ai/artifact/PYX8FqEBrpyeL6sW2WnwSA.
 
 The **MCP server** is local, runs over stdio for Claude Desktop and Claude Code, and also over HTTP on localhost. ChatGPT access goes through whichever route ChatGPT supports for local servers at the time, and that needs its own spike.
 
-**Distribution** is an ad-hoc signed, un-notarized .dmg on GitHub Releases, with Tauri's updater verifying updates with Argus's own key. There is no Apple Developer account for now. See ADR 0004.
+**Distribution** is a Developer ID signed, notarized .dmg on GitHub Releases, with Tauri's updater verifying updates with Argus's own key. There is no Apple Developer account for now. See ADR 0004.
 
 ## Testing Decisions
 
@@ -161,7 +169,7 @@ Out of scope for v1:
 - the Mac App Store and notarization
 - importing from Apple Photos (exports can go to Apple Photos and Google Photos: docs/export.md)
 - importing Lightroom catalogs or edits
-- generative fill and object removal (Heal and Clone Spots are in: they only copy pixels from elsewhere in the same Photo, for blemishes, stray hairs and dust; Greg, 2026-10-21)
+- generative fill (Heal, Clone and Remove are in: they only copy pixels from elsewhere in the same Photo, for blemishes, stray hairs, dust and distractions like a sign or a passer-by; Heal and Clone Greg 2026-10-21, Remove Greg 2026-12-30)
 - face or body reshaping
 - a model runtime built into Argus (Ollama does that job)
 - cloud sync between machines

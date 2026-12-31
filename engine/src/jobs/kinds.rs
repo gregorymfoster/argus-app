@@ -130,8 +130,15 @@ pub fn enqueue(
             PRIORITY_MATCH,
         ),
         "download_model" => (
-            "Downloading search by meaning".to_string(),
-            "download_model".to_string(),
+            if args.get("model").and_then(Value::as_str) == Some("deep") {
+                "Downloading Deep mode selection".to_string()
+            } else {
+                "Downloading search by meaning".to_string()
+            },
+            match args.get("model").and_then(Value::as_str) {
+                Some("deep") => "download_model:deep".to_string(),
+                _ => "download_model".to_string(),
+            },
             PRIORITY_MATCH,
         ),
         "send_photos" => {
@@ -239,6 +246,11 @@ pub fn enqueue(
             ),
             PRIORITY_OTHER,
         ),
+        "convert_edits" => (
+            "Moving your edits to the new color engine".to_string(),
+            "convert_edits".to_string(),
+            PRIORITY_SHOOT,
+        ),
         _ => (
             shoot("AI cull"),
             format!(
@@ -254,6 +266,15 @@ pub fn enqueue(
         ),
     };
     let kind = known.as_str();
+    // An explicit request supersedes a pending automatic take, even when
+    // the count or provider differs. The running job still deduplicates.
+    if kind == "suggest" && args["on_pick"] != true && dedupe_key.is_none() {
+        if let Some(j) = lib.active_job(&key)? {
+            if j.status == JobStatus::Queued && j.args["on_pick"] == true {
+                lib.cancel_job(j.id)?;
+            }
+        }
+    }
     lib.enqueue_job(
         kind,
         &args,
@@ -266,7 +287,21 @@ pub fn enqueue(
 pub(super) fn execute(tools: &Tools, job: &Job, compute: Compute) -> Result<Value> {
     match job.kind.as_str() {
         "suggest" => {
-            let mut a: SuggestArgs = args(job)?;
+            let mut a: SuggestArgs = if job.args["on_pick"] == true {
+                let mut payload = job.args.clone();
+                payload.as_object_mut().unwrap().remove("on_pick");
+                let a: SuggestArgs =
+                    serde_json::from_value(payload).map_err(|e| Error(e.to_string()))?;
+                let lib = Library::open(tools.library())?;
+                if lib.find_photo(a.photo_id)?.verdict != Verdict::Pick
+                    || has_fresh(&lib, a.photo_id)?
+                {
+                    return Ok(json!({"photo_id":a.photo_id,"suggestion_ids":[]}));
+                }
+                a
+            } else {
+                args(job)?
+            };
             if a.count.is_none() && a.reference_id.is_none() {
                 a.count = Some(config(&Library::open(tools.library())?)?.takes as usize);
             }
@@ -498,6 +533,43 @@ pub(super) fn execute(tools: &Tools, job: &Job, compute: Compute) -> Result<Valu
             }
             serde_json::to_value(report).map_err(|e| Error(format!("compress: {e}")))
         }
+        "convert_edits" => {
+            #[derive(Deserialize)]
+            struct A {
+                /// Photos the passes before this one moved.
+                #[serde(default)]
+                done: usize,
+            }
+            let a: A = args(job)?;
+            let mut lib = Library::open(tools.library())?;
+            let progress = std::sync::Mutex::new(Library::open(tools.library())?);
+            let id = job.id;
+            let pool = compute.cpu_plan(crate::compute::cores()).pool()?;
+            let report = pool.install(|| {
+                crate::convert::run(&mut lib, CONVERT_SLICE, &|done, total| {
+                    if let Ok(l) = progress.lock() {
+                        let _ = l.job_progress(id, (a.done + done) as i64, (a.done + total) as i64);
+                    }
+                })
+            })?;
+            if report.converted == 0 && !report.failed.is_empty() {
+                return Err(Error(format!(
+                    "{} left on the old color engine; each is unchanged. First: {}",
+                    report.failed.len(),
+                    report.failed[0]
+                )));
+            }
+            if !report.done {
+                enqueue(
+                    &mut lib,
+                    "convert_edits",
+                    &json!({ "done": a.done + report.converted }),
+                    Some(job.priority),
+                    Some(&format!("convert-rest:{}", job.id)),
+                )?;
+            }
+            serde_json::to_value(report).map_err(|e| Error(format!("convert: {e}")))
+        }
         "render_previews" => {
             #[derive(Deserialize)]
             struct A {
@@ -584,10 +656,15 @@ pub(super) fn execute(tools: &Tools, job: &Job, compute: Compute) -> Result<Valu
             let progress = Library::open(tools.library())?;
             let id = job.id;
             const MB: u64 = 1 << 20;
-            crate::meaning::download(&|done, total| {
+            let report = |done: u64, total: u64| {
                 let _ =
                     progress.job_progress(id, done.div_ceil(MB) as i64, total.div_ceil(MB) as i64);
-            })?;
+            };
+            if job.args.get("model").and_then(Value::as_str) == Some("deep") {
+                crate::masks::sam::download(&report)?;
+                return Ok(json!({ "installed": crate::masks::sam::available() }));
+            }
+            crate::meaning::download(&report)?;
             // Every Photo needs its vector before search can find it by meaning.
             let mut lib = Library::open(tools.library())?;
             crate::analyzers::enqueue(&mut lib, None, None)?;

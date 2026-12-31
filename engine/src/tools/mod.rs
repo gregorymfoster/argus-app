@@ -5,14 +5,16 @@
 //! Each call opens the Library afresh, so long calls (a cull) never block short ones and
 //! changes land in the same `library.db` the app and `argus serve` read (WAL mode).
 //!
-//! Each area of tools has its own file (library, keywords, people, culling, edit, presets,
+//! Each area of tools has its own file (library, keywords, people, culling, edit, drafts, briefs, presets,
 //! looks, suggestions, queue, usage, exports, masks) with its tools' specs, their match arms
 //! and the helpers only they use, so a new tool goes into one area file. `AREAS` lists the
 //! areas in spec order; helpers several areas share stay here.
 
 pub mod agent;
 mod backup;
+pub(crate) mod briefs;
 mod culling;
+mod drafts;
 mod edit;
 mod inspection;
 use inspection::{render_parts, RenderPhoto};
@@ -24,6 +26,7 @@ mod keywords;
 mod library;
 mod looks;
 mod masks;
+mod open;
 mod people;
 mod presets;
 mod previews;
@@ -95,6 +98,8 @@ pub struct Tools {
     model_check: Box<ModelCheck>,
     /// The harness variant file Suggestions run with (crate::variant), from ARGUS_VARIANT.
     variant: Option<PathBuf>,
+    /// The name an MCP client gave itself, for `call_agent`.
+    client: String,
 }
 
 /// Library setting naming the Ollama model chosen in Settings.
@@ -119,7 +124,14 @@ impl Tools {
             variant: std::env::var_os("ARGUS_VARIANT")
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from),
+            client: String::new(),
         }
+    }
+
+    /// These calls come from the MCP client that calls itself `name`.
+    pub fn for_client(mut self, name: impl Into<String>) -> Self {
+        self.client = name.into();
+        self
     }
 
     /// Swap how background jobs (Suggestions) pick their model (tests use a script).
@@ -232,7 +244,10 @@ impl Tools {
     /// A zoom past the view size wants a bigger denoised base: the half-size and then the
     /// full-size one are queued here, behind the open Photo's work, and this render shows
     /// the best one made so far scaled up meanwhile.
-    pub fn render_detail(&self, args: Value) -> Result<Vec<Part>> {
+    pub fn render_detail(&self, mut args: Value) -> Result<Vec<Part>> {
+        // The app's provisional zoom patch is separate from render_photo.region,
+        // which always promises an exact crop of the final render.
+        let focus = args.as_object_mut().and_then(|v| v.remove("focus"));
         let a: RenderPhoto = parse(args)?;
         let mut lib = Library::open(&self.library)?;
         let photo = lib.find_photo(a.photo_id)?;
@@ -242,6 +257,17 @@ impl Tools {
         };
         let edge = a.long_edge.unwrap_or(1024);
         crate::denoise::queue_full_for_view(&mut lib, &photo, &recipe, edge)?;
+        if let Some(value) = focus {
+            let focus: crate::detail::Focus = parse(value)?;
+            let effective = lib.with_look(&photo, &recipe)?;
+            return match crate::detail::render(&lib, &photo, &effective, focus)? {
+                Some((img, rect)) => Ok(vec![
+                    Part::Json(json!({"tile":rect})),
+                    Part::Jpeg(render::encode_jpeg(&img, 90)?),
+                ]),
+                None => one(json!({"tile":null})),
+            };
+        }
         render_parts(&lib, a, u32::MAX)
     }
 
@@ -252,8 +278,17 @@ impl Tools {
     /// [`Tools::call`], with every change recorded in `batch` instead of a batch of its
     /// own, so a whole Agent turn undoes in one step.
     pub fn call_in(&self, name: &str, args: Value, batch: Option<BatchId>) -> Result<Vec<Part>> {
+        self.run(name, args, Library::open(&self.library)?, batch)
+    }
+
+    fn run(
+        &self,
+        name: &str,
+        args: Value,
+        lib: Library,
+        batch: Option<BatchId>,
+    ) -> Result<Vec<Part>> {
         let args = if args.is_null() { json!({}) } else { args };
-        let lib = Library::open(&self.library)?;
         match route(name) {
             Some(call) => call(self, name, args, lib, batch),
             None => Err(unknown_tool(name)),
@@ -275,6 +310,8 @@ const AREAS: &[(Specs, Call)] = &[
     (people::specs, Tools::call_people),
     (culling::specs, Tools::call_culling),
     (edit::specs, Tools::call_edit),
+    (drafts::specs, Tools::call_drafts),
+    (briefs::specs, Tools::call_briefs),
     (previews::specs, Tools::call_preview),
     (presets::specs, Tools::call_presets),
     (looks::specs, Tools::call_looks),
@@ -358,7 +395,11 @@ fn auto_edit(lib: &mut Library, a: AutoEdit, batch: Option<BatchId>) -> Result<V
         .collect::<Result<_>>()?;
     let task =
         crate::progress::Task::start("auto", format!("Auto on {} Photos", jobs.len()), jobs.len());
-    let pool = a.compute.unwrap_or_else(Compute::from_env).cpu_pool()?;
+    let pool = a
+        .compute
+        .unwrap_or_else(Compute::from_env)
+        .photo_plan(crate::compute::cores(), jobs.len())
+        .pool()?;
     // Cancel (`cancel_task`) stops between Photos; the ones done are saved as usual.
     let stop = task.stop_flag();
     let mut results: Vec<(PhotoId, Result<Recipe>)> = pool.install(|| {
@@ -540,18 +581,23 @@ pub fn edited_previews(
     ids: &[PhotoId],
     edge: u32,
 ) -> Result<BTreeMap<PhotoId, Option<String>>> {
+    preview_files(lib, ids, edge, false)
+}
+
+// Only display surfaces which label an approximation may opt in to one.
+// Never feed the proxy back into inspection, analysis or export.
+pub(crate) fn preview_files(
+    lib: &Library,
+    ids: &[PhotoId],
+    edge: u32,
+    allow_draft: bool,
+) -> Result<BTreeMap<PhotoId, Option<String>>> {
     let edge = edge.clamp(64, MAX_PREVIEW_EDGE);
-    let photos: BTreeMap<PhotoId, Photo> = lib
-        .list_photos(&PhotoFilter::default())?
-        .into_iter()
-        .map(|p| (p.id, p))
-        .collect();
     let mut out = BTreeMap::new();
     let mut todo = Vec::new();
     for id in ids {
-        let photo = photos
-            .get(id)
-            .ok_or_else(|| Error(format!("no Photo with id {id}")))?;
+        let mut source = lib.find_photo(*id)?;
+        let photo = &source;
         let recipe = lib.with_look(photo, &lib.current_recipe(*id)?)?;
         if edge as usize <= export::PROOF_EDGE
             || photo.in_drive
@@ -571,13 +617,37 @@ pub fn edited_previews(
             h.update(b"denoised");
         }
         let key = &h.finalize().to_hex()[..16];
-        let rel = format!("{EDITED_DIR}/{:02x}/{id}-{edge}-{key}.jpg", id % 256);
+        let path = |size: u32| format!("{EDITED_DIR}/{:02x}/{id}-{size}-{key}.jpg", id % 256);
+        let mut rel = path(edge);
         if lib.root().join(&rel).is_file() {
             out.insert(*id, Some(rel));
-        } else {
-            let masks = render::masks_for(lib, photo, &recipe);
-            todo.push((photo, recipe, masks, rel));
+            continue;
         }
+        if !Path::new(&photo.path).is_file() {
+            if let Some(hit) = [1536, 800, 400]
+                .map(path)
+                .into_iter()
+                .find(|p| lib.root().join(p).is_file())
+            {
+                out.insert(*id, Some(hit));
+                continue;
+            }
+            if !allow_draft || !photo.preview.is_file() {
+                out.insert(*id, None);
+                continue;
+            }
+            // Distinct namespace. When the original returns an exact render
+            // immediately takes precedence, even for the identical Recipe.
+            rel = format!("{EDITED_DIR}/{:02x}/{id}-draft-{edge}-{key}.jpg", id % 256);
+            if lib.root().join(&rel).is_file() {
+                out.insert(*id, Some(rel));
+                continue;
+            }
+            source.kind = "jpeg".into();
+            source.path = source.preview.to_string_lossy().into_owned();
+        }
+        let masks = render::masks_for(lib, &source, &recipe);
+        todo.push((source, recipe, masks, rel));
     }
     let root = lib.root();
     let next = std::sync::atomic::AtomicUsize::new(0);

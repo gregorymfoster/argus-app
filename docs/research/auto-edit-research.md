@@ -72,6 +72,8 @@ Shoot context without any edits hurts: a day's average facts only add ways to ov
 
 ## In the engine (2026-10-23)
 
+Replaced on 2026-12-31 with the new rendering (ADR 0023): the model is now in `engine/src/develop/auto.json`, fitted by `bench/raw_auto.py`. What follows is how it stood before, on the old rendering.
+
 `engine::shoot_match` holds the shipped shoot model (`engine/src/shoot_match.json`, `bench/shoot_style.py export`: within-sim on all 4,860 fitted pairs, the facts the Edit head reads, no EXIF, which scored the same). "Apply to the rest" on a RAW now leads with it: the first matched Suggestion, titled Shoot match, takes the hero plus up to seven other Photos of the Shoot the person edited by hand as anchors and sets the Photo's own Basic sliders under the hero's Look; the model proposes one matched take after it instead of two, and if the model fails the Shoot match still lands. A variant's `shoot_match: false` turns it off. The engine's formula matches the bench model to 0.001 of a slider unit on 50 random anchor sets; `engine/tests/jobs.rs` covers the job on two sample RAWs.
 
 ## The render gap (2026-10-23 evening)
@@ -101,7 +103,6 @@ python3 bench/shoot_style.py screen --k 1,3 [--anchors random|typical|diverse] [
 python3 bench/shoot_style.py screen --test --k 1,3      # fold 0, once per decision
 python3 bench/shoot_style.py screen --own-sens --siglip siglip.npz --methods head,sync,within-sim,within-sig,within-sigf
 python3 bench/shoot_style.py render --k 1,3            # ~10 min, 67 cloud bench RAWs
-python3 bench/shoot_style.py export                    # -> engine/src/shoot_match.json
 python3 bench/shoot_style.py page                      # Shoot match vs Sync at 2048 px for the review page
 python3 bench/render_gap.py out/render-gap/img         # needs edit-fit save_dir renders of each `fit`
 ```

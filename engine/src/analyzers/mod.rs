@@ -200,7 +200,9 @@ pub fn facts_with(
     compute: Option<Compute>,
     progress: &dyn Fn(usize, usize),
 ) -> Result<Vec<Facts>> {
-    let pool = compute.map(|c| c.cpu_pool()).transpose()?;
+    let pool = compute
+        .map(|c| c.photo_plan(crate::compute::cores(), photos.len()).pool())
+        .transpose()?;
     let analyzers = with_needs(ids)?;
     // What's stored and still fresh, and the preview hash each Photo is checked against.
     let mut known: Vec<(Facts, String)> = Vec::with_capacity(photos.len());

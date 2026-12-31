@@ -2000,6 +2000,54 @@ fn apply_preview_draws_paste_and_auto_without_saving_and_never_hangs() {
 }
 
 #[test]
+fn import_suggestions_wait_for_a_person_pick_even_when_browsing() {
+    use argus_engine::library::Verdict;
+    let (tmp, tools, _, _) = library(1, false);
+    let card = tmp.path().join("2026-11-12_Night");
+    for n in 0..3 {
+        write_jpeg(&card.join(format!("z{n}.jpg")), 11 + n * 2);
+    }
+    let result = json1(
+        &tools,
+        "import_folder",
+        json!({"folder":card,"suggest":true,"prepare":false}),
+    );
+    let mut lib = Library::open(tools.library()).unwrap();
+    let ps = lib
+        .shoot_photos(result["shoot_id"].as_i64().unwrap())
+        .unwrap();
+    let ids: Vec<_> = ps.iter().map(|p| p.id).collect();
+    while let Some(job) = jobs::run_next(&tools, Compute::Gentle).unwrap() {
+        assert_ne!(job.kind, "suggest");
+    }
+    jobs::focus(&mut lib, ids[0], &ids[1..]).unwrap();
+    assert!(lib
+        .jobs(Some(JobStatus::Queued), Some("suggest"), 20)
+        .unwrap()
+        .is_empty());
+    lib.set_verdict(&[ids[2]], Verdict::Pick, Author::Person, None, None)
+        .unwrap();
+    let queued = lib
+        .jobs(Some(JobStatus::Queued), Some("suggest"), 20)
+        .unwrap();
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].args["photo_id"], ids[2]);
+    lib.set_verdict(&[ids[2]], Verdict::Reject, Author::Person, None, None)
+        .unwrap();
+    assert!(lib
+        .jobs(Some(JobStatus::Queued), Some("suggest"), 20)
+        .unwrap()
+        .is_empty());
+    json1(&tools, "suggest_edits", json!({"photo_ids":[ids[0]]}));
+    assert_eq!(
+        lib.jobs(Some(JobStatus::Queued), Some("suggest"), 20)
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
 fn prepare_runs_the_new_shoots_heavy_work_first_and_past_the_idle_holds() {
     let (tmp, tools, old, _) = library(1, false);
     // The older Shoot's model work waits for an idle Mac, as before.
@@ -2027,7 +2075,7 @@ fn prepare_runs_the_new_shoots_heavy_work_first_and_past_the_idle_holds() {
         .iter()
         .map(|v| v["label"].clone())
         .collect();
-    assert_eq!(stages[3], json!("Edits for likely keepers"));
+    assert_eq!(stages[3], json!("Suggestions for Picks"));
 
     let lib = Library::open(tools.library()).unwrap();
     let cfg = jobs::config(&lib).unwrap();
@@ -2055,8 +2103,8 @@ fn prepare_runs_the_new_shoots_heavy_work_first_and_past_the_idle_holds() {
     assert!(ran.iter().any(|(k, _)| k == "suggest_shoot"), "{ran:?}");
     assert_eq!(
         ran.iter().filter(|(k, _)| k == "suggest").count(),
-        2,
-        "both new Photos get takes: {ran:?}"
+        0,
+        "automatic Prepare waits for a Pick before making takes: {ran:?}"
     );
     assert!(
         ran.iter().all(|(_, a)| a["photo_id"] != json!(old[0])),

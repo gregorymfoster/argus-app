@@ -16,5 +16,7 @@ export function noSpaces(path: string) {
 }
 
 export function shootFolder(date: string, name: string) {
+  // A Shoot name already in the naming form (2026-10-12_Tahoe) is the folder name.
+  if (/^\d{4}-\d{2}-\d{2}_\S+$/.test(name)) return `~/Pictures/Argus/${name}`;
   return `~/Pictures/Argus/${date}_${slug(name.replace(/,?\s*\w{3}\s+\d{1,2}$/, '')) || 'shoot'}`;
 }

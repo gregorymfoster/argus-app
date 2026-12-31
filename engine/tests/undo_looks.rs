@@ -372,13 +372,11 @@ fn rotate_photos_turns_many_as_one_undo_and_export_follows() {
         json!({ "photo_ids": [ids[0]], "folder": out, "long_edge": 100 }),
     );
     let img = image::open(e["exported"][0]["path"].as_str().unwrap()).unwrap();
-    // The half-width portrait crop, turned: a 3:2 landscape.
+    // The half-width portrait crop, turned: a 3:2 landscape, 100 px on its long edge.
     assert_eq!(
-        img.width() * 2,
-        img.height() * 3,
-        "export is turned and cropped: {}x{}",
-        img.width(),
-        img.height()
+        (img.width(), img.height()),
+        (100, 67),
+        "export is turned and cropped"
     );
 
     json1(&tools, "undo_batch", json!({ "batch_id": r["batch_id"] }));

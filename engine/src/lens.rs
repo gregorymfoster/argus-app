@@ -8,11 +8,12 @@
 //! the camera's own JPEGs (docs/research/lens-corrections.md).
 //!
 //! The Recipe's `lensCorrections` (in `global`, Lightroom's Optics panel) picks what runs:
-//! absent or "camera" does what the camera did to its JPEG, "on" every correction the file
-//! carries (Lightroom's Enable Profile Corrections), "off" none. They run on the linear
+//! absent or "off" nothing, "camera" what the camera did to its JPEG, "on" every correction the
+//! file carries (Lightroom's Enable Profile Corrections). They run on the linear
 //! demosaiced image before anything else, so Masks, crop and effects all see the
 //! corrected frame.
 
+use crate::develop::Process;
 use crate::recipe::Adjust;
 use rayon::prelude::*;
 use serde_json::Value;
@@ -51,12 +52,15 @@ pub struct Profile {
     pub camera: Which,
 }
 
-/// The Recipe's choice, from `global.lensCorrections`.
+/// The Recipe's choice, from `global.lensCorrections`. With none, nothing is corrected, as in
+/// all but 5 of Greg's 1,942 Lightroom edits since 2023 (the rendering before this one
+/// followed the camera).
 pub fn which(p: &Profile, a: &Adjust) -> Which {
     match a.other.get("lensCorrections").and_then(Value::as_str) {
         Some("on") => Which::ALL,
-        Some("off") => Which::default(),
-        _ => p.camera,
+        Some("camera") => p.camera,
+        None if !Process::of(a).is_new() => p.camera,
+        _ => Which::default(),
     }
 }
 
@@ -246,14 +250,27 @@ impl Warp {
 
     /// Output row `y` (`w * 3` values) from the whole uncorrected image `img`.
     pub fn row(&self, img: &[f32], y: usize, out: &mut [f32]) {
-        let (w, h) = (self.w, self.h);
-        let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+        self.window_row(img, y, &mut out[..self.w * 3], (0, 0), (self.w, self.h));
+    }
+
+    // Evaluate distortion and gain in sensor coordinates, then sample the
+    // padded source rectangle. Only the settled render ever needs the full RGB.
+    pub(crate) fn window_row(
+        &self,
+        img: &[f32],
+        y: usize,
+        out: &mut [f32],
+        (left, top): (usize, usize),
+        (w, h): (usize, usize),
+    ) -> bool {
+        let mut covers = true;
+        let (cx, cy) = (self.w as f32 / 2.0, self.h as f32 / 2.0);
         let rn = (cx * cx + cy * cy).sqrt();
-        let dy = (y as f32 + 0.5 - cy) / rn;
+        let dy = ((top + y) as f32 + 0.5 - cy) / rn;
         let (wmax, hmax) = ((w - 1) as f32, (h - 1) as f32);
         let [sr, sgt, sb] = &self.scale;
-        for (x, px) in out[..w * 3].as_chunks_mut::<3>().0.iter_mut().enumerate() {
-            let dx = (x as f32 + 0.5 - cx) / rn;
+        for (x, px) in out.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+            let dx = ((left + x) as f32 + 0.5 - cx) / rn;
             let r = (dx * dx + dy * dy).sqrt();
             // The three scale tables share one position.
             let (i, f) = at_index(r);
@@ -264,6 +281,15 @@ impl Warp {
             let scales = [self.zoom * lerp(sr), sg, self.zoom * lerp(sb)];
             for (c, (o, s)) in px.iter_mut().zip(scales).enumerate() {
                 let (sx, sy) = (cx + dx * s * rn - 0.5, cy + dy * s * rn - 0.5);
+                let (sx, sy) = (sx - left as f32, sy - top as f32);
+                // The outer padding is discarded after neighborhood effects.
+                if (left > 0 && x >= 128 && sx < 2.)
+                    || (left + w < self.w && x + 128 < w && sx > wmax - 2.)
+                    || (top > 0 && y >= 128 && sy < 2.)
+                    || (top + h < self.h && y + 128 < h && sy > hmax - 2.)
+                {
+                    covers = false;
+                }
                 // Almost every pixel samples well inside the frame: skip the edge clamps.
                 let v = if sx >= 0.0 && sy >= 0.0 && sx < wmax && sy < hmax {
                     let (x0, y0) = (sx as usize, sy as usize);
@@ -280,6 +306,7 @@ impl Warp {
                 *o = v * g;
             }
         }
+        covers
     }
 }
 
@@ -338,9 +365,10 @@ impl Lens {
         h: usize,
         adjust: &Adjust,
     ) -> Option<Arc<Vec<f32>>> {
-        let p = self.profile.as_ref()?;
-        let which = which(p, adjust);
-        if !which.any() {
+        let profile = self.profile.as_ref();
+        let which = profile.map_or(Which::default(), |p| which(p, adjust));
+        let process = Process::of(adjust);
+        if !which.any() && !process.is_new() {
             return None;
         }
         if let Some((w0, img)) = self.done.lock().unwrap().as_ref() {
@@ -352,9 +380,29 @@ impl Lens {
         // in it can steal another render of this same image and block on this lock forever
         // (Greg's Apply look hung this way, 2026-11-02). Two renders may both correct; the
         // last one is kept.
-        let img = Arc::new(correct(rgb, w, h, p, which));
+        let sharp = process.crisp(rgb, w, h);
+        let img = Arc::new(match profile.filter(|_| which.any()) {
+            Some(p) => correct(&sharp, w, h, p, which),
+            None => sharp.into_owned(),
+        });
         *self.done.lock().unwrap() = Some((which, img.clone()));
         Some(img)
+    }
+
+    /// The small copy of the frame corrected the same way, so the two line up.
+    pub fn corrected_thumb(
+        &self,
+        thumb: &crate::develop::Thumb,
+        adjust: &Adjust,
+    ) -> crate::develop::Thumb {
+        let mut t = thumb.clone();
+        if let Some(p) = self.profile.as_ref() {
+            let which = which(p, adjust);
+            if which.any() && !t.rgb.is_empty() {
+                t.rgb = correct(&t.rgb, t.width, t.height, p, which);
+            }
+        }
+        t
     }
 
     /// Heap size of the cached pixels, for caches.
@@ -425,7 +473,17 @@ mod tests {
             a.other.insert("lensCorrections".into(), v);
             a
         };
-        assert_eq!(which(&p, &Adjust::default()), p.camera);
+        assert_eq!(which(&p, &Adjust::default()), Which::default());
+        assert_eq!(which(&p, &a("camera".into())), p.camera);
+        let before = Adjust {
+            process: Some(1),
+            ..Default::default()
+        };
+        assert_eq!(
+            which(&p, &before),
+            p.camera,
+            "edits from before keep theirs"
+        );
         assert_eq!(which(&p, &a("on".into())), Which::ALL);
         assert_eq!(which(&p, &a("off".into())), Which::default());
     }

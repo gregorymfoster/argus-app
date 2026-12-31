@@ -79,6 +79,30 @@ pub struct UsageSummary {
 }
 
 impl Library {
+    /// Only evidence of a past Export. A receipt need not match the current
+    /// Recipe or a file that still exists. Respect disabled Usage recording.
+    pub(crate) fn recorded_exports(
+        &self,
+        shoot: super::ShootId,
+    ) -> Result<Option<std::collections::HashSet<PhotoId>>> {
+        if !self.recording_usage() {
+            return Ok(None);
+        }
+        let mut stmt = self
+            .db
+            .prepare_cached(
+                "SELECT p.id FROM photos p WHERE p.shoot_id=?1 AND EXISTS
+             (SELECT 1 FROM usage_events e WHERE e.photo_id=p.id AND e.kind='export')",
+            )
+            .map_err(db_err)?;
+        let ids = stmt
+            .query_map([shoot], |row| row.get(0))
+            .map_err(db_err)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(db_err)?;
+        Ok(Some(ids))
+    }
+
     /// Latest rendered output for this destination. When Usage recording is
     /// disabled, do not use or write Export history.
     pub(crate) fn export_receipt(&self, id: PhotoId, destination: &str) -> Result<Option<Value>> {

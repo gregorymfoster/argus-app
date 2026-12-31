@@ -1,0 +1,666 @@
+//! Remove: fill a region of a Photo from the Photo's own pixels, Photoshop's Content-Aware
+//! Fill without the generative model (spec: Remove copies pixels from elsewhere in the same
+//! Photo; Greg, 2026-12-30). Also the smooth "membrane" a brushed Heal blends with.
+//!
+//! The fill is Wexler, Shechtman and Irani's space-time completion (CVPR 2004) with Barnes et
+//! al.'s PatchMatch (SIGGRAPH 2009) as the nearest-neighbour search: coarse to fine, every
+//! patch that touches the hole finds a patch outside it that matches what's around, and
+//! each hole pixel becomes the average of what those patches say it should be. It works on
+//! a crop around the hole, at most [`WORK_EDGE`] pixels on its long side, so its cost
+//! follows the hole and not the Photo. A fixed seed makes a render repeatable.
+
+use crate::RgbImage;
+use rayon::prelude::*;
+
+/// Long edge the fill works at, at most. A bigger crop is filled at this size and scaled up,
+/// which a filled hole (texture taken from around it) doesn't show at a normal view.
+pub const WORK_EDGE: usize = 768;
+/// Patch side, in pixels at each level.
+const PATCH: i32 = 7;
+const HALF: i32 = PATCH / 2;
+
+/// A float image, `c` channels interleaved.
+#[derive(Clone)]
+struct Plane {
+    w: usize,
+    h: usize,
+    c: usize,
+    v: Vec<f32>,
+}
+
+impl Plane {
+    fn new(w: usize, h: usize, c: usize) -> Plane {
+        Plane {
+            w,
+            h,
+            c,
+            v: vec![0.0; w * h * c],
+        }
+    }
+    fn at(&self, x: usize, y: usize) -> &[f32] {
+        let i = (y * self.w + x) * self.c;
+        &self.v[i..i + self.c]
+    }
+    /// Half size, box average (odd edges clamp).
+    fn half(&self) -> Plane {
+        let (w, h) = (self.w.div_ceil(2).max(1), self.h.div_ceil(2).max(1));
+        let mut out = Plane::new(w, h, self.c);
+        out.v
+            .par_chunks_mut(w * self.c)
+            .enumerate()
+            .for_each(|(y, row)| {
+                for x in 0..w {
+                    for k in 0..self.c {
+                        let mut s = 0.0;
+                        for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                            let sx = (2 * x + dx).min(self.w - 1);
+                            let sy = (2 * y + dy).min(self.h - 1);
+                            s += self.v[(sy * self.w + sx) * self.c + k];
+                        }
+                        row[x * self.c + k] = s / 4.0;
+                    }
+                }
+            });
+        out
+    }
+    /// Bilinear resize to `w` x `h`.
+    fn resized(&self, w: usize, h: usize) -> Plane {
+        let mut out = Plane::new(w, h, self.c);
+        let (sx, sy) = (self.w as f32 / w as f32, self.h as f32 / h as f32);
+        out.v
+            .par_chunks_mut(w * self.c)
+            .enumerate()
+            .for_each(|(y, row)| {
+                let fy = ((y as f32 + 0.5) * sy - 0.5).clamp(0.0, (self.h - 1) as f32);
+                let (y0, ty) = (fy.floor() as usize, fy.fract());
+                let y1 = (y0 + 1).min(self.h - 1);
+                for x in 0..w {
+                    let fx = ((x as f32 + 0.5) * sx - 0.5).clamp(0.0, (self.w - 1) as f32);
+                    let (x0, tx) = (fx.floor() as usize, fx.fract());
+                    let x1 = (x0 + 1).min(self.w - 1);
+                    for k in 0..self.c {
+                        let p = |x: usize, y: usize| self.v[(y * self.w + x) * self.c + k];
+                        let top = p(x0, y0) * (1.0 - tx) + p(x1, y0) * tx;
+                        let bot = p(x0, y1) * (1.0 - tx) + p(x1, y1) * tx;
+                        row[x * self.c + k] = top * (1.0 - ty) + bot * ty;
+                    }
+                }
+            });
+        out
+    }
+}
+
+/// Fill in `values` (`c` channels) wherever `known` is 0 with a smooth surface through the
+/// known values: the push-pull pyramid (Gortler et al., The Lumigraph, 1996), a fast stand-in
+/// for solving Laplace's equation with the known pixels as its boundary.
+pub fn membrane(values: &mut [f32], known: &[f32], w: usize, h: usize, c: usize) {
+    let mut v = Plane {
+        w,
+        h,
+        c: c + 1,
+        v: vec![0.0; w * h * (c + 1)],
+    };
+    for i in 0..w * h {
+        let k = known[i].clamp(0.0, 1.0);
+        for j in 0..c {
+            v.v[i * (c + 1) + j] = values[i * c + j] * k;
+        }
+        v.v[i * (c + 1) + c] = k;
+    }
+    let mut levels = vec![v];
+    while levels.last().is_some_and(|l| l.w > 1 || l.h > 1) {
+        let next = levels.last().unwrap().half();
+        levels.push(next);
+    }
+    // Pull back up: where a level knows little, take the coarser level's estimate.
+    for i in (0..levels.len() - 1).rev() {
+        let coarse = levels[i + 1].resized(levels[i].w, levels[i].h);
+        let l = &mut levels[i];
+        l.v.par_chunks_mut(c + 1)
+            .zip(coarse.v.par_chunks(c + 1))
+            .for_each(|(p, q)| {
+                let a = p[c].min(1.0);
+                let qn = q[c].max(1e-8);
+                for j in 0..c {
+                    let mine = if p[c] > 1e-8 { p[j] / p[c] } else { 0.0 };
+                    p[j] = mine * a + q[j] / qn * (1.0 - a);
+                }
+                p[c] = 1.0;
+            });
+    }
+    let top = &levels[0];
+    for i in 0..w * h {
+        if known[i] < 1.0 {
+            let k = known[i].clamp(0.0, 1.0);
+            for j in 0..c {
+                let fill = top.v[i * (c + 1) + j];
+                values[i * c + j] = values[i * c + j] * k + fill * (1.0 - k);
+            }
+        }
+    }
+}
+
+/// A small, fast, seeded random source (xorshift), so a fill renders the same every time.
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+    fn range(&mut self, lo: i32, hi: i32) -> i32 {
+        if hi <= lo {
+            return lo;
+        }
+        lo + (self.next() % (hi - lo + 1) as u64) as i32
+    }
+}
+
+/// One level of the fill: the image, which pixels are hole, and which patch centres may be
+/// copied from (their whole patch is outside the hole and inside the image).
+struct Level {
+    img: Plane,
+    hole: Vec<bool>,
+    valid: Vec<bool>,
+}
+
+impl Level {
+    fn new(img: Plane, hole: Vec<bool>) -> Level {
+        let (w, h) = (img.w as i32, img.h as i32);
+        // A source patch may not touch the hole: grow the hole by HALF and invert.
+        let mut near = vec![false; (w * h) as usize];
+        let rows: Vec<Vec<bool>> = (0..h)
+            .into_par_iter()
+            .map(|y| {
+                (0..w)
+                    .map(|x| {
+                        for dy in -HALF..=HALF {
+                            for dx in -HALF..=HALF {
+                                let (sx, sy) = (x + dx, y + dy);
+                                if sx < 0 || sy < 0 || sx >= w || sy >= h {
+                                    return true;
+                                }
+                                if hole[(sy * w + sx) as usize] {
+                                    return true;
+                                }
+                            }
+                        }
+                        false
+                    })
+                    .collect()
+            })
+            .collect();
+        for (y, r) in rows.into_iter().enumerate() {
+            near[y * w as usize..(y + 1) * w as usize].copy_from_slice(&r);
+        }
+        Level {
+            img,
+            hole,
+            valid: near.into_iter().map(|n| !n).collect(),
+        }
+    }
+
+    fn dist(&self, tx: i32, ty: i32, sx: i32, sy: i32, best: f32) -> f32 {
+        let (w, h) = (self.img.w as i32, self.img.h as i32);
+        let mut d = 0.0;
+        for dy in -HALF..=HALF {
+            let (ay, by) = (ty + dy, sy + dy);
+            if ay < 0 || ay >= h {
+                continue;
+            }
+            for dx in -HALF..=HALF {
+                let ax = tx + dx;
+                if ax < 0 || ax >= w {
+                    continue;
+                }
+                let a = self.img.at(ax as usize, ay as usize);
+                let b = self.img.at((sx + dx) as usize, by as usize);
+                for k in 0..3 {
+                    let e = a[k] - b[k];
+                    d += e * e;
+                }
+            }
+            if d >= best {
+                return d;
+            }
+        }
+        d
+    }
+}
+
+/// Patch centres that touch the hole: the ones whose matches decide the fill.
+fn targets(l: &Level) -> Vec<(i32, i32)> {
+    let (w, h) = (l.img.w as i32, l.img.h as i32);
+    (0..h)
+        .flat_map(|y| (0..w).map(move |x| (x, y)))
+        .filter(|&(x, y)| {
+            for dy in -HALF..=HALF {
+                for dx in -HALF..=HALF {
+                    let (sx, sy) = (x + dx, y + dy);
+                    if sx >= 0 && sy >= 0 && sx < w && sy < h && l.hole[(sy * w + sx) as usize] {
+                        return true;
+                    }
+                }
+            }
+            false
+        })
+        .collect()
+}
+
+/// Valid source centres, for random starts.
+fn sources(l: &Level) -> Vec<(i32, i32)> {
+    let w = l.img.w as i32;
+    l.valid
+        .iter()
+        .enumerate()
+        .filter(|(_, &v)| v)
+        .map(|(i, _)| (i as i32 % w, i as i32 / w))
+        .collect()
+}
+
+/// PatchMatch over `tg` targets, `iters` rounds of propagation and random search.
+fn patch_match(
+    l: &Level,
+    tg: &[(i32, i32)],
+    nnf: &mut [(i32, i32)],
+    seed: u64,
+    iters: usize,
+) -> Vec<f32> {
+    let w = l.img.w as i32;
+    let index: std::collections::HashMap<(i32, i32), usize> =
+        tg.iter().enumerate().map(|(i, &p)| (p, i)).collect();
+    let ok = |s: (i32, i32)| {
+        s.0 >= 0 && s.1 >= 0 && s.0 < w && s.1 < l.img.h as i32 && l.valid[(s.1 * w + s.0) as usize]
+    };
+    let mut cost: Vec<f32> = tg
+        .iter()
+        .zip(nnf.iter())
+        .map(|(&(x, y), &(sx, sy))| l.dist(x, y, sx, sy, f32::MAX))
+        .collect();
+    let mut rng = Rng(seed | 1);
+    let max_r = l.img.w.max(l.img.h) as i32;
+    for it in 0..iters {
+        let order: Box<dyn Iterator<Item = usize>> = if it % 2 == 0 {
+            Box::new(0..tg.len())
+        } else {
+            Box::new((0..tg.len()).rev())
+        };
+        let step = if it % 2 == 0 { -1 } else { 1 };
+        for i in order {
+            let (x, y) = tg[i];
+            // Propagation: a neighbour's match, shifted by one.
+            for (nx, ny) in [(x + step, y), (x, y + step)] {
+                if let Some(&j) = index.get(&(nx, ny)) {
+                    let (sx, sy) = nnf[j];
+                    let cand = (sx - (nx - x), sy - (ny - y));
+                    if ok(cand) {
+                        let d = l.dist(x, y, cand.0, cand.1, cost[i]);
+                        if d < cost[i] {
+                            cost[i] = d;
+                            nnf[i] = cand;
+                        }
+                    }
+                }
+            }
+            // Random search in shrinking windows around the current match.
+            let mut r = max_r;
+            while r >= 1 {
+                let (sx, sy) = nnf[i];
+                let cand = (sx + rng.range(-r, r), sy + rng.range(-r, r));
+                if ok(cand) {
+                    let d = l.dist(x, y, cand.0, cand.1, cost[i]);
+                    if d < cost[i] {
+                        cost[i] = d;
+                        nnf[i] = cand;
+                    }
+                }
+                r /= 2;
+            }
+        }
+    }
+    cost
+}
+
+/// Every hole pixel becomes the weighted mean of what the patches covering it copy there.
+fn vote(l: &mut Level, tg: &[(i32, i32)], nnf: &[(i32, i32)], cost: &[f32]) {
+    let (w, h) = (l.img.w as i32, l.img.h as i32);
+    let mut acc = vec![0f32; (w * h * 4) as usize];
+    // Good matches count for more (Wexler et al.'s similarity weights): sigma from the
+    // 75th percentile of the match costs, so the weighting adapts to the texture.
+    let mut sorted: Vec<f32> = cost.to_vec();
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    let sigma2 = sorted
+        .get(sorted.len() * 3 / 4)
+        .copied()
+        .unwrap_or(1.0)
+        .max(1e-6);
+    for ((&(x, y), &(sx, sy)), &c) in tg.iter().zip(nnf).zip(cost) {
+        let wt = (-c / (2.0 * sigma2)).exp().max(1e-6);
+        for dy in -HALF..=HALF {
+            for dx in -HALF..=HALF {
+                let (ax, ay) = (x + dx, y + dy);
+                if ax < 0 || ay < 0 || ax >= w || ay >= h || !l.hole[(ay * w + ax) as usize] {
+                    continue;
+                }
+                let s = l.img.at((sx + dx) as usize, (sy + dy) as usize);
+                let i = ((ay * w + ax) * 4) as usize;
+                for k in 0..3 {
+                    acc[i + k] += s[k] * wt;
+                }
+                acc[i + 3] += wt;
+            }
+        }
+    }
+    for i in 0..(w * h) as usize {
+        if l.hole[i] && acc[i * 4 + 3] > 0.0 {
+            for k in 0..3 {
+                l.img.v[i * 3 + k] = acc[i * 4 + k] / acc[i * 4 + 3];
+            }
+        }
+    }
+}
+
+/// A level's patch matches kept for the next level: targets, their matches and the level width.
+type Field = (Vec<(i32, i32)>, Vec<(i32, i32)>, usize);
+
+/// Where to fill: a 0..1 coverage over a box of the image (`alpha` is `w * h`, row-major,
+/// its top-left at `x0`, `y0`). Kept to a box so a small hole in a 60 MP frame stays small.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Region {
+    pub x0: usize,
+    pub y0: usize,
+    pub w: usize,
+    pub h: usize,
+    pub alpha: Vec<f32>,
+}
+
+impl Region {
+    /// Coverage at an image pixel (0 outside the box).
+    pub fn at(&self, x: usize, y: usize) -> f32 {
+        if x < self.x0 || y < self.y0 || x >= self.x0 + self.w || y >= self.y0 + self.h {
+            return 0.0;
+        }
+        self.alpha[(y - self.y0) * self.w + x - self.x0]
+    }
+}
+
+/// Fill the pixels of `img` that `region` covers from the rest of the image, then blend the
+/// fill in by the coverage so its edge is as soft as the region's.
+pub fn remove(img: &mut RgbImage, region: &Region, seed: u64) {
+    let (w, h) = (img.width, img.height);
+    if w < 2 * PATCH as usize || h < 2 * PATCH as usize {
+        return;
+    }
+    // The hole's bounding box, then a crop around it with room for sources.
+    let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+    for ry in 0..region.h {
+        for rx in 0..region.w {
+            let (x, y) = (rx + region.x0, ry + region.y0);
+            if x < w && y < h && region.alpha[ry * region.w + rx] > 0.0 {
+                x0 = x0.min(x);
+                x1 = x1.max(x);
+                y0 = y0.min(y);
+                y1 = y1.max(y);
+            }
+        }
+    }
+    if x0 > x1 {
+        return;
+    }
+    let (bw, bh) = (x1 - x0 + 1, y1 - y0 + 1);
+    let m = (bw.max(bh) * 3 / 2).max(4 * PATCH as usize);
+    let (cx0, cy0) = (x0.saturating_sub(m), y0.saturating_sub(m));
+    let (cx1, cy1) = ((x1 + m).min(w - 1), (y1 + m).min(h - 1));
+    let (cw, ch) = (cx1 - cx0 + 1, cy1 - cy0 + 1);
+    let mut crop = Plane::new(cw, ch, 3);
+    let mut chole = vec![0f32; cw * ch];
+    for y in 0..ch {
+        for x in 0..cw {
+            let (sx, sy) = (x + cx0, y + cy0);
+            for k in 0..3 {
+                crop.v[(y * cw + x) * 3 + k] = img.data[(sy * w + sx) * 3 + k] as f32 / 255.0;
+            }
+            chole[y * cw + x] = region.at(sx, sy);
+        }
+    }
+    // Work size.
+    let s = (WORK_EDGE as f32 / cw.max(ch) as f32).min(1.0);
+    let (ww, wh) = (
+        ((cw as f32 * s).round() as usize).max(2),
+        ((ch as f32 * s).round() as usize).max(2),
+    );
+    let work = if s < 1.0 {
+        crop.resized(ww, wh)
+    } else {
+        crop.clone()
+    };
+    let work_hole: Vec<f32> = if s < 1.0 {
+        Plane {
+            w: cw,
+            h: ch,
+            c: 1,
+            v: chole.clone(),
+        }
+        .resized(ww, wh)
+        .v
+    } else {
+        chole.clone()
+    };
+    // Pyramid: coarsest about 32 px on the hole's long side (at least the patch).
+    let mut imgs = vec![work];
+    let mut holes = vec![work_hole.iter().map(|&v| v > 0.01).collect::<Vec<bool>>()];
+    let hole_edge = |l: &Plane| (bw.max(bh) as f32 * s * l.w as f32 / ww as f32) as usize;
+    while hole_edge(imgs.last().unwrap()) > 24
+        && imgs.last().unwrap().w.min(imgs.last().unwrap().h) > 4 * PATCH as usize
+    {
+        let l = imgs.last().unwrap();
+        let hl = holes.last().unwrap();
+        let (nw, nh) = (l.w.div_ceil(2), l.h.div_ceil(2));
+        let mut nhole = vec![false; nw * nh];
+        for y in 0..l.h {
+            for x in 0..l.w {
+                if hl[y * l.w + x] {
+                    nhole[(y / 2) * nw + x / 2] = true;
+                }
+            }
+        }
+        let half = l.half();
+        imgs.push(half);
+        holes.push(nhole);
+    }
+    // Start: a smooth fill at the coarsest level.
+    let n = imgs.len();
+    {
+        let l = &mut imgs[n - 1];
+        let known: Vec<f32> = holes[n - 1]
+            .iter()
+            .map(|&b| if b { 0.0 } else { 1.0 })
+            .collect();
+        membrane(&mut l.v, &known, l.w, l.h, 3);
+    }
+    let mut prev: Option<Field> = None;
+    let mut filled = imgs[n - 1].clone();
+    for li in (0..n).rev() {
+        let mut img_l = imgs[li].clone();
+        if li < n - 1 {
+            // Upsample the coarser fill into this level's hole.
+            let up = filled.resized(img_l.w, img_l.h);
+            for (i, _) in holes[li].iter().enumerate().filter(|(_, h)| **h) {
+                img_l.v[i * 3..i * 3 + 3].copy_from_slice(&up.v[i * 3..i * 3 + 3]);
+            }
+        }
+        let mut level = Level::new(img_l, holes[li].clone());
+        let tg = targets(&level);
+        let src = sources(&level);
+        if tg.is_empty() || src.is_empty() {
+            filled = level.img;
+            continue;
+        }
+        let mut rng = Rng(seed ^ ((li as u64 + 1) * 0x9E37_79B9_7F4A_7C15));
+        let mut nnf: Vec<(i32, i32)> = match &prev {
+            Some((ptg, pnnf, pw)) => {
+                let map: std::collections::HashMap<(i32, i32), (i32, i32)> =
+                    ptg.iter().copied().zip(pnnf.iter().copied()).collect();
+                let scale = level.img.w as f32 / *pw as f32;
+                tg.iter()
+                    .map(|&(x, y)| {
+                        let q = ((x as f32 / scale) as i32, (y as f32 / scale) as i32);
+                        match map.get(&q) {
+                            Some(&(sx, sy)) => {
+                                let c = (
+                                    (sx as f32 * scale) as i32 + (x - (q.0 as f32 * scale) as i32),
+                                    (sy as f32 * scale) as i32 + (y - (q.1 as f32 * scale) as i32),
+                                );
+                                let w = level.img.w as i32;
+                                if c.0 >= 0
+                                    && c.1 >= 0
+                                    && c.0 < w
+                                    && c.1 < level.img.h as i32
+                                    && level.valid[(c.1 * w + c.0) as usize]
+                                {
+                                    c
+                                } else {
+                                    src[rng.next() as usize % src.len()]
+                                }
+                            }
+                            None => src[rng.next() as usize % src.len()],
+                        }
+                    })
+                    .collect()
+            }
+            None => tg
+                .iter()
+                .map(|_| src[rng.next() as usize % src.len()])
+                .collect(),
+        };
+        let em = if li == 0 { 3 } else { 5 };
+        for e in 0..em {
+            let cost = patch_match(
+                &level,
+                &tg,
+                &mut nnf,
+                seed.wrapping_add((li * 31 + e) as u64),
+                4,
+            );
+            vote(&mut level, &tg, &nnf, &cost);
+        }
+        prev = Some((tg, nnf, level.img.w));
+        filled = level.img;
+    }
+    // Back to crop size, then into the Photo, blended by the region's own softness.
+    let filled = if s < 1.0 {
+        filled.resized(cw, ch)
+    } else {
+        filled
+    };
+    for y in 0..ch {
+        for x in 0..cw {
+            let a = chole[y * cw + x].clamp(0.0, 1.0);
+            if a <= 0.0 {
+                continue;
+            }
+            let i = ((y + cy0) * w + x + cx0) * 3;
+            for k in 0..3 {
+                let was = img.data[i + k] as f32;
+                let v = filled.v[(y * cw + x) * 3 + k] * 255.0;
+                img.data[i + k] = (was + (v - was) * a).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Vertical stripes with a dark blob on them: removing the blob should continue the
+    /// stripes, not leave a grey smear.
+    #[test]
+    fn remove_continues_the_texture_around_the_hole() {
+        let (w, h) = (160, 120);
+        let stripe = |x: usize| {
+            if (x / 6).is_multiple_of(2) {
+                200u8
+            } else {
+                60u8
+            }
+        };
+        let mut img = RgbImage {
+            width: w,
+            height: h,
+            data: (0..w * h)
+                .flat_map(|i| {
+                    let (x, y) = (i % w, i / w);
+                    let blob =
+                        (x as f32 - 80.0).powi(2) + (y as f32 - 60.0).powi(2) < 15.0f32.powi(2);
+                    let v = if blob { 0 } else { stripe(x) };
+                    [v, v, v]
+                })
+                .collect(),
+        };
+        let hole: Vec<f32> = (0..w * h)
+            .map(|i| {
+                let (x, y) = ((i % w) as f32, (i / w) as f32);
+                let d = ((x - 80.0).powi(2) + (y - 60.0).powi(2)).sqrt();
+                if d < 18.0 {
+                    1.0
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        let region = Region {
+            x0: 0,
+            y0: 0,
+            w,
+            h,
+            alpha: hole.clone(),
+        };
+        let before = img.clone();
+        remove(&mut img, &region, 7);
+        // No dark blob left, and pixels inside follow the stripes closely.
+        let mut err = 0f32;
+        let mut n = 0f32;
+        for y in 50..70 {
+            for x in 70..90 {
+                let v = img.data[(y * w + x) * 3] as f32;
+                err += (v - stripe(x) as f32).abs();
+                n += 1.0;
+                assert!(v > 30.0, "blob left at {x},{y}: {v}");
+            }
+        }
+        assert!(err / n < 40.0, "mean error from the stripes {}", err / n);
+        // Outside the hole, nothing changed.
+        for y in 0..h {
+            for x in 0..w {
+                if hole[y * w + x] == 0.0 {
+                    assert_eq!(img.data[(y * w + x) * 3], before.data[(y * w + x) * 3]);
+                }
+            }
+        }
+        // Repeatable.
+        let mut again = before.clone();
+        remove(&mut again, &region, 7);
+        assert_eq!(again.data, img.data);
+    }
+
+    #[test]
+    fn membrane_interpolates_between_known_edges() {
+        let (w, h) = (32, 8);
+        let mut v = vec![0f32; w * h];
+        let mut known = vec![0f32; w * h];
+        for y in 0..h {
+            v[y * w] = 0.0;
+            known[y * w] = 1.0;
+            v[y * w + w - 1] = 1.0;
+            known[y * w + w - 1] = 1.0;
+        }
+        membrane(&mut v, &known, w, h, 1);
+        let mid = v[4 * w + w / 2];
+        assert!((mid - 0.5).abs() < 0.2, "mid {mid}");
+        assert!(v[4 * w + 3] < v[4 * w + w - 4], "rises left to right");
+    }
+}

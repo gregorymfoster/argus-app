@@ -126,9 +126,12 @@ pub(crate) fn drive_export(
         lib.finish_run(run.id, end)?;
         Ok(())
     })?;
+    let smallest = (out.files.iter())
+        .filter_map(|f| Some(f["width"].as_u64()?.max(f["height"].as_u64()?)))
+        .min();
     live.committed();
     let _ = std::fs::remove_file(lock_path);
     Ok(
-        json!({"run_id":run.id,"stopped":stopped,"files":out.files,"exported":out.exported,"already":out.already,"failed":out.failed,"sending":sent}),
+        json!({"run_id":run.id,"stopped":stopped,"files":out.files,"exported":out.exported,"already":out.already,"failed":out.failed,"smallest_long_edge":smallest,"sending":sent}),
     )
 }

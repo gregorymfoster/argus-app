@@ -1021,6 +1021,10 @@ pub fn apply_setting(r: &mut Recipe, path: &str, v: f64, relative: bool) -> Resu
             adjust: Adjust::default(),
             amount: None,
             source: Some("ai".into()),
+            opacity: None,
+            blend: Default::default(),
+            hidden: false,
+            group: None,
             other: Default::default(),
         });
     }

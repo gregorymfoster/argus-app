@@ -62,7 +62,7 @@ export interface State extends Undoable {
   future: Step[];
   overrideLog: OverrideLog[];
   /** Shown by Sonner. `undo` adds an Undo button (batches, Sync, Look changes). */
-  toast: { text: string; at: number; undo?: boolean; redo?: boolean } | null;
+  toast: { text: string; success?: boolean; at: number; undo?: boolean; redo?: boolean } | null;
 }
 
 export type Action =
@@ -99,7 +99,7 @@ export type Action =
   | { type: 'suggestion/accept'; takes: Suggestion[]; label: string; amount?: number; onSaved?: () => void }
   | { type: 'look/load'; looks: Look[] }
   | { type: 'cull/states'; states: CullState[] }
-  | { type: 'toast'; text: string }
+  | { type: 'toast'; text: string; success?: boolean }
   /** Photos left or came back (Remove from Library, its Undo): the grid shows `imported` of PHOTOS. */
   | { type: 'photos/changed'; imported: number }
   | { type: 'stacks/changed' }
@@ -277,7 +277,7 @@ function apply(s: State, a: Action): State {
       return { ...s, look };
     }
     case 'toast':
-      return { ...s, toast: { text: a.text, at: Date.now() } };
+      return { ...s, toast: { text: a.text, success: a.success, at: Date.now() } };
     default:
       return s;
   }

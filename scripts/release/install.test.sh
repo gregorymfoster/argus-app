@@ -123,6 +123,15 @@ check "--no-ollama installs only the app" run --yes --no-open --no-ollama
 check "  no Ollama" test ! -e "$T/Applications/Ollama.app"
 
 setup
+# The running app's process is argus-app inside Argus.app (0.1.37 never quit it, 2026-12-16).
+fake pgrep '[ -f "$STATE/quit" ] && exit 1; case "$*" in *Argus.app/Contents/MacOS/*) exit 0;; esac; exit 1'
+fake osascript 'touch "$STATE/quit"'
+check "an open Argus is quit before the install" run --yes --no-open --no-ollama
+check "  says it quit it" has "Quitting the running Argus first"
+check "  asked it to quit" grep -q "osascript -e quit app \"Argus\"" "$LOG"
+check "  tells the person to open it again" has "Open it again from Applications"
+
+setup
 check "stamping a release copy" sh -c "'$here/stamp-install.sh' 0.1.4 '$T/Argus_0.1.4_aarch64.dmg' > '$T/stamped.sh'"
 check "  fills every value" sh -c "! grep -Eq '@@[A-Z_]+@@' '$T/stamped.sh' && grep -q 'DEFAULT_MODEL=\"qwen' '$T/stamped.sh'"
 check "  points at the release's .dmg" grep -q "releases/download/v\$ARGUS_VERSION/\$DMG_NAME" "$T/stamped.sh"

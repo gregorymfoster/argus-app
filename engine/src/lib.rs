@@ -14,13 +14,16 @@
 //! Each pipeline stage is a separate pure function in [`pipeline`] so it can be
 //! ported to a WGSL shader later.
 
+pub mod ai_apps;
 pub mod analyzers;
 pub mod apply_preview;
 pub mod auto;
+pub mod board;
 pub mod bursts;
 pub mod color;
 pub mod commands;
 pub mod compute;
+pub mod convert;
 #[cfg(target_os = "macos")]
 pub mod coreml;
 pub mod coreml_cache;
@@ -28,11 +31,16 @@ pub mod crop_offer;
 pub mod cull;
 pub mod debug_log;
 pub mod denoise;
+mod detail;
+pub mod develop;
 pub mod disk_compression;
+pub mod edit_check;
 pub mod edit_head;
 pub mod effects;
 pub mod exemplars;
 pub mod export;
+pub mod fill;
+pub mod fit;
 pub mod framing;
 pub mod geometry;
 pub mod google_drive;
@@ -87,6 +95,12 @@ pub mod variant;
 pub mod watchdog;
 pub mod watermark;
 pub mod white_balance;
+
+/// The release this build is, or the source version with `-dev`.
+pub const VERSION: &str = match option_env!("ARGUS_RELEASE_VERSION") {
+    Some(v) => v,
+    None => concat!(env!("CARGO_PKG_VERSION"), "-dev"),
+};
 
 use std::path::Path;
 
@@ -198,12 +212,29 @@ pub struct RawPhoto {
     pub orientation: Orientation,
     /// The lens corrections the camera wrote into the file ([`lens`]), if any.
     pub lens: Option<std::sync::Arc<lens::Profile>>,
+    /// The rendering it is prepared for.
+    pub process: develop::Process,
 }
 
 impl RawPhoto {
     /// Dimensions of the developed (cropped) image before orientation.
     pub fn crop_size(&self) -> (usize, usize) {
         (self.crop.2, self.crop.3)
+    }
+
+    /// This RAW prepared for the rendering `recipe` was made for ([`decode`] gives today's).
+    pub fn made_for(mut self, recipe: &recipe::Recipe) -> Self {
+        self.process = develop::Process::of(&recipe.global);
+        self
+    }
+
+    /// What turns this RAW's numbers into colours.
+    pub fn camera(&self) -> develop::Camera {
+        develop::Camera {
+            model: self.model.clone(),
+            wb: self.wb,
+            xyz_to_cam: self.xyz_to_cam,
+        }
     }
 }
 
@@ -288,15 +319,19 @@ pub fn decode(path: &Path) -> Result<RawPhoto> {
         // says nothing to a person.
         if e.to_string().contains("No decoder found") {
             let bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-            Error(format!("not a RAW file Argus can read ({bytes} bytes)"))
+            Error(format!("Not a RAW file Argus can read ({bytes} bytes)"))
         } else {
-            Error(format!("rawler decode failed: {e}"))
+            Error(format!("Argus couldn't read this RAW file: {e}"))
         }
     })?;
     // Take the samples rather than copy them: a 61 MP mosaic is 120 MB.
     let mosaic = match std::mem::replace(&mut img.data, rawler::RawImageData::Integer(Vec::new())) {
         rawler::RawImageData::Integer(v) => v,
-        rawler::RawImageData::Float(_) => return Err(Error("float raw data not supported".into())),
+        rawler::RawImageData::Float(_) => {
+            return Err(Error(
+                "Argus can't read floating-point RAW files yet".into(),
+            ))
+        }
     };
     if img.cpp != 1 {
         return Err(Error(format!(
@@ -358,7 +393,7 @@ pub fn decode(path: &Path) -> Result<RawPhoto> {
         );
     }
     if xyz_to_cam.iter().flatten().all(|v| *v == 0.0) {
-        return Err(Error("no colour matrix for this camera".into()));
+        return Err(Error("Argus doesn't know this camera's colours yet".into()));
     }
     let wb = if img.wb_coeffs[0].is_nan() || img.wb_coeffs[0] <= 0.0 {
         [1.0, 1.0, 1.0]
@@ -390,10 +425,11 @@ pub fn decode(path: &Path) -> Result<RawPhoto> {
         xyz_to_cam,
         orientation,
         lens: lens::read(path).map(std::sync::Arc::new),
+        process: develop::Process::New,
     })
 }
 
-/// Run the full pipeline: normalize+WB -> demosaic -> (resize) -> colour+tone+8-bit -> orient.
+/// Run the full pipeline (`raw` prepared for the Recipe: [`RawPhoto::made_for`]): normalize+WB -> demosaic -> (resize) -> colour+tone+8-bit -> orient.
 ///
 /// Per-pixel stages are fused into as few parallel passes as is reasonable; each stage is
 /// still a small named function in [`pipeline`] (the future WGSL kernels).
@@ -410,14 +446,17 @@ pub fn develop(raw: &RawPhoto, opts: &DevelopOptions) -> RgbImage {
     }
     let (cw, ch) = raw.crop_size();
     let adjust = opts.recipe.render_adjust();
-    if opts.recipe.needs_masks() || effects::active(&adjust) {
+    if opts.recipe.needs_masks() || effects::active(&adjust) || raw.process.is_new() {
         // Masks and neighbourhood effects need the whole image at once.
-        let rgb = demosaic_bilinear(&normalize_white_balance(raw), cw, ch, raw.cfa);
+        let mut rgb = demosaic_bilinear(&normalize_white_balance(raw), cw, ch, raw.cfa);
+        raw.process.quiet(&mut rgb, cw, ch, true);
         let d = Demosaiced {
             width: cw,
             height: ch,
             rgb,
-            camera_to_srgb: camera_to_srgb_matrix(raw.xyz_to_cam),
+            camera: raw.camera(),
+            thumb: std::sync::Arc::new(develop::thumb_of_raw(raw)),
+            window: develop::WHOLE,
             orientation: raw.orientation,
             scale: 1.0,
             lens: lens::Lens::new(raw.lens.clone()),
@@ -430,13 +469,19 @@ pub fn develop(raw: &RawPhoto, opts: &DevelopOptions) -> RgbImage {
         );
     }
     // Full resolution: demosaic one row at a time straight into colour+tone+quantize.
-    let to_rgb = opts
-        .primaries
-        .from_camera(camera_to_srgb_matrix(raw.xyz_to_cam));
-    let fin = Finish::new(to_rgb, &opts.look, &adjust);
+    let profile = raw.lens.as_ref().map(|p| (p, lens::which(p, &adjust)));
+    let mut thumb = develop::thumb_of_raw(raw);
+    if let Some((p, which)) = profile.filter(|(_, w)| w.any()) {
+        thumb.rgb = lens::correct(&thumb.rgb, thumb.width, thumb.height, p, which);
+    }
+    let scene = develop::Scene {
+        camera: Some(raw.camera()),
+        thumb,
+        window: develop::WHOLE,
+    };
+    let fin = develop::Engine::new(&scene, &opts.look, &adjust, opts.primaries);
     let mosaic = normalize_white_balance(raw); // stages 1+2
     let mut data = vec![0u8; cw * ch * 3];
-    let profile = raw.lens.as_ref().map(|p| (p, lens::which(p, &adjust)));
     if let Some((p, which)) = profile.filter(|(_, w)| w.any()) {
         // Lens corrections move pixels, so they need the whole demosaiced image; each
         // corrected row then goes straight into colour and tone.
@@ -450,7 +495,7 @@ pub fn develop(raw: &RawPhoto, opts: &DevelopOptions) -> RgbImage {
                 || vec![0f32; cw * 3],
                 |scratch, (y, orow)| {
                     warp.row(&rgb, y, scratch);
-                    color_tone_row(scratch, &fin, orow); // stages 4-7
+                    fin.row(y, cw, ch).each(scratch, orow, to8); // stages 4-7
                 },
             );
         return orient(data, cw, ch, raw.orientation); // stage 8
@@ -462,7 +507,7 @@ pub fn develop(raw: &RawPhoto, opts: &DevelopOptions) -> RgbImage {
             || vec![0f32; cw * 3],
             |scratch, (y, orow)| {
                 demosaic_bilinear_row(&mosaic, cw, ch, raw.cfa, y, scratch); // stage 3
-                color_tone_row(scratch, &fin, orow); // stages 4-7
+                fin.row(y, cw, ch).each(scratch, orow, to8); // stages 4-7
             },
         );
     orient(data, cw, ch, raw.orientation) // stage 8
@@ -477,7 +522,11 @@ pub struct Demosaiced {
     pub height: usize,
     /// Interleaved linear camera RGB, `width * height * 3`.
     pub rgb: Vec<f32>,
-    pub camera_to_srgb: [[f32; 3]; 3],
+    pub camera: develop::Camera,
+    /// The whole frame, small, before orientation and lens corrections.
+    pub thumb: std::sync::Arc<develop::Thumb>,
+    /// Where this image sits in the frame: x, y, width and height, 0..1.
+    pub window: [f32; 4],
     pub orientation: Orientation,
     /// Pixels of this image per pixel of the RAW, for size-dependent effects.
     pub scale: f32,
@@ -504,11 +553,14 @@ impl Demosaiced {
         if w.max(h) > t {
             (rgb, w, h) = resize_area(&rgb, w, h, t);
         }
+        raw.process.quiet(&mut rgb, w, h, false);
         Some(Self {
             width: w,
             height: h,
             rgb,
-            camera_to_srgb: camera_to_srgb_matrix(raw.xyz_to_cam),
+            camera: raw.camera(),
+            thumb: std::sync::Arc::new(develop::thumb_of_raw(raw)),
+            window: develop::WHOLE,
             orientation: raw.orientation,
             scale: w.max(h) as f32 / cw.max(ch) as f32,
             lens: lens::Lens::new(raw.lens.clone()),
@@ -529,7 +581,9 @@ impl Demosaiced {
             width,
             height,
             rgb,
-            camera_to_srgb: self.camera_to_srgb,
+            camera: self.camera.clone(),
+            thumb: self.thumb.clone(),
+            window: self.window,
             orientation: self.orientation,
             lens: self.lens.fresh(),
         })
@@ -557,24 +611,34 @@ impl Demosaiced {
         primaries: pipeline::Primaries,
     ) -> RgbImage {
         use pipeline::*;
-        let to_rgb = primaries.from_camera(self.camera_to_srgb);
         let adjust = recipe.render_adjust();
         // Lens corrections first, on the frame as the sensor saw it.
         let corrected = self
             .lens
             .corrected(&self.rgb, self.width, self.height, &adjust);
         let base: &[f32] = corrected.as_deref().map_or(&self.rgb, |v| v);
+        let scene = develop::Scene {
+            camera: Some(self.camera.clone()),
+            thumb: self.lens.corrected_thumb(&self.thumb, &adjust),
+            window: self.window,
+        };
         if recipe.needs_masks() {
             let (rgb, w, h) =
                 orient_pixels(base.to_vec(), self.width, self.height, self.orientation);
-            let data = local::finish(&rgb, (w, h, self.scale), to_rgb, look, recipe, analysis);
+            let scene = scene.oriented(self.orientation);
+            let render = local::Render {
+                scene: &scene,
+                look,
+                primaries,
+            };
+            let data = local::finish(&rgb, (w, h, self.scale), render, recipe, analysis);
             return RgbImage {
                 width: w,
                 height: h,
                 data,
             };
         }
-        let fin = Finish::new(to_rgb, look, &adjust);
+        let fin = develop::Engine::new(&scene, look, &adjust, primaries);
         let data = finish_pixels(base, self.width, self.height, &fin, &adjust, self.scale);
         orient(data, self.width, self.height, self.orientation)
     }
@@ -591,18 +655,15 @@ fn finish_pixels(
     rgb: &[f32],
     w: usize,
     h: usize,
-    fin: &pipeline::Finish,
+    fin: &develop::Engine,
     adjust: &recipe::Adjust,
     scale: f32,
 ) -> Vec<u8> {
     use rayon::prelude::*;
     if !effects::active(adjust) {
-        return pipeline::color_tone(rgb, w, fin);
+        return fin.image8(rgb, w, h);
     }
-    let mut enc: Vec<f32> = rgb
-        .par_chunks(3)
-        .flat_map_iter(|p| fin.px([p[0], p[1], p[2]]))
-        .collect();
+    let mut enc = fin.image(rgb, w, h);
     effects::apply(&mut enc, w, h, adjust, scale);
     enc.into_par_iter().map(pipeline::to8).collect()
 }
@@ -666,21 +727,42 @@ pub fn develop_rgb8_scaled(
     analysis: Option<&masks::Analysis>,
     scale: f32,
 ) -> RgbImage {
+    develop_rgb8_in(img, recipe, analysis, scale, None)
+}
+
+/// [`develop_rgb8_scaled`] for a tile: `frame` is the whole picture, small, and where the
+/// tile sits in it (0..1).
+pub(crate) fn develop_rgb8_in(
+    img: &RgbImage,
+    recipe: &recipe::Recipe,
+    analysis: Option<&masks::Analysis>,
+    scale: f32,
+    frame: Option<(develop::Thumb, [f32; 4])>,
+) -> RgbImage {
     use pipeline::*;
     let lin: Vec<f32> = {
         let table: Vec<f32> = (0..256).map(|v| srgb_decode(v as f32 / 255.0)).collect();
         img.data.iter().map(|&v| table[v as usize]).collect()
     };
-    let identity = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let (thumb, window) = frame.unwrap_or_else(|| {
+        (
+            develop::Thumb::of(&lin, img.width, img.height),
+            develop::WHOLE,
+        )
+    });
+    let scene = develop::Scene {
+        camera: None,
+        thumb,
+        window,
+    };
+    let render = local::Render {
+        scene: &scene,
+        look: &Look::NEUTRAL,
+        primaries: Primaries::Srgb,
+    };
     if recipe.needs_masks() {
-        let data = local::finish(
-            &lin,
-            (img.width, img.height, scale),
-            identity,
-            &Look::NEUTRAL,
-            recipe,
-            analysis,
-        );
+        let size = (img.width, img.height, scale);
+        let data = local::finish(&lin, size, render, recipe, analysis);
         return RgbImage {
             width: img.width,
             height: img.height,
@@ -688,7 +770,7 @@ pub fn develop_rgb8_scaled(
         };
     }
     let adjust = recipe.render_adjust();
-    let fin = Finish::new(identity, &Look::NEUTRAL, &adjust);
+    let fin = render.engine(&adjust);
     RgbImage {
         width: img.width,
         height: img.height,

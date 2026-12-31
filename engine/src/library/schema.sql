@@ -20,7 +20,7 @@ CREATE TABLE photos (
   file_name   TEXT NOT NULL,
   hash        TEXT NOT NULL UNIQUE,   -- blake3 of the original's bytes (dedupe)
   bytes       INTEGER NOT NULL,
-  kind        TEXT NOT NULL,          -- 'raw' | 'jpeg'
+  kind        TEXT NOT NULL,          -- 'raw' | 'jpeg' | 'png' | 'tiff' | 'heic'
   captured_at TEXT NOT NULL,          -- ISO 8601 local time, EXIF or file mtime
   width       INTEGER NOT NULL,       -- upright, full size
   height      INTEGER NOT NULL,
@@ -328,5 +328,68 @@ CREATE TABLE cloud_originals (
 -- space limit for originals on this Mac keeps the recent ones (ADR 0022).
 CREATE TABLE originals_used (
   photo_id INTEGER PRIMARY KEY REFERENCES photos(id),
+  at       TEXT NOT NULL
+);
+
+-- Drafts: named edits an assistant keeps beside a Photo's Recipe while it tries ideas.
+CREATE TABLE drafts (
+  id        INTEGER PRIMARY KEY,
+  photo_id  INTEGER NOT NULL REFERENCES photos(id),
+  name      TEXT NOT NULL,            -- "Natural"
+  recipe    TEXT NOT NULL,            -- JSON, a whole Recipe
+  bases     TEXT NOT NULL,            -- JSON list: hashes of the saved edits it may replace
+  parent    TEXT NOT NULL,            -- what it started from: 'saved', 'original', another Draft
+  note      TEXT NOT NULL DEFAULT '',
+  at        TEXT NOT NULL,
+  UNIQUE (photo_id, name)
+);
+
+-- That inspect_edit looked closely at one exact edit, whether a Draft or the saved one.
+CREATE TABLE inspections (
+  photo_id INTEGER NOT NULL REFERENCES photos(id),
+  edit     TEXT NOT NULL,             -- hash of the Recipe as it renders
+  findings TEXT NOT NULL,             -- JSON list
+  at       TEXT NOT NULL,
+  PRIMARY KEY (photo_id, edit)
+);
+
+-- Briefs: a job the person handed an AI app. The newest that hasn't ended is the open one.
+CREATE TABLE briefs (
+  id       INTEGER PRIMARY KEY,
+  shoot_id INTEGER NOT NULL REFERENCES shoots(id),
+  app      TEXT NOT NULL,             -- "Claude"
+  kind     TEXT NOT NULL,             -- JSON: "edit", "cull_and_edit" or "custom"
+  started  TEXT NOT NULL,             -- JSON: each Photo's saved Version then (0: none)
+  photos   TEXT NOT NULL,             -- JSON list
+  note     TEXT NOT NULL,
+  at       TEXT NOT NULL,
+  paused   INTEGER NOT NULL DEFAULT 0,
+  begun    INTEGER NOT NULL DEFAULT 0, -- the app has called since
+  ended    TEXT
+);
+
+-- Asks: edits an AI app put in front of the person, and what they answered.
+CREATE TABLE asks (
+  id        INTEGER PRIMARY KEY,
+  brief_id  INTEGER REFERENCES briefs(id),
+  shoot_id  INTEGER NOT NULL REFERENCES shoots(id),
+  app       TEXT NOT NULL,
+  photos    TEXT NOT NULL,            -- JSON list
+  offers    TEXT NOT NULL,            -- JSON list: each edit with whole Recipes, as shown
+  suggested TEXT,
+  note      TEXT NOT NULL,
+  at        TEXT NOT NULL,
+  answer    TEXT,                     -- JSON
+  answered  TEXT,
+  read      INTEGER NOT NULL DEFAULT 0, -- the app has the answer
+  withdrawn INTEGER NOT NULL DEFAULT 0
+);
+
+-- What an AI app did in a Brief, a line each, for the person watching.
+CREATE TABLE ai_steps (
+  id       INTEGER PRIMARY KEY,
+  brief_id INTEGER NOT NULL REFERENCES briefs(id),
+  kind     TEXT NOT NULL,
+  text     TEXT NOT NULL,
   at       TEXT NOT NULL
 );

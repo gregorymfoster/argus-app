@@ -19,6 +19,33 @@ pub(super) struct ShootArgs {
     /// noisy enough to want one.
     #[serde(default)]
     prepare: bool,
+    #[serde(default)]
+    import: bool,
+}
+
+/// Automatic Suggestions follow a person's Pick, independently of whether
+/// that Photo made the denoise shortlist. Manual requests always take priority.
+pub(crate) fn verdict_changed(lib: &mut Library, ids: &[PhotoId], picked: bool) -> Result<()> {
+    for &id in ids {
+        if !picked {
+            if let Some(job) = lib.active_job(&format!("suggest:{id}:fresh"))? {
+                if job.status == JobStatus::Queued && job.args["on_pick"] == true {
+                    lib.cancel_job(job.id)?;
+                }
+            }
+            continue;
+        }
+        let p = lib.find_photo(id)?;
+        let Some(pref) = lib.setting(&format!("suggest_on_pick:{}", p.shoot_id))? else {
+            continue;
+        };
+        if pref["enabled"] != true || has_fresh(lib, id)? {
+            continue;
+        }
+        let args = json!({"photo_id":id,"on_pick":true,"provider":pref["provider"]});
+        enqueue(lib, "suggest", &args, Some(PRIORITY_PICK), None)?;
+    }
+    Ok(())
 }
 
 /// Stars from which a frame counts as a likely keeper. The cull's Taste gives kept frames
@@ -113,6 +140,15 @@ pub(super) fn suggest_shoot(tools: &Tools, job: &Job) -> Result<Value> {
                         .is_none_or(|s| lead.get(&s) == Some(&p.stack_rank.unwrap_or(0)));
                     likely_keeper(p, leads)
                 });
+                if a.import {
+                    let keepers: Vec<_> = now.iter().map(|p| p.id).collect();
+                    if a.prepare {
+                        crate::denoise::queue_keepers(&mut lib, &keepers)?;
+                    }
+                    return Ok(
+                        json!({"queued":[],"skipped":0,"on_open":0,"keepers":keepers.len()}),
+                    );
+                }
                 // A frame that already has fresh takes needs none when opened.
                 let mut wait = Vec::new();
                 for p in later {

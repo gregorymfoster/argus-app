@@ -36,7 +36,9 @@ def main():
         presets = [p for p in presets if p["id"] in keep]
     photos = json.loads(subprocess.run([ARGUS, "list", "--library", a.library, "--photos"], capture_output=True, text=True, check=True).stdout)
     if not a.no_auto:
-        tool(a.library, "auto_edit", {"photo_ids": [p["id"] for p in photos]})
+        ids = [p["id"] for p in photos]
+        seen = json.loads(tool(a.library, "review_selection", {"photo_ids": ids}))
+        tool(a.library, "auto_edit", {"photo_ids": ids, "expected": seen["revisions"]})
     jobs = []
     for ph in photos:
         stem = os.path.splitext(ph["file_name"])[0]

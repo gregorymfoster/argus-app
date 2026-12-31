@@ -12,7 +12,7 @@
 // and Sharpening, which make the render several times dearer). Five drags per Photo per
 // Recipe; prints medians and spread, writes JSON to out/perf/.
 //
-//   node scripts/drag-latency.mjs [--photos 2] [--drags 5] [--label name]
+//   node scripts/drag-latency.mjs [--photos 2] [--drags 5] [--scale 2] [--label name]
 //   (`just drag-latency` builds the CLI first.) Imports the sample RAWs into a temp Library.
 //   ARGUS_BIN=../target/fast/argus    the bridge binary (default shown)
 
@@ -36,6 +36,8 @@ const custom = opt('recipe');
 const sample = custom && JSON.parse(readFileSync(custom, 'utf8'));
 const nPhotos = Number(opt('photos', '2'));
 const nDrags = Number(opt('drags', '5'));
+// 2 is a Retina Mac, where the photo at Fit covers more than the 1536 px view render.
+const scale = Number(opt('scale', '2'));
 const label = opt('label', new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-'));
 const port = Number(opt('port', String(7900 + Math.floor(Math.random() * 90))));
 const bin = process.env.ARGUS_BIN ?? new URL('../../target/fast/argus', import.meta.url).pathname;
@@ -104,7 +106,7 @@ function instrument() {
     const res = await orig(input, init);
     const body = await res.clone().json();
     const img = body?.images?.[0];
-    if (img) w.__drag.renders.set(img, { id: args.photo_id, hue: hueOf(args.recipe), edge: args.long_edge ?? 0, sent, back: performance.now(), cmd: m[1] });
+    if (img && !args.focus) w.__drag.renders.set(img, { id: args.photo_id, hue: hueOf(args.recipe), edge: args.long_edge ?? 0, sent, back: performance.now(), cmd: m[1] });
     return res;
   };
   // A photo <img> whose src became a render: time it once decoded and painted.
@@ -139,7 +141,7 @@ let background;
 
 try {
   browser = engine === 'webkit' ? await webkit.launch() : await chromium.launch(process.env.PW_CHROMIUM ? { executablePath: process.env.PW_CHROMIUM } : {});
-  const ctx = await browser.newContext({ viewport: { width: 1500, height: 1000 }, deviceScaleFactor: 1 });
+  const ctx = await browser.newContext({ viewport: { width: 1500, height: 1000 }, deviceScaleFactor: scale });
   const page = await ctx.newPage();
   await page.addInitScript(instrument);
   for (const [name, global] of Object.entries(RECIPES)) {
@@ -165,8 +167,8 @@ try {
       }
       for (let d = 0; d < nDrags; d++) {
         await page.evaluate(() => {
+          // `renders` stays: a drag that ends where an earlier one did shows that sharp render again.
           window.__drag.values.length = 0;
-          window.__drag.renders.clear();
           window.__drag.moves.length = 0;
           window.__drag.shown.length = 0;
         });
@@ -199,7 +201,8 @@ try {
         const t0 = Date.now();
         for (let i = 1; i <= steps; i++) {
           const t = i / steps;
-          const off = (t < 0.5 ? t * 2 : 2 - t * 2) * span * dir;
+          // Each drag ends a little further along, so its sharp render is a new one.
+          const off = ((t < 0.5 ? t * 2 : 2 - t * 2) * span + t * (d + 1) * 5) * dir;
           await page.mouse.move(x + off + (i % 2 ? 0.5 : 0), y);
           const wait = t0 + i * 16.7 - Date.now();
           if (wait > 0) await new Promise((r) => setTimeout(r, wait));

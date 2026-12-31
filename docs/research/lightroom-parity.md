@@ -45,7 +45,7 @@ This is the one Lightroom move every batch editor uses and Argus doesn't have. T
 
 ### 2. Lens corrections from the camera's own data
 
-Built 2026-10-21 (`engine/src/lens.rs`, `docs/research/lens-corrections.md`): As camera by default, On and Off in Optics.
+Built 2026-10-21 (`engine/src/lens.rs`, `docs/research/lens-corrections.md`): As camera, On and Off in Optics; Off by default since 2026-12-31 (ADR 0023).
 
 Lightroom turns on a lens profile for almost every Photo, and Argus can't use lensfun. There's a licence-free way around it. Sony writes its in-camera distortion, vignetting and chromatic aberration coefficients into every ARW (tags 0x7032, 0x7035 and 0x7037 in the SR2 data; rawler 0.8 already names the tags but its ARW decoder ignores them). Applying those gives the same correction the camera's own JPEG has, which is also what Greg's A7R V JPEGs look like today. This needs a careful read of the public tag documentation (exiftool's Sony tag tables) rather than darktable's GPL code, an Optics "Use camera corrections" switch on by default, and a golden test. Vignetting correction alone should brighten corners on most wide shots, which is "fix the light" for free. The Leica Q3's DNGs may carry the same data as DNG warp and vignette opcodes; that's unchecked.
 

@@ -23,3 +23,7 @@ The install page needs a two-step "Open Anyway" note. The update-signing private
 The argus repo is private, and the updater can't sign in to read a private repo's releases. Releases are therefore published to a separate public repo, gregorymfoster/argus-releases, that holds only binaries. Builds are Apple Silicon only for now; a universal build is a one-flag change if an Intel Mac ever needs it.
 
 Releases are built on Greg's Mac (`scripts/release/local.sh`), not on GitHub's macOS runners: those cost paid Actions minutes on a private repo and Greg wants no billing (2026-10-18). The Actions workflow stays as a manual backup.
+
+## Amendment (2026-12-30): Developer ID
+
+Greg chose a paid Apple Developer ID (2026-12-30), replacing ad-hoc signing. An ad-hoc signature's identity is the exact code hash, so the Keychain treated every release as a new app: Greg was asked for the "Argus Google Drive" item on every open of 0.1.40, and the item's access list held four hashes of older builds and none of the installed one. Signed with his Developer ID, the identity is the bundle ID plus his Team ID, the same for every release, so Always Allow carries over. `local.sh` also signs the bundled helper and notarizes and staples the first-install `.dmg`, which removes the "Open Anyway" step. Without the certificate it warns and falls back to ad-hoc. One-time setup: docs/release.md, "Signing".

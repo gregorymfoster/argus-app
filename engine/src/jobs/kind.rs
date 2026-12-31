@@ -29,13 +29,14 @@ pub enum Kind {
     CheckShoot,
     RenderPreviews,
     CompressOriginals,
+    ConvertEdits,
 }
 
 use Kind::*;
 
 impl Kind {
     /// Every kind, in [`KINDS`] order.
-    pub const ALL: [Kind; 20] = [
+    pub const ALL: [Kind; 21] = [
         ResumeRun,
         DownloadOriginals,
         FreeUpSpace,
@@ -56,6 +57,7 @@ impl Kind {
         CheckShoot,
         RenderPreviews,
         CompressOriginals,
+        ConvertEdits,
     ];
 
     /// The name stored in the `jobs` table and used by the tools.
@@ -81,6 +83,7 @@ impl Kind {
             CheckShoot => "check_shoot",
             RenderPreviews => "render_previews",
             CompressOriginals => "compress_originals",
+            ConvertEdits => "convert_edits",
         }
     }
 
@@ -100,7 +103,7 @@ impl Kind {
             | DenoiseFull => true,
             ResumeRun | DownloadOriginals | FreeUpSpace | SendPhotos | Backup | LearnEdits
             | Analyze | PreEditShoot | DownloadModel | CheckShoot | RenderPreviews
-            | CompressOriginals => false,
+            | CompressOriginals | ConvertEdits => false,
         }
     }
 
@@ -111,7 +114,7 @@ impl Kind {
             ResumeRun | DownloadOriginals | FreeUpSpace | SendPhotos | Backup | LearnEdits
             | RankPresets | TagPhotos | Analyze | PreEditShoot | DownloadModel | Suggest
             | SuggestShoot | MatchHero | CullShoot | CheckShoot | RenderPreviews
-            | CompressOriginals => false,
+            | CompressOriginals | ConvertEdits => false,
         }
     }
 
@@ -122,7 +125,8 @@ impl Kind {
             SuggestShoot | CullShoot | TagPhotos => true,
             ResumeRun | DownloadOriginals | FreeUpSpace | SendPhotos | Backup | LearnEdits
             | RankPresets | Analyze | Denoise | DenoiseFull | PreEditShoot | DownloadModel
-            | Suggest | MatchHero | CheckShoot | RenderPreviews | CompressOriginals => false,
+            | Suggest | MatchHero | CheckShoot | RenderPreviews | CompressOriginals
+            | ConvertEdits => false,
         }
     }
 }
@@ -209,6 +213,7 @@ mod tests {
                 "check_shoot",
                 "render_previews",
                 "compress_originals",
+                "convert_edits",
             ]
         );
         assert_eq!(

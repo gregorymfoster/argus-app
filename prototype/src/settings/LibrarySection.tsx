@@ -26,6 +26,7 @@ import {
 import { Seg } from '../ui/kit';
 import { RemovedSection } from './RemovedSection';
 import { openSettings } from './Settings';
+import { errorText } from '../data/errors';
 
 const SIZES = [
   { value: '1024', label: '1024' },
@@ -56,7 +57,7 @@ export function LibrarySection() {
       setDisk(s);
       setEdge((e) => e ?? s.settings.preview_long_edge);
     } catch (e) {
-      setError(String(e));
+      setError(errorText(e));
     }
   }, []);
   useEffect(() => {
@@ -69,7 +70,7 @@ export function LibrarySection() {
     try {
       await f();
     } catch (e) {
-      setError(String(e instanceof Error ? e.message : e));
+      setError(errorText(e));
     } finally {
       setBusy(null);
     }

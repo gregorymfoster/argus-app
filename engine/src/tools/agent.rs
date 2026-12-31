@@ -56,7 +56,7 @@ pub fn specs() -> Vec<ToolSpec> {
         if requires_review(spec.name) {
             s["properties"]["expected"] = json!({
                 "type":"object","additionalProperties":{"type":"string"},
-                "description":"Revisions from review_selection for affected Photos, including sources."
+                "description":"Revisions from review_selection, sources included."
             });
             require(s, "expected");
             if spec.name == "undo_batch" {
@@ -66,6 +66,10 @@ pub fn specs() -> Vec<ToolSpec> {
         }
         if spec.name == "export_photos" {
             require(s, "expected");
+            s["properties"]["allow_small"] = json!({
+                "type": "boolean",
+                "description": "Only when the person asked for files smaller than their Rule allows (agent_status rules)."
+            });
         }
         if spec.name == "start_run" {
             require(&mut s["properties"]["args"], "expected");
@@ -101,7 +105,26 @@ impl Tools {
                 }
             }
         }
-        self.call(name, args)
+        let mut lib = Library::open(&self.library)?;
+        briefs::check_paused(lib.open_brief()?.as_ref(), name)?;
+        let rules = lib.hold_to_rules()?;
+        let settings = match name {
+            "export_photos" => Some(""),
+            "export_plan" | "inspect_export" | "save_handoff" => Some("/export"),
+            "start_run" => Some("/args/export"),
+            _ => None,
+        };
+        if let Some(settings) = settings.and_then(|at| args.pointer_mut(at)) {
+            let held = rules.hold_export(settings);
+            // Looking at a file that's already there makes no smaller one.
+            if name != "inspect_export" {
+                held?;
+            }
+        }
+        let out = self.run(name, args.clone(), lib, None);
+        // The work is done either way: a line the person misses isn't worth failing it.
+        let _ = Library::open(&self.library).and_then(|lib| briefs::log(&lib, name, &args, &out));
+        out
     }
 }
 
@@ -126,16 +149,17 @@ pub(super) fn reviewed(
     })
 }
 
-pub const VERSION: &str = match option_env!("ARGUS_RELEASE_VERSION") {
-    Some(v) => v,
-    None => concat!(env!("CARGO_PKG_VERSION"), "-dev"),
-};
-
 pub(super) fn status_spec() -> Vec<ToolSpec> {
+    let shoot = json!({"type":"object","additionalProperties":false,"properties":{"shoot_id":{"type":"integer"}}});
     vec![ToolSpec {
+        name:"start_here",
+        description:"Call this before any other Argus tool, in every new conversation. Returns the guide to culling, editing and exporting here (no skill or other prompt is needed), the job the person handed you (brief), their Rules, newest Shoots and the styles they chose before. Include shoot_id for one Shoot's progress too.",
+        input_schema:shoot.clone(),
+        read_only:true,
+    }, ToolSpec {
         name:"agent_status",
-        description:"Check the connected Library, helper version, Queue worker and resumable Runs. Include shoot_id for Picks, remaining edits and handoff status.",
-        input_schema:json!({"type":"object","properties":{"shoot_id":{"type":"integer"}}}),
+        description:"Where the work stands: the brief, Library, helper version, Rules, Queue worker and resumable Runs. Include shoot_id for Picks, progress on them (drafted, inspected, saved, exported), remaining edits, handoff and Picks without a recorded Export (null when Usage is off).",
+        input_schema:shoot,
         read_only:true,
     }, ToolSpec {
         name:"save_handoff",
@@ -222,45 +246,96 @@ impl Tools {
         }
         let a: Status = parse(args)?;
         lib.snapshot(|lib| {
-            let runs = lib.unfinished_runs()?.into_iter().map(|r| json!({
-                "run_id":r.id,"kind":r.kind,"done":r.done,"total":r.total,"status":r.status,"note":r.note
-            })).collect::<Vec<_>>();
-            let queue=lib.queue_summary()?;
-            let mut report=json!({
-                "version":VERSION, "library":lib.root(), "shoots":lib.shoots()?.len(),
-                "worker_present":jobs::worker_present(lib.root()), "queued":queue.queued,
-                "unfinished_runs":runs, "tools":Tools::specs().len(),
-                "preview":{"max_edge":MAX_PREVIEW_EDGE,"compare":true,"detail":true,"export":true}
-            });
-            if let Some(id)=a.shoot_id {
-                let photos=lib.shoot_photos(id)?;
-                let mut picks=0;
-                let mut hand=0;
-                let mut waiting=Vec::new();
-                let mut remaining=Vec::new();
-                let mut applied=0;
-                let drafts=lib.suggestions(None,Some(id),false)?.into_iter()
-                    .filter(|s|s.proposal.is_some()&&s.status=="open")
-                    .map(|s|s.photo_id).collect::<std::collections::BTreeSet<_>>();
-                let mut batches=std::collections::BTreeSet::new();
-                for p in &photos {
-                    if p.verdict != Verdict::Pick {continue;}
-                    picks+=1;
-                    let recipe=lib.read_recipe(p.id)?;
-                    if recipe.is_none() || drafts.contains(&p.id) { remaining.push(p.id); }
-                    match recipe {
-                        None=>waiting.push(p.id),
-                        Some(saved) if saved.author==Author::Person=>hand+=1,
-                        Some(saved)=>{applied+=1; batches.extend(saved.batch_id);},
-                    }
-                }
-                let last=lib.setting(&handoff_key(id))?;
-                let flagged=photos.iter().filter(|p|p.verdict_by.is_some()).count();
-                report["shoot"]=json!({"shoot_id":id,"photos":photos.len(),"picks":picks,"person_edits_on_picks":hand,
-                    "picks_without_recipe":waiting,"ai_edit_batches":batches,"pending_assistant_drafts":drafts.len(),
-                    "remaining_ids":remaining,"flagged_or_reviewed":flagged,"assistant_edits_on_picks":applied,"last_handoff":last});
+            let mut out = report(lib, a.shoot_id)?;
+            if name == "start_here" {
+                out["guide"] = json!(GUIDE);
+                out["shoots"] = json!(newest_shoots(lib)?);
+                out["chosen_before"] = json!(lib.past_choices(CHOICES)?);
             }
-            one(report)
+            one(out)
         })
     }
+}
+
+/// Where Argus stands: the job in hand, the Rules, and one Shoot's edits when asked.
+fn report(lib: &Library, shoot: Option<ShootId>) -> Result<Value> {
+    let runs = lib.unfinished_runs()?.into_iter().map(|r| json!({
+        "run_id":r.id,"kind":r.kind,"done":r.done,"total":r.total,"status":r.status,"note":r.note
+    })).collect::<Vec<_>>();
+    let queue = lib.queue_summary()?;
+    let mut report = json!({
+        "version":crate::VERSION, "library":lib.root(), "shoots":lib.shoots()?.len(),
+        "rules":lib.rules()?, "brief":briefs::for_agent(lib)?, "worker_present":jobs::worker_present(lib.root()), "queued":queue.queued,
+        "unfinished_runs":runs, "last_export":lib.last_export()?, "tools":Tools::specs().len(),
+        "preview":{"max_edge":MAX_PREVIEW_EDGE,"compare":true,"detail":true,"export":true}
+    });
+    if let Some(id) = shoot {
+        let photos = lib.shoot_photos(id)?;
+        let picks = photos
+            .iter()
+            .filter(|p| p.verdict == Verdict::Pick)
+            .map(|p| p.id)
+            .collect::<Vec<_>>();
+        let missing_exports = lib.recorded_exports(id)?.map(|exported| {
+            picks
+                .iter()
+                .copied()
+                .filter(|p| !exported.contains(p))
+                .collect::<Vec<_>>()
+        });
+        let progress = briefs::progress(lib, id, &picks, None)?;
+        let mut by_person = Vec::new();
+        let mut waiting = Vec::new();
+        let mut remaining = Vec::new();
+        let drafts = lib
+            .suggestions(None, Some(id), false)?
+            .into_iter()
+            .filter(|s| s.proposal.is_some() && s.status == "open")
+            .map(|s| s.photo_id)
+            .collect::<std::collections::BTreeSet<_>>();
+        let mut batches = std::collections::BTreeSet::new();
+        for &p in &picks {
+            let recipe = lib.read_recipe(p)?;
+            if recipe.is_none() || drafts.contains(&p) {
+                remaining.push(p);
+            }
+            match recipe {
+                None => waiting.push(p),
+                Some(saved) if saved.author == Author::Person => by_person.push(p),
+                Some(saved) => batches.extend(saved.batch_id),
+            }
+        }
+        let last = lib.setting(&handoff_key(id))?;
+        let flagged = photos.iter().filter(|p| p.verdict_by.is_some()).count();
+        report["shoot"] = json!({"shoot_id":id,"photos":photos.len(),"picks":picks.len(),"edited_by_person":by_person,
+            "picks_without_recipe":waiting,"ai_edit_batches":batches,"pending_assistant_drafts":drafts.len(),
+            "progress":progress,
+            "remaining_ids":remaining,"picks_without_recorded_export":missing_exports,
+            "flagged_or_reviewed":flagged,"assistant_edits_on_picks":progress.saved,"last_handoff":last});
+    }
+    Ok(report)
+}
+
+/// How to edit in Argus, for whichever AI app is driving: the workflow, the taste and the
+/// tools, so connecting Argus is all the person has to do.
+const GUIDE: &str = include_str!("../guide.md");
+/// Shoots and past choices `start_here` lists.
+const SHOOTS: usize = 6;
+const CHOICES: usize = 5;
+
+/// The Shoots someone who says "my latest photos" means, with what's left to do on each.
+fn newest_shoots(lib: &Library) -> Result<Vec<Value>> {
+    let mut shoots = lib.shoots()?;
+    shoots.retain(|s| s.photos > 0);
+    shoots.sort_by(|a, b| b.taken.cmp(&a.taken));
+    let line = |s: &crate::library::Shoot| {
+        let picks = briefs::picks(lib, s.id)?;
+        let p = briefs::progress(lib, s.id, &picks, None)?;
+        Ok(json!({
+            "shoot_id": s.id, "name": s.name, "taken": s.taken, "photos": s.photos,
+            "picks": p.total, "ai_edited": p.saved, "exported": p.exported,
+            "edited_by_person": briefs::edited_by_person(lib, &picks)?.len(),
+        }))
+    };
+    shoots.iter().take(SHOOTS).map(line).collect()
 }

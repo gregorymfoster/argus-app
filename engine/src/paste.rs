@@ -207,11 +207,14 @@ pub fn pasted(
         return Err(Error("choose at least one settings group".into()));
     }
     let src_photo = lib.find_photo(from)?;
-    let src = lib.current_recipe(src_photo.id)?;
+    // Values made for the old rendering don't mix with today's.
+    let current =
+        |p: &crate::library::Photo| crate::convert::today(lib, p, &lib.current_recipe(p.id)?);
+    let src = current(&src_photo)?;
     let mut next = Vec::new();
     for &id in ids.iter().filter(|&&id| id != from) {
         let photo = lib.find_photo(id)?;
-        let own = lib.current_recipe(id)?;
+        let own = current(&photo)?;
         let same_look = src.look == own.look && src_photo.shoot_id == photo.shoot_id;
         let mut r = if same_look || (src.look.is_none() && own.look.is_none()) {
             crate::paste::paste(&src, &own, groups)?

@@ -52,6 +52,9 @@ try {
     'stress-selection': ['?demo=culled&stress=1#/moments/sel/p1,p2'],
     'stress-apply-look': ['?demo=culled&stress=1#/edit/p15', ['Shift+ControlOrMeta+A'], 1500],
     'stress-export': ['?demo=culled&stress=1#/export'],
+    'ask-choose': ['?demo=culled&ai=choose#/ask'],
+    'ask-check': ['?demo=culled&ai=check#/ask'],
+    'ai-working': ['?demo=culled&ai=working#/cull'],
   };
   for (const w of [1024, 1500])
     for (const [name, [path, keys = []]] of Object.entries(STRESS)) {

@@ -6,7 +6,7 @@
 // with handles on the photo (MaskHandles), a Color range by picking colours on it.
 
 import { useEffect, useState } from 'react';
-import { Brush, Circle, Cloud, Eye, Mountain, PersonStanding, Pipette, Rows3, SquaresIntersect, SquaresSubtract, SquaresUnite, SunMedium, Users, Wind, X } from 'lucide-react';
+import { Brush, MousePointerClick, TextCursorInput, Circle, Cloud, Eye, Mountain, PersonStanding, Pipette, Rows3, SquaresIntersect, SquaresSubtract, SquaresUnite, SunMedium, Users, Wind, X } from 'lucide-react';
 import type { LocalAdjust, MaskComponent, MaskOp, MaskRef, NumKey, PersonPart, Photo, Recipe } from '../domain/types';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/menu';
 import type { Picked } from './EditSections';
@@ -18,15 +18,29 @@ import { Section } from './Develop';
 import { Kbd, Slider } from './kit';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
-import type { Def } from './EditPanel';
+import { Select } from '@/components/ui/select';
+import { BLENDS } from '../domain/layers';
+import { WB, type Def } from './EditPanel';
 
 const LOCAL: Def[] = [
   { key: 'exposure', label: 'Exposure', min: -2, max: 2, step: 0.05 },
   { key: 'contrast', label: 'Contrast', min: -100, max: 100 },
   { key: 'highlights', label: 'Highlights', min: -100, max: 100 },
   { key: 'shadows', label: 'Shadows', min: -100, max: 100 },
-  { key: 'temp', label: 'Temp', min: -100, max: 100, track: 'linear-gradient(90deg, #4f7fd6, #b9b9b9 50%, #e0c043)' },
+  WB[0],
   { key: 'saturation', label: 'Saturation', min: -100, max: 100 },
+];
+// Deep mode gives a Layer the rest of Lightroom's local sliders; the engine applies them all.
+const DEEP_EXTRA: Def[] = [
+  { key: 'whites', label: 'Whites', min: -100, max: 100 },
+  { key: 'blacks', label: 'Blacks', min: -100, max: 100 },
+  WB[1],
+  { key: 'vibrance', label: 'Vibrance', min: -100, max: 100 },
+  { key: 'texture', label: 'Texture', min: -100, max: 100 },
+  { key: 'clarity', label: 'Clarity', min: -100, max: 100 },
+  { key: 'dehaze', label: 'Dehaze', min: -100, max: 100 },
+  { key: 'sharpen', label: 'Sharpness', min: 0, max: 150 },
+  { key: 'noise', label: 'Noise', min: 0, max: 100 },
 ];
 const PEOPLE_EXTRA: Def[] = [
   { key: 'skin', label: 'Skin smooth', min: 0, max: 100 },
@@ -65,7 +79,7 @@ const OPS: { op: MaskOp; label: string; icon: typeof Users }[] = [
   { op: 'subtract', label: 'Subtract', icon: SquaresSubtract },
   { op: 'intersect', label: 'Intersect', icon: SquaresIntersect },
 ];
-const KIND_LABEL: Record<string, string> = { subject: 'Subject', sky: 'Sky', background: 'Background', linear: 'Linear', radial: 'Radial', color: 'Color range', luminance: 'Luminance range', hair: 'Hair', faces: 'Faces', skin: 'Skin', person: 'People', brush: 'Brush', gradient: 'Gradient' };
+const KIND_LABEL: Record<string, string> = { select: 'Selection', words: 'Words', subject: 'Subject', sky: 'Sky', background: 'Background', linear: 'Linear', radial: 'Radial', color: 'Color range', luminance: 'Luminance range', hair: 'Hair', faces: 'Faces', skin: 'Skin', person: 'People', brush: 'Brush', gradient: 'Gradient' };
 
 /** A fresh Mask of `kind` with Lightroom-like defaults; a Color range starts at `at`. */
 function shapeOf(kind: PartKind, at?: { x: number; y: number }): MaskRef {
@@ -122,8 +136,8 @@ function usePeople(p: Photo, enabled: boolean): FoundFace[] | null {
 }
 
 let seq = 0;
-const kindIcon = (m: MaskRef) => ({ subject: PersonStanding, sky: Cloud, background: Mountain, faces: Users, person: Users, skin: Users, hair: Wind, brush: Brush, linear: Rows3, gradient: Rows3, radial: Circle, luminance: SunMedium, color: Pipette })[m.kind];
-const AI_KINDS = ['subject', 'sky', 'background', 'faces', 'person', 'skin', 'hair'];
+export const kindIcon = (m: MaskRef) => ({ select: MousePointerClick, words: TextCursorInput, subject: PersonStanding, sky: Cloud, background: Mountain, faces: Users, person: Users, skin: Users, hair: Wind, brush: Brush, linear: Rows3, gradient: Rows3, radial: Circle, luminance: SunMedium, color: Pipette })[m.kind];
+export const AI_KINDS = ['select', 'words', 'subject', 'sky', 'background', 'faces', 'person', 'skin', 'hair'];
 const pct = (v: number) => `${Math.round(v * 100)}`;
 
 interface Props {
@@ -140,9 +154,11 @@ interface Props {
   onPart: (i: number | null) => void;
   /** Ask for a click on the photo (the colour picker). */
   onPick: (label: string, then: (p: Picked) => void) => void;
+  /** In Deep mode the Layers panel lists the Masks, so this panel shows only the selected one. */
+  deep?: boolean;
 }
 
-export function MaskingPanel({ photo: p, recipe, overlay, onOverlay, sel, onSel, brush, onBrush, part, onPart, onPick }: Props) {
+export function MaskingPanel({ photo: p, recipe, overlay, onOverlay, sel, onSel, brush, onBrush, part, onPart, onPick, deep }: Props) {
   const { dispatch } = useLibrary();
   const selected = recipe.local.find((l) => l.id === sel) ?? null;
   const people = usePeople(p, selected?.mask.kind === 'person' || recipe.local.some((l) => l.mask.kind === 'person'));
@@ -186,7 +202,8 @@ export function MaskingPanel({ photo: p, recipe, overlay, onOverlay, sel, onSel,
   const setMask = (l: LocalAdjust, mask: MaskRef) => upsert({ ...l, mask, name: mask.kind === 'person' && l.name === personName(l.mask as typeof mask) ? personName(mask) : l.name }, `${l.name}: changed Mask`);
 
   // People Masks lead with light and warmth, then retouching, as the design has them.
-  const sliders = (l: LocalAdjust) => (l.mask.kind === 'person' || l.mask.kind === 'faces' ? [...LOCAL.filter((d) => ['exposure', 'shadows', 'temp'].includes(d.key)), ...PEOPLE_EXTRA, ...LOCAL.filter((d) => !['exposure', 'shadows', 'temp'].includes(d.key))] : LOCAL);
+  const sliders = (l: LocalAdjust) => [...baseSliders(l), ...(deep ? DEEP_EXTRA : [])];
+  const baseSliders = (l: LocalAdjust) => (l.mask.kind === 'person' || l.mask.kind === 'faces' ? [...LOCAL.filter((d) => ['exposure', 'shadows', 'temp'].includes(d.key)), ...PEOPLE_EXTRA, ...LOCAL.filter((d) => !['exposure', 'shadows', 'temp'].includes(d.key))] : LOCAL);
 
   return (
     <div className="dev-panel" data-testid="masking-panel">
@@ -209,7 +226,7 @@ export function MaskingPanel({ photo: p, recipe, overlay, onOverlay, sel, onSel,
           );
         })}
       </div>
-      <div className="mask-rows" role="listbox" aria-label="Masks">
+      {!deep && <div className="mask-rows" role="listbox" aria-label="Masks">
         {!recipe.local.length && <div className="faint" style={{ fontSize: 12, padding: '4px 0' }}>No Masks yet. Make one above.</div>}
         {recipe.local.map((l, i) => {
           const Icon = kindIcon(l.mask);
@@ -258,7 +275,7 @@ export function MaskingPanel({ photo: p, recipe, overlay, onOverlay, sel, onSel,
             </div>
           );
         })}
-      </div>
+      </div>}
       {selected && (
         <div className="mask-ops" data-testid="mask-ops">
           {OPS.map(({ op, label, icon: OpIcon }) => (
@@ -367,7 +384,20 @@ export function MaskingPanel({ photo: p, recipe, overlay, onOverlay, sel, onSel,
       })()}
       {selected && (
         <Section id="mask-sliders" title={selected.name}>
+          <div className="layer-props" data-testid="layer-props">
+            <Select label="Blend mode" value={selected.blend ?? 'normal'} items={BLENDS.map((b) => ({ value: b.value, label: b.label }))} onValueChange={(v) => upsert({ ...selected, blend: v === 'normal' ? undefined : v }, `${selected.name}: ${BLENDS.find((b) => b.value === v)!.label}`)} />
+          </div>
           <div className="slider-list">
+            <Slider
+              label="Opacity"
+              name="Layer opacity"
+              min={0}
+              max={100}
+              def={100}
+              value={selected.opacity ?? 100}
+              display={`${Math.round(selected.opacity ?? 100)}%`}
+              onChange={(v) => upsert({ ...selected, opacity: v === 100 ? undefined : v }, `${selected.name}: opacity`, 'opacity')}
+            />
             <Slider
               label="Amount"
               name="Mask amount"

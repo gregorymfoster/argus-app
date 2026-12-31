@@ -20,7 +20,7 @@
 //!   face boxes or the sky, where a Photo has enough of them;
 //! - `sensitivity` (with `"sensitivity": true`): how the render moves with each Basic slider
 //!   at the fit (or Auto): the 10 x 10 matrix JᵀJ / blocks, J the change of every 8 x 8 Lab
-//!   block per unit of each slider (FIT order), by central differences. Near the fit the
+//!   block per unit of each slider (engine::fit's order), by central differences. Near the fit the
 //!   squared render error of a slider guess p is about (p - fit)ᵀ M (p - fit), so a model
 //!   can be trained on rendered error instead of slider distance;
 //! - with `save_plain`, the unedited render at Auto's measuring size as `<dir>/<id>.jpg`;
@@ -30,7 +30,7 @@
 //! dE matches `bench/score.py` `distance()` at rot 0: centre-crop to the edit's aspect,
 //! resize to its size, average 8 x 8 blocks, CIELAB dE76.
 
-use argus_engine::edit_head::lab;
+use argus_engine::fit::{blocks, nearest, slot, BLOCK, SLIDERS};
 use argus_engine::recipe::{Adjust, Recipe};
 use argus_engine::{decode, pipeline::Look, Demosaiced, RgbImage};
 use rayon::prelude::*;
@@ -93,11 +93,11 @@ pub struct Job {
     /// point curves).
     #[serde(default)]
     recipes: BTreeMap<String, BTreeMap<String, BTreeMap<String, Value>>>,
-    /// Settings every render starts from (Auto, the fit, the scores' Recipes go on top), as
-    /// `recipes` takes them: e.g. `{"clarity": 20}` to ask how close the best Basic sliders
-    /// get with some Clarity.
+    /// Settings every render starts from (Auto, the fit, the scores' Recipes go on top), as a
+    /// Recipe's `global`: `{"clarity": 20}` asks how close the best Basic sliders get with
+    /// some Clarity, `{"process": 1}` how they did on the rendering before today's.
     #[serde(default)]
-    base: BTreeMap<String, Value>,
+    base: Adjust,
     save_dir: Option<PathBuf>,
     /// Long edge of the saved renders (default: the edit's size, as scored).
     save_edge: Option<usize>,
@@ -112,41 +112,9 @@ struct Case {
     target: PathBuf,
 }
 
-/// Sliders the fit moves: (name, first step, min, max).
-const FIT: &[(&str, f64, f64, f64)] = &[
-    ("exposure", 0.3, -2.0, 2.0),
-    ("contrast", 15.0, -60.0, 60.0),
-    ("highlights", 20.0, -100.0, 100.0),
-    ("shadows", 20.0, -100.0, 100.0),
-    ("whites", 20.0, -100.0, 100.0),
-    ("blacks", 20.0, -100.0, 100.0),
-    ("temp", 8.0, -60.0, 60.0),
-    ("tint", 6.0, -40.0, 40.0),
-    ("vibrance", 15.0, -100.0, 100.0),
-    ("saturation", 15.0, -100.0, 100.0),
-];
-
-fn slot<'a>(a: &'a mut Adjust, k: &str) -> &'a mut f64 {
-    match k {
-        "exposure" => &mut a.exposure,
-        "contrast" => &mut a.contrast,
-        "highlights" => &mut a.highlights,
-        "shadows" => &mut a.shadows,
-        "whites" => &mut a.whites,
-        "blacks" => &mut a.blacks,
-        "temp" => &mut a.temp,
-        "tint" => &mut a.tint,
-        "vibrance" => &mut a.vibrance,
-        "saturation" => &mut a.saturation,
-        _ => unreachable!("{k}"),
-    }
-}
-
 fn get(a: &Adjust, k: &str) -> f64 {
     *slot(&mut a.clone(), k)
 }
-
-const BLOCK: usize = 8;
 
 struct Target {
     w: usize,
@@ -154,30 +122,16 @@ struct Target {
     lab: Vec<[f32; 3]>,
 }
 
-/// 8 x 8 block means (in 8-bit sRGB, as score.py) of `img`, in Lab.
-fn blocks(img: &image::RgbImage) -> Vec<[f32; 3]> {
-    let (w, h) = (img.width() as usize / BLOCK, img.height() as usize / BLOCK);
-    let mut out = Vec::with_capacity(w * h);
-    for by in 0..h {
-        for bx in 0..w {
-            let mut s = [0f32; 3];
-            for y in 0..BLOCK {
-                for x in 0..BLOCK {
-                    let p = img.get_pixel((bx * BLOCK + x) as u32, (by * BLOCK + y) as u32);
-                    for c in 0..3 {
-                        s[c] += p[c] as f32;
-                    }
-                }
-            }
-            let n = (BLOCK * BLOCK) as f32;
-            out.push(lab([s[0] / n, s[1] / n, s[2] / n]));
-        }
-    }
-    out
-}
-
 fn to_image(img: &RgbImage) -> image::RgbImage {
     image::RgbImage::from_raw(img.width as u32, img.height as u32, img.data.clone()).unwrap()
+}
+
+fn from_image(img: image::RgbImage) -> RgbImage {
+    RgbImage {
+        width: img.width() as usize,
+        height: img.height() as usize,
+        data: img.into_raw(),
+    }
 }
 
 /// dE, dL, da, db of `img` against the target, as score.py's distance() at rot 0.
@@ -221,7 +175,7 @@ fn aligned_blocks(img: &RgbImage, t: &Target) -> Vec<[f32; 3]> {
         t.h as u32,
         image::imageops::FilterType::Lanczos3,
     );
-    blocks(&im)
+    blocks(&from_image(im))
 }
 
 /// Per-block weights for the faces and the sky of an Analysis, on the target's block grid
@@ -266,15 +220,16 @@ fn region_weights(a: &argus_engine::masks::Analysis, t: &Target) -> [Option<Vec<
 /// The Adjust an `adjust_json` object describes.
 fn fit_adjust(v: &Value) -> Adjust {
     let mut g = Adjust::default();
-    for (k, ..) in FIT {
-        *slot(&mut g, k) = v[*k].as_f64().unwrap_or(0.0);
+    for (k, ..) in SLIDERS {
+        *slot(&mut g, k) = v[k].as_f64().unwrap_or(0.0);
     }
     g
 }
 
 fn adjust_json(a: &Adjust) -> Value {
     Value::Object(
-        FIT.iter()
+        SLIDERS
+            .iter()
             .map(|(k, ..)| {
                 (
                     (*k).to_string(),
@@ -291,20 +246,16 @@ fn run_case(job: &Job, c: &Case) -> Result<Value, String> {
     let target = Target {
         w: tgt.width() as usize,
         h: tgt.height() as usize,
-        lab: blocks(&tgt),
+        lab: blocks(&from_image(tgt)),
     };
-    let raw = decode(&c.raw).map_err(|x| e(&x))?;
+    let base = Recipe {
+        global: job.base.clone(),
+        ..Recipe::default()
+    };
+    let raw = decode(&c.raw).map_err(|x| e(&x))?.made_for(&base);
     let edge = target.w.max(target.h);
     let d = Demosaiced::new(&raw, edge).ok_or_else(|| e(&"RAW smaller than the edit"))?;
     let small = Demosaiced::new(&raw, argus_engine::auto::MEASURE_EDGE).unwrap();
-    let mut base = Recipe::default();
-    for (k, v) in &job.base {
-        match v.as_f64() {
-            Some(x) => argus_engine::suggest::apply_setting(&mut base, k, x, false),
-            None => base.set_value(k, v, false),
-        }
-        .map_err(|x| e(&x))?;
-    }
     let render = |d: &Demosaiced, a: &Adjust| {
         let r = Recipe {
             global: base.global.plus(a),
@@ -371,30 +322,7 @@ fn run_case(job: &Job, c: &Case) -> Result<Value, String> {
     out["none"] = json!(rnd(score(&Adjust::default())));
     out["auto_dE"] = json!(rnd(score(&auto)));
     if job.fit {
-        let mut x = auto.clone();
-        let mut best = score(&x)[0];
-        for round in 0..5 {
-            let scale = 0.5f64.powi(round);
-            for (k, step, lo, hi) in FIT {
-                let step = step * scale;
-                for sign in [1.0, -1.0] {
-                    loop {
-                        let mut y = x.clone();
-                        let v = (get(&x, k) + sign * step).clamp(*lo, *hi);
-                        if v == get(&x, k) {
-                            break;
-                        }
-                        *slot(&mut y, k) = v;
-                        let s = score(&y)[0];
-                        if s < best - 0.005 {
-                            (x, best) = (y, s);
-                        } else {
-                            break;
-                        }
-                    }
-                }
-            }
-        }
+        let (x, _) = nearest(&auto, |a| score(a)[0]);
         out["fit"] = adjust_json(&x);
         out["fit_dE"] = json!(rnd(score(&x)));
     }
@@ -403,13 +331,13 @@ fn run_case(job: &Job, c: &Case) -> Result<Value, String> {
             Some(_) => fit_adjust(&out["fit"]),
             None => auto.clone(),
         };
-        let cols: Vec<Vec<f32>> = FIT
+        let cols: Vec<Vec<f32>> = SLIDERS
             .iter()
-            .map(|(k, step, lo, hi)| {
+            .map(|(k, step, limit)| {
                 let h = step * 0.25;
                 let side = |sign: f64| {
                     let mut y = at.clone();
-                    let v = (get(&at, k) + sign * h).clamp(*lo, *hi);
+                    let v = (get(&at, k) + sign * h).clamp(-limit, *limit);
                     *slot(&mut y, k) = v;
                     (aligned_blocks(&render(&d, &y), &target), v)
                 };
@@ -507,7 +435,7 @@ fn run_case(job: &Job, c: &Case) -> Result<Value, String> {
         let regions = analysis.as_ref().map(|a| region_weights(a, &target));
         let (mut face_scores, mut sky_scores) = (Map::new(), Map::new());
         for (name, settings) in rs {
-            let mut r = Recipe::default();
+            let mut r = base.clone();
             for (k, v) in settings {
                 match v.as_f64() {
                     Some(x) => argus_engine::suggest::apply_setting(&mut r, k, x, false),

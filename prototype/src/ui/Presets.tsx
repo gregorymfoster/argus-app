@@ -19,6 +19,7 @@ import { Section } from './Develop';
 import { Kbd, Slider, Tip } from './kit';
 import { ProgressBar } from './Progress';
 import { Button } from '@/components/ui/button';
+import { errorText } from '../data/errors';
 
 /** How many Presets the Suggested row shows. */
 const SUGGESTED = 6;
@@ -70,7 +71,7 @@ export function PresetsPanel({ photo, recipe, look, onHover, onSet, onAuto }: Pr
   const remove = (p: Preset) =>
     deletePreset(p.id)
       .then(() => dispatch({ type: 'toast', text: `Deleted the Preset ${p.name}. Photos keep its settings.` }))
-      .catch((e: Error) => dispatch({ type: 'toast', text: e.message }));
+      .catch((e: unknown) => dispatch({ type: 'toast', text: errorText(e) }));
   const mine = (p: Preset) => (
     <ContextMenu key={p.id}>
       <ContextMenuTrigger asChild>{tile(p)}</ContextMenuTrigger>

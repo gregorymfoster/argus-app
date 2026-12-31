@@ -50,7 +50,9 @@ pub fn focus(lib: &mut Library, photo_id: PhotoId, next: &[PhotoId]) -> Result<u
         for flavour in ["fresh", "match"] {
             raised += lib.raise_job(&format!("suggest:{p}:{flavour}"), priority)? as usize;
         }
-        if raised == 0 && take_on_open(lib, p)? {
+        // Reprioritize existing work nearby, never start a new model request
+        // just because the Photo happened to be next in the filmstrip.
+        if raised == 0 && p == photo_id && take_on_open(lib, p)? {
             enqueue(
                 lib,
                 "suggest",
@@ -73,7 +75,11 @@ pub(super) fn on_open_key(shoot: ShootId) -> String {
 /// `photo` was held back from its Shoot's Suggestions pass: take it off the list, so
 /// opening it queues its takes once.
 pub(super) fn take_on_open(lib: &mut Library, photo: PhotoId) -> Result<bool> {
-    let Some(shoot) = lib.photo(photo)?.map(|p| p.shoot_id) else {
+    let Some(shoot) = lib
+        .photo(photo)?
+        .filter(|p| p.verdict != Verdict::Reject)
+        .map(|p| p.shoot_id)
+    else {
         return Ok(false);
     };
     let key = on_open_key(shoot);

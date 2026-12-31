@@ -8,17 +8,27 @@ pub fn resize(src: &[f32], sw: usize, sh: usize, dw: usize, dh: usize) -> Vec<f3
     if (sw, sh) == (dw, dh) {
         return src.to_vec();
     }
+    resize_in(src, (sw, sh), (dw, dh), [0., 0., 1., 1.])
+}
+
+/// As resize, sampling a normalized subrectangle of the original map.
+pub(crate) fn resize_in(
+    src: &[f32],
+    (sw, sh): (usize, usize),
+    (dw, dh): (usize, usize),
+    [left, top, w, h]: [f32; 4],
+) -> Vec<f32> {
     let mut out = vec![0f32; dw * dh];
-    let sx = sw as f32 / dw as f32;
-    let sy = sh as f32 / dh as f32;
+    let sx = sw as f32 * w / dw as f32;
+    let sy = sh as f32 * h / dh as f32;
     out.par_chunks_mut(dw).enumerate().for_each(|(y, row)| {
-        let fy = ((y as f32 + 0.5) * sy - 0.5).clamp(0.0, (sh - 1) as f32);
+        let fy = (top * sh as f32 + (y as f32 + 0.5) * sy - 0.5).clamp(0.0, (sh - 1) as f32);
         let y0 = fy as usize;
         let y1 = (y0 + 1).min(sh - 1);
         let ty = fy - y0 as f32;
         let (r0, r1) = (&src[y0 * sw..(y0 + 1) * sw], &src[y1 * sw..(y1 + 1) * sw]);
         for (x, o) in row.iter_mut().enumerate() {
-            let fx = ((x as f32 + 0.5) * sx - 0.5).clamp(0.0, (sw - 1) as f32);
+            let fx = (left * sw as f32 + (x as f32 + 0.5) * sx - 0.5).clamp(0.0, (sw - 1) as f32);
             let x0 = fx as usize;
             let x1 = (x0 + 1).min(sw - 1);
             let tx = fx - x0 as f32;

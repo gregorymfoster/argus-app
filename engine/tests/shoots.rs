@@ -429,7 +429,7 @@ fn merging_shoots_keeps_every_photo_flag_edit_keyword_and_look() {
             json!({ "shoot_id": walk, "shoot_ids": [beach] }),
         )
         .unwrap_err();
-    assert!(err.0.contains("no Shoot"), "{}", err.0);
+    assert!(err.0.contains("no longer in the Library"), "{}", err.0);
 }
 
 /// An Import paused part way (a quit, a closed lid, its card gone) resumes into its Shoot.

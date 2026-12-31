@@ -6,9 +6,10 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
+import type { Route } from '../router';
 
 /** Whether the person asked the system for less motion. */
-const calm = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+export const calm = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 /**
  * 0 until `value` changes after mount, then a number that grows with each change: use it as a
@@ -61,11 +62,19 @@ function hintMatches(text: string, e: KeyboardEvent) {
  */
 export function useKeyEcho() {
   useEffect(() => {
+    const lit = new Set<HTMLElement>();
     const on = (e: KeyboardEvent) => {
       if (e.repeat || calm()) return;
       const t = e.target as HTMLElement | null;
       if (t && (t.closest('input, textarea, [contenteditable="true"], [role="dialog"]') || t.isContentEditable)) return;
       if (['Meta', 'Shift', 'Alt', 'Control'].includes(e.key)) return;
+      const replay = lit.size > 0;
+      for (const item of lit) item.classList.remove('echo');
+      lit.clear();
+      if (!e.metaKey && !e.ctrlKey && !e.shiftKey) {
+        const mark = document.querySelector<HTMLElement>('.tile.cur[data-mark], .burst-cell.focus[data-mark], .stage[data-mark]')?.dataset.mark;
+        if ((mark === 'pick' && /^[zp]$/i.test(e.key)) || (mark === 'reject' && /^x$/i.test(e.key))) return;
+      }
       for (const kbd of document.querySelectorAll<HTMLElement>(`:is(${HINT_BARS}) kbd.quiet`)) {
         if (!hintMatches(kbd.textContent ?? '', e)) continue;
         const item = kbd.parentElement;
@@ -73,8 +82,8 @@ export function useKeyEcho() {
         const mods = item.textContent ?? '';
         // ⌘Z lights only with ⌘ held, and plain Z never lights ⌘Z.
         if (mods.includes('⌘') !== e.metaKey || mods.includes('⇧') !== e.shiftKey) continue;
-        item.classList.remove('echo');
-        void item.offsetWidth; // restart the animation
+        if (replay) void item.offsetWidth;
+        lit.add(item);
         item.classList.add('echo');
       }
     };
@@ -83,31 +92,52 @@ export function useKeyEcho() {
   }, []);
 }
 
-type VT = { finished: Promise<void> };
+type VT = { finished: Promise<void>; skipTransition(): void };
 type StartVT = (cb: () => Promise<void> | void) => VT;
 
 /** Screens a photo grows into from the grid, and shrinks back out of. */
 const ZOOMS = new Set(['cull>loupe', 'loupe>cull', 'cull>edit', 'edit>cull']);
 
-/**
- * Swap screens with the open photo flying between its grid tile and the Loupe or Edit stage
- * (a same-document View Transition, in Safari 18 and Chromium; elsewhere the plain swap).
- * Only between the grid and one photo: moving from photo to photo never animates, since
- * nothing moves over the photo while the person judges it.
- */
-export function routeSwap(from: string, to: string, apply: () => void) {
+let active: VT | undefined;
+
+function visiblePhoto(route: Route, id: string) {
+  const grid = route.name === 'cull';
+  const el = document.querySelector<HTMLElement>(grid ? '.grid-v .tile.cur .ph > .photo' : '.stage-fit > .photo');
+  if (!el || el.dataset.photoId !== id) return null;
+  const frame = el.getBoundingClientRect();
+  const bounds = el.closest(grid ? '.grid-v' : '.stage')?.getBoundingClientRect();
+  return bounds && frame.width && frame.height && frame.bottom > bounds.top && frame.top < bounds.bottom && frame.right > bounds.left && frame.left < bounds.right ? el : null;
+}
+
+/** Only fly a matching visible pair. A second gesture cuts the transition short. */
+export function routeSwap(from: Route, to: Route, apply: () => void) {
   const start = (document as Document & { startViewTransition?: StartVT }).startViewTransition?.bind(document);
-  if (!start || calm() || !ZOOMS.has(`${from}>${to}`) || document.hidden) return apply();
-  document.documentElement.dataset.zoom = to === 'cull' ? 'out' : 'in';
+  active?.skipTransition();
+  if (!start || calm() || !ZOOMS.has(`${from.name}>${to.name}`) || document.hidden) return apply();
+  const photo = from.name === 'cull' ? to : from;
+  if (!('id' in photo) || !photo.id) return apply();
+  const id = photo.id;
+  if (!visiblePhoto(from, id)) return apply();
+  document.documentElement.dataset.zoom = to.name === 'cull' ? 'out' : 'in';
   const vt = start(async () => {
     flushSync(apply);
-    // Wait a beat for the photo it lands on to decode, so it doesn't fly into a grey box.
-    const img = document.querySelector<HTMLImageElement>(to === 'cull' ? '.grid-v .tile.cur img' : '.stage-fit img');
+    const dest = visiblePhoto(to, id);
+    if (!dest) return vt.skipTransition();
+    const img = dest.querySelector('img');
     if (img && !img.complete) await Promise.race([img.decode().catch(() => undefined), new Promise((r) => setTimeout(r, 120))]);
+    if (!img?.naturalWidth || !visiblePhoto(to, id)) vt.skipTransition();
   });
-  // A transition cut short by the next one (two keys in quick succession) is fine: the swap still happened.
+  active = vt;
+  const cut = () => vt.skipTransition();
+  const events = ['keydown', 'pointerdown', 'wheel'];
+  events.forEach((name) => window.addEventListener(name, cut, true));
   const vtp = vt as VT & { ready?: Promise<void>; updateCallbackDone?: Promise<void> };
   vtp.ready?.catch(() => undefined);
   vtp.updateCallbackDone?.catch(() => undefined);
-  void vt.finished.catch(() => undefined).finally(() => delete document.documentElement.dataset.zoom);
+  void vt.finished.catch(() => undefined).finally(() => {
+    events.forEach((name) => window.removeEventListener(name, cut, true));
+    if (active !== vt) return;
+    active = undefined;
+    delete document.documentElement.dataset.zoom;
+  });
 }

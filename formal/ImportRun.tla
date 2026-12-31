@@ -112,7 +112,7 @@ Insert ==
     /\ pc' = "next" /\ i' = i + 1
     /\ UNCHANGED <<copy, tmp, slotOf, failed, up, crashes, finished>>
 
-(* The periodic commit (FLUSH_EVERY), any time between steps. *)
+(* A batch's commit, any time between steps. *)
 Commit ==
     /\ up /\ \E f \in Files : row[f] = "pending"
     /\ row' = [f \in Files |-> IF row[f] = "pending" THEN "saved" ELSE row[f]]

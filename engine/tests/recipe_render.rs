@@ -97,6 +97,35 @@ fn recipe_exposure_brightens_a_raw_render() {
     assert!(cool[2] - cool[0] > base[2] - base[0] + 5.0);
 }
 
+/// A Recipe's values only mean something on the rendering they were made for, so a mark for
+/// the old one draws it as it was, and the two never share a cached image.
+#[test]
+fn a_recipe_made_on_the_old_rendering_keeps_it() {
+    let raw_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/raw/DSC04949.ARW");
+    if !raw_path.exists() {
+        eprintln!("recipe_render: {} missing, skipping", raw_path.display());
+        return;
+    }
+    let old = recipe(json!({ "process": 1, "shadows": 40.0 }));
+    let new = recipe(json!({ "shadows": 40.0 }));
+    assert_eq!(old.to_value()["global"]["process"], 1, "the mark is saved");
+    let draw = |r: &Recipe| {
+        develop(
+            &decode(&raw_path).unwrap().made_for(r),
+            &DevelopOptions {
+                long_edge: Some(256),
+                recipe: r.clone(),
+                ..Default::default()
+            },
+        )
+        .data
+    };
+    assert!(draw(&old) != draw(&new));
+    // A Look or a move on top of old values leaves them old.
+    let more = Recipe::default().global.plus(&old.global).plus(&new.global);
+    assert_eq!(more.process, Some(1));
+}
+
 /// The Edit screen's Drag preview shrinks the cached 1536 px image instead of decoding the
 /// RAW again: it must look like a 768 px render made from the RAW, with effects sized alike.
 #[test]

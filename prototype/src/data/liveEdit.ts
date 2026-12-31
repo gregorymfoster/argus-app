@@ -5,7 +5,9 @@
 import { emptyRecipe } from '../domain/render';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { call } from './backend';
+import { LIVE } from './live';
 import { photoFacts } from './facts';
+import { usePoll } from './poll';
 import type { MaskRef, Recipe } from '../domain/types';
 
 /** Long edge of edit renders; the engine caps it at 1536. */
@@ -14,6 +16,8 @@ const EDGE = 1536;
 interface Rendered {
   images: string[];
   to_original?: number[];
+  denoise?: { state: string };
+  tile?: Omit<DetailTile, 'url'>;
 }
 
 // Update the base only when the caller adopts the corresponding Recipe.
@@ -173,6 +177,17 @@ async function toAlpha(jpeg: string): Promise<string> {
 
 const maskCache = new Map<string, Promise<string>>();
 
+/**
+ * Throws a sentence when `text` names nothing Argus can select on this Photo: the engine's
+ * (which words work without Deep mode's models), or, with them, that it found none here.
+ * Demo Photos take any words.
+ */
+export async function checkWords(photoId: string, text: string): Promise<void> {
+  if (!LIVE) return;
+  const r = await call<Rendered & { coverage?: number }>('view_mask', { photo_id: Number(photoId), mask: { kind: 'words', text }, long_edge: MASK_EDGE, as: 'weights' });
+  if ((r.coverage ?? 1) < 0.0005) throw new Error(`Found no ${text.replace(/^(the|a|an) /i, '')} in this photo.`);
+}
+
 /** The engine's own Mask (view_mask weights) for one Photo, cached by its description. */
 function engineMask(photoId: string, mask: MaskRef, recipe: string, stamp: number): Promise<string> {
   const key = `${photoId}:${stamp}:${recipe}:${JSON.stringify(mask)}`;
@@ -196,12 +211,13 @@ export function useEngineMasks(photoId: string, draft: Recipe, enabled: boolean)
   // Range masks see the toned image before local adjustments. Geometry and
   // tone must both come from the displayed draft, even before a save lands.
   const recipe = JSON.stringify({ ...draft, local: [] });
-  const json = JSON.stringify(draft.local.map(l => [l.id, l.mask]));
+  const json = JSON.stringify(draft.local.filter(l => l.mask.kind !== 'radial' || l.mask.components?.length).map(l => [l.id, l.mask]));
   const key = JSON.stringify([photoId, stamp, recipe, json]);
   useEffect(() => {
     if (!enabled) return;
     let on = true;
     const list = JSON.parse(json) as [string, MaskRef][];
+    if (!list.length) return;
     const timer = window.setTimeout(() => {
       void Promise.all(list.map(([id, m]) => engineMask(photoId, m, recipe, stamp).then(url => [id, url] as const, () => null))).then(got => {
         if (on) setOut({ key, masks: Object.fromEntries(got.filter(g => g !== null)) });
@@ -227,43 +243,106 @@ export function findFaces(photoId: string): Promise<FoundFace[]> {
 
 /** Sizes a zoomed view asks for, so panning and small zoom changes reuse one render. */
 const DETAIL_EDGES = [3072, 6144];
-const detailCache = new Map<string, Promise<string>>();
+export interface DetailTile {
+  url: string;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  frame_width: number;
+  frame_height: number;
+}
 
-/**
- * The sharp render for a zoomed Loupe or Edit view: once the view needs more pixels than
- * `have` (the long edge of what's on screen), render the Photo at that size, up to the
- * original's full size (`render_detail`), after the zoom settles. `recipe` null renders the
- * saved Recipe. Null while not needed, or while the render for the current Recipe is out.
- */
-export function useDetailRender(photoId: string, recipe: Recipe | null, need: number, have: number, natural: number, enabled: boolean) {
-  const [out, setOut] = useState<{ key: string; photoId: string; json: string; url: string } | null>(null);
+interface Detail { url: string; state?: string }
+const detailCache = new Map<string, Promise<Detail>>();
+
+async function decoded(r: Rendered): Promise<Detail> {
+  const img = new Image();
+  img.src = r.images[0];
+  await img.decode();
+  return { url: r.images[0], state: r.denoise?.state };
+}
+
+/** Ask for a small, native-pixel patch at the zoom anchor first. The settled
+ * frame always runs, including for Recipes that require the entire image. */
+export function useDetailRender(photoId: string, recipe: Recipe | null, need: number, have: number, natural: number, enabled: boolean, zoom?: { focus: { x: number; y: number } }) {
+  const [out, setOut] = useState<(Detail & { key: string }) | null>(null);
+  const [patch, setPatch] = useState<(DetailTile & { key: string }) | null>(null);
+  const [error, setError] = useState('');
   const json = recipe ? JSON.stringify(recipe) : '';
   const stamp = useBaseStamp();
   const edge = need > have * 1.05 ? Math.min(natural, DETAIL_EDGES.find((e) => e >= need) ?? natural) : 0;
-  const key = edge > have ? `${photoId}|${edge}|${stamp}|${json}` : '';
+  const key = enabled && edge > have ? `${photoId}|${edge}|${stamp}|${json}` : '';
   useEffect(() => {
-    if (!enabled || !key) return;
+    if (!key) return;
     let live = true;
-    const t = setTimeout(() => {
+    let retry: ReturnType<typeof setTimeout>;
+    setError('');
+    const args = { photo_id: Number(photoId), long_edge: edge, ...(json && { recipe: JSON.parse(json) }) };
+    const tile = setTimeout(() => {
+      if (!zoom || edge < natural || detailCache.has(key)) return;
+      void call<Rendered>('render_detail', { ...args, focus: zoom.focus }).then(async (r) => {
+        if (!live || !r.tile) return;
+        const { url } = await decoded(r);
+        if (live) setPatch({ key, ...r.tile, url });
+      }).catch(() => {}); // The full frame can still succeed.
+    }, 65);
+    const settle = (attempt: number) => {
       let p = detailCache.get(key);
       if (!p) {
-        const args: Record<string, unknown> = { photo_id: Number(photoId), long_edge: edge };
-        if (recipe) args.recipe = JSON.parse(json);
-        p = call<Rendered>('render_detail', args).then((r) => r.images[0]);
-        p.catch(() => detailCache.delete(key));
+        p = call<Rendered>('render_detail', args).then(decoded);
+        const entry = p;
+        p.catch(() => { if (detailCache.get(key) === entry) detailCache.delete(key); });
         detailCache.set(key, p);
-        // Full-size JPEGs are big: keep the last few.
         while (detailCache.size > 4) detailCache.delete(detailCache.keys().next().value!);
       }
-      p.then((url) => live && setOut({ key, photoId, json, url })).catch((e) => console.error('render_detail failed', e));
-    }, 220);
+      p.then((result) => { if (live) setOut({ key, ...result }); }).catch(() => {
+        if (!live) return;
+        if (!attempt) retry = setTimeout(() => settle(1), 700);
+        else setError(key);
+      });
+    };
+    const timer = setTimeout(() => settle(0), detailCache.has(key) ? 0 : 220);
     return () => {
       live = false;
-      clearTimeout(t);
+      clearTimeout(tile);
+      clearTimeout(timer);
+      clearTimeout(retry);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, enabled]);
-  // A bigger render than needed is still sharp; one for an older Recipe is not shown.
-  const ok = out && key && out.json === json && out.photoId === photoId;
-  return { url: ok ? out!.url : null, loading: Boolean(enabled && key && out?.key !== key) };
+  }, [key, edge, json, natural, photoId, zoom]);
+  const shown = key && out?.key === key ? out : null;
+  const failed = !!key && error === key && !shown;
+  const state = shown?.state;
+  // Loupe reads the saved Recipe and has no Edit panel polling Denoise.
+  const waiting = !recipe && (state === 'view' || state === 'pending' || (state === 'half' && need > natural / 2));
+  const available = usePoll<{ ready: boolean; half: boolean; full: boolean }>(waiting ? 'denoise_status' : null, { photo_id: Number(photoId) }, 1000);
+  useEffect(() => {
+    if (!waiting || !available) return;
+    if (available.full || (available.half && state !== 'half') || (available.ready && state === 'pending')) baseChanged();
+  }, [waiting, available, state]);
+  return {
+    url: shown?.url ?? null, state, failed, loading: !!key && !shown && !failed,
+    draft: !!key && (!shown || state === 'pending' || state === 'view' || (state === 'half' && need > natural / 2)),
+    tile: !shown && key && patch?.key === key ? patch : null,
+  };
+}
+
+/** What Match layer did on one Photo: its new Recipe, and whether the Mask found nothing there. */
+export interface Matched {
+  recipe: Recipe;
+  missed: boolean;
+}
+
+/**
+ * One Photo of Match layer (`match_layer`, dry run): the Layer copied from `fromId` onto
+ * `toId` with its Exposure and Temp solved so it lands the same. The demo copies it as is.
+ */
+export async function matchLayer(fromId: string, from: Recipe, localId: string, toId: string, to: Recipe): Promise<Matched> {
+  if (!LIVE) {
+    const layer = from.local.find((l) => l.id === localId);
+    if (!layer) throw new Error('That Layer is gone.');
+    return { recipe: { ...to, local: [...to.local.filter((l) => l.id !== localId), layer] }, missed: false };
+  }
+  const out = await call<{ recipes: Record<string, Recipe>; photos: Record<string, { missed?: boolean }> }>('match_layer', { from_photo: Number(fromId), recipe: from, local_id: localId, photo_ids: [Number(toId)], dry_run: true });
+  return { recipe: { ...emptyRecipe(), ...out.recipes[toId] }, missed: Boolean(out.photos[toId]?.missed) };
 }

@@ -18,7 +18,8 @@ const FRAMES = [
   ['2024-11-01_DSC07697.jpg', 'A1_room.jpg'],
   ['2024-06-04_DSC04396.jpg', 'A2_panel.jpg'],
   ['2026-06-13_DSC06956.jpg', 'A3_lobby.jpg'],
-  ['2025-12-28_DSC04634.jpg', 'A4_park.jpg'],
+  // The one Edit opens: 2048 px, so a 2x screen can show more than the view render has.
+  ['../greg-hd/2025-12-28_DSC04634.jpg', 'A4_park.jpg'],
   ['2024-06-04_DSC04427.jpg', 'A5_cropped.jpg'],
 ];
 const library = benchLibrary('framing', '2026-11-01_Framing', FRAMES);
@@ -44,6 +45,10 @@ try {
   p.on('pageerror', (e) => failures.push(`page error: ${e.message}`));
   await p.goto(`http://localhost:5201/?library=live#/edit/${id('A4_park.jpg')}`);
   await p.getByTestId('framing-open').waitFor({ timeout: 30000 });
+  // On this 2x screen the photo at Fit covers more than the 1536 px view render, so a sharper one
+  // replaces it (Edit was soft on every Retina screen until 2026-12-30).
+  const sharp = () => [...document.querySelectorAll('.stage-fit img')].some((i) => Math.max(i.naturalWidth, i.naturalHeight) > 1536 && i.src.startsWith('data:'));
+  check(await p.waitForFunction(sharp, null, { timeout: 20000 }).then(() => true, () => false), 'Edit at Fit gets a render as sharp as the screen');
   await p.keyboard.press('Alt+Control+r').catch(() => {});
   if (!(await p.getByTestId('framing').isVisible().catch(() => false))) await p.getByTestId('framing-open').click();
   await p.getByTestId('framing').waitFor({ timeout: 10000 });

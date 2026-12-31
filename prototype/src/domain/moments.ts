@@ -97,3 +97,29 @@ export function pages<T>(ids: T[], size: number): T[][] {
   const n = Math.max(1, Math.ceil(ids.length / Math.max(1, size)));
   return Array.from({ length: n }, (_, i) => ids.slice(Math.round((i * ids.length) / n), Math.round(((i + 1) * ids.length) / n)));
 }
+
+/** Five frames in capture order, including the last decision. Spread the other
+ * slots over different moments before filling from the same burst. */
+export function finishIds(list: Moment[], keepers: MomentPhoto[], last?: string): string[] {
+  const ids = keepers.map((p) => p.id);
+  if (ids.length <= 5) return ids;
+  const pool = new Set(ids);
+  const anchor = last && pool.has(last) ? last : ids[ids.length - 1];
+  const chosen = new Set([anchor]);
+  const spread = (candidates: string[]) => {
+    const slots = Math.min(5 - chosen.size, candidates.length);
+    for (let i = 0; i < slots; i++) {
+      const fraction = slots === 1 ? 0.5 : i / (slots - 1);
+      chosen.add(candidates[Math.round(fraction * (candidates.length - 1))]);
+    }
+  };
+  const others: string[] = [];
+  for (const m of list) {
+    if (m.photoIds.includes(anchor)) continue;
+    const id = m.photoIds.find((id) => pool.has(id));
+    if (id) others.push(id);
+  }
+  spread(others);
+  if (chosen.size < 5) spread(ids.filter((id) => !chosen.has(id)));
+  return ids.filter((id) => chosen.has(id));
+}

@@ -24,6 +24,8 @@ pub struct ImportOptions {
     /// For RAW+JPEG frames, import the RAW and skip the camera's JPEG. By default the
     /// JPEG is kept with its RAW as one Photo (Greg, 2026-10-18).
     pub raw_only: bool,
+    /// Open each chosen file as its own Photo, without looking for companions.
+    pub individual: bool,
     /// Copy each original into the Library's `originals/<date>_<shoot>/` folder, verified
     /// by hash, instead of reading it where it is. A Card is removable, so Card imports
     /// copy (ADR 0011); the tool layer picks that default with [`super::is_on_card`].
@@ -54,6 +56,7 @@ impl Default for ImportOptions {
             shoot_name: None,
             files: None,
             raw_only: false,
+            individual: false,
             copy: false,
             preview_long_edge: None,
             camera_previews: true,
@@ -86,6 +89,9 @@ pub struct ImportReport {
     pub found: usize,
     pub imported: usize,
     pub duplicates: usize,
+    /// Open Photos needs existing Photos as well as the ones just added.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub photo_ids: Vec<super::PhotoId>,
     /// Where the originals were copied to (relative to the Library), when they were.
     pub copied_to: Option<String>,
     pub failed: Vec<ImportFailure>,
@@ -140,6 +146,25 @@ enum Outcome {
 /// card read inside the transaction, even if no Photos have arrived yet.
 const MAX_BATCH: usize = 16;
 
+/// How long the writer stays free between two batches that aren't full: one display frame.
+const GATHER: std::time::Duration = std::time::Duration::from_millis(16);
+
+/// `first` and whatever else arrives within [`GATHER`], at most [`MAX_BATCH`]. A stream of
+/// small JPEGs would otherwise keep taking the writer back for one FULL sync per Photo, and
+/// the person's flags and edits would wait behind it.
+fn gather<T>(recv: &mpsc::Receiver<T>, first: T) -> Vec<T> {
+    let mut ready = vec![first];
+    let until = Instant::now() + GATHER;
+    while ready.len() < MAX_BATCH {
+        let left = until.saturating_duration_since(Instant::now());
+        let Ok(item) = recv.recv_timeout(left) else {
+            break;
+        };
+        ready.push(item);
+    }
+    ready
+}
+
 fn ms(t: Instant) -> f64 {
     (t.elapsed().as_secs_f64() * 10_000.0).round() / 10.0
 }
@@ -156,7 +181,12 @@ pub(super) fn run(lib: &mut Library, folder: &Path, opts: &ImportOptions) -> Res
                 let f = f
                     .canonicalize()
                     .map_err(|e| Error(format!("{}: {e}", f.display())))?;
-                if !f.starts_with(&folder) || kind_of(&f).is_none() {
+                let kind = if opts.individual {
+                    open_kind(&f)
+                } else {
+                    kind_of(&f)
+                };
+                if !f.starts_with(&folder) || kind.is_none() {
                     return Err(Error(format!(
                         "{} is not a photo in {}",
                         f.display(),
@@ -170,7 +200,11 @@ pub(super) fn run(lib: &mut Library, folder: &Path, opts: &ImportOptions) -> Res
         }
         None => walk(&folder, &mut files)?,
     }
-    let files = frames(files, opts.raw_only);
+    let files = if opts.individual {
+        files.into_iter().map(|p| (p, None)).collect()
+    } else {
+        frames(files, opts.raw_only)
+    };
     let task = crate::progress::Task::start("import", "Importing", files.len());
     let scan_ms = ms(t0);
 
@@ -236,6 +270,7 @@ pub(super) fn run(lib: &mut Library, folder: &Path, opts: &ImportOptions) -> Res
         camera_previews: opts.camera_previews,
         copy_dir: copy_dir.clone(),
         seen: Mutex::new(known),
+        opened: opts.individual.then(Mutex::default),
     };
 
     let t1 = Instant::now();
@@ -299,22 +334,13 @@ pub(super) fn run(lib: &mut Library, folder: &Path, opts: &ImportOptions) -> Res
             });
         }
         drop(send);
-        // Publish the first frame immediately. Then coalesce arrivals outside
-        // SQLite for at most one display frame. A stream of small JPEGs would
-        // otherwise keep taking the writer back for one FULL sync per Photo.
+        // Publish the first frame immediately, then in batches gathered outside SQLite.
         while let Ok(first) = recv.recv() {
-            let mut ready = vec![first];
-            if imported > 0 {
-                let until = Instant::now() + std::time::Duration::from_millis(16);
-                while ready.len() < MAX_BATCH {
-                    let Ok(item) =
-                        recv.recv_timeout(until.saturating_duration_since(Instant::now()))
-                    else {
-                        break;
-                    };
-                    ready.push(item);
-                }
-            }
+            let ready = if imported > 0 {
+                gather(&recv, first)
+            } else {
+                vec![first]
+            };
             let tx = db.unchecked_transaction().map_err(db_err)?;
             for outcome in ready {
                 task.tick();
@@ -443,7 +469,30 @@ pub(super) fn run(lib: &mut Library, folder: &Path, opts: &ImportOptions) -> Res
         copied_to = lib.rename_shoot(shoot_id, &shoot_name)?.originals;
     }
 
+    // Resolve by content after all workers commit. Two paths may have the same
+    // bytes, and the worker that sees the duplicate can finish first.
+    let mut photo_ids = Vec::new();
+    if let Some(opened) = ctx.opened {
+        use rusqlite::OptionalExtension;
+        let mut find = lib
+            .db
+            .prepare("SELECT id FROM photos WHERE hash = ?1")
+            .map_err(db_err)?;
+        let mut seen = HashSet::new();
+        for hash in opened.into_inner().unwrap().into_values() {
+            if seen.insert(hash.clone()) {
+                if let Some(id) = find
+                    .query_row([hash], |row| row.get(0))
+                    .optional()
+                    .map_err(db_err)?
+                {
+                    photo_ids.push(id);
+                }
+            }
+        }
+    }
     Ok(ImportReport {
+        photo_ids,
         shoot_id: (imported + already > 0).then_some(shoot_id),
         shoot_name,
         found: files.len(),
@@ -529,6 +578,16 @@ pub(super) fn sibling_jpeg(raw: &Path) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// Open also accepts finished images that don't belong in a Card scan.
+pub(crate) fn open_kind(p: &Path) -> Option<&'static str> {
+    match p.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "png" => Some("png"),
+        "tif" | "tiff" => Some("tiff"),
+        "heic" | "heif" if cfg!(target_os = "macos") => Some("heic"),
+        _ => kind_of(p),
+    }
+}
+
 pub(super) fn kind_of(p: &Path) -> Option<&'static str> {
     let ext = p.extension()?.to_str()?.to_ascii_lowercase();
     if RAW_EXTENSIONS.contains(&ext.as_str()) {
@@ -548,6 +607,7 @@ struct Ctx {
     camera_previews: bool,
     copy_dir: Option<PathBuf>,
     seen: Mutex<HashSet<String>>,
+    opened: Option<Mutex<std::collections::BTreeMap<PathBuf, String>>>,
 }
 
 /// The earliest capture time among `files` (EXIF, else the file's date), which dates a
@@ -619,9 +679,12 @@ fn process(path: &Path, jpeg: Option<&Path>, ctx: &Ctx) -> Outcome {
 }
 
 fn try_process(path: &Path, jpeg: Option<&Path>, ctx: &Ctx) -> Result<Option<Item>> {
-    let kind = kind_of(path).expect("walk only yields known kinds");
+    let kind = open_kind(path).expect("walk only yields known kinds");
     let data = std::fs::read(path).map_err(|e| Error(format!("read: {e}")))?;
     let hash = blake3::hash(&data).to_hex().to_string();
+    if let Some(opened) = &ctx.opened {
+        opened.lock().unwrap().insert(path.to_owned(), hash.clone());
+    }
     if !ctx.seen.lock().unwrap().insert(hash.clone()) {
         return Ok(None);
     }
@@ -886,7 +949,7 @@ pub(super) fn write_preview(
         );
         (img.data, img.width, img.height, width as u32, height as u32)
     } else {
-        let img = upright_jpeg(data, Exif::read(data).orientation)?;
+        let img = upright_rgb(path, data)?;
         let (width, height) = (img.width(), img.height());
         let edge = long_edge as u32;
         let img = if width.max(height) > edge {
@@ -915,10 +978,41 @@ fn write_jpeg(rgb: &[u8], w: usize, h: usize, quality: u8, out: &Path) -> Result
     Ok(())
 }
 
-/// Decode a JPEG and rotate it upright by its EXIF orientation.
-fn upright_jpeg(data: &[u8], orientation: u32) -> Result<image::DynamicImage> {
-    let img = image::load_from_memory_with_format(data, image::ImageFormat::Jpeg)
-        .map_err(|e| Error(format!("jpeg decode: {e}")))?;
+pub(crate) fn decode_rgb(bytes: &[u8], heic: bool) -> Result<image::DynamicImage> {
+    if heic && cfg!(target_os = "macos") {
+        // sips is the same system codec used in export::heic. Work on a private
+        // copy of the input bytes, never the original file.
+        let convert = || -> std::io::Result<_> {
+            let dir = tempfile::tempdir()?;
+            let input = dir.path().join("verified.heic");
+            let output = dir.path().join("proof.tiff");
+            std::fs::write(&input, bytes)?;
+            let result = std::process::Command::new("/usr/bin/sips")
+                .args([
+                    "-m",
+                    "/System/Library/ColorSync/Profiles/sRGB Profile.icc",
+                    "-s",
+                    "format",
+                    "tiff",
+                ])
+                .arg(input)
+                .arg("--out")
+                .arg(&output)
+                .output()?;
+            if !result.status.success() {
+                return Err(std::io::Error::other("HEIC conversion failed"));
+            }
+            std::fs::read(output)
+        };
+        let tiff = convert().map_err(|e| Error(format!("Read HEIC: {e}")))?;
+        return image::load_from_memory(&tiff).map_err(|e| Error(format!("Read HEIC: {e}")));
+    }
+    image::load_from_memory(bytes).map_err(|e| Error(format!("Read image: {e}")))
+}
+
+fn upright_rgb(path: &Path, data: &[u8]) -> Result<image::DynamicImage> {
+    let img = decode_rgb(data, open_kind(path) == Some("heic"))?;
+    let orientation = Exif::read(data).orientation;
     Ok(match orientation {
         6 => img.rotate90(),
         3 => img.rotate180(),
@@ -927,10 +1021,10 @@ fn upright_jpeg(data: &[u8], orientation: u32) -> Result<image::DynamicImage> {
     })
 }
 
-/// Read a JPEG original upright, as import sees it.
-pub(crate) fn read_jpeg_upright(path: &Path) -> Result<image::DynamicImage> {
+/// Read a rendered original upright, as import sees it.
+pub(crate) fn read_rgb_upright(path: &Path) -> Result<image::DynamicImage> {
     let data = std::fs::read(path).map_err(|e| Error(format!("read {}: {e}", path.display())))?;
-    upright_jpeg(&data, Exif::read(&data).orientation)
+    upright_rgb(path, &data)
 }
 
 #[derive(Default)]
@@ -1001,4 +1095,23 @@ impl Exif {
 
 fn is_zero(n: &usize) -> bool {
     *n == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only a lower bound on time, so a busy machine can't fail it.
+    #[test]
+    fn a_batch_is_bounded_and_leaves_the_writer_free_before_it() {
+        let (send, recv) = mpsc::channel();
+        for n in 1..20 {
+            send.send(n).unwrap();
+        }
+        assert_eq!(gather(&recv, 0), (0..16).collect::<Vec<_>>());
+        let started = Instant::now();
+        let first = recv.recv().unwrap();
+        assert_eq!(gather(&recv, first), (16..20).collect::<Vec<_>>());
+        assert!(started.elapsed() >= GATHER);
+    }
 }

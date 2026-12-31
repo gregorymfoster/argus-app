@@ -1,12 +1,12 @@
 // Lightroom-style flags: a Pick flag and a Reject cross. Flags stick: Pick on a Picked Photo keeps
 // it Picked (Greg, 2026-11-01); U or Unflagged clears.
 
-import type { ReactNode } from 'react';
+import { useLayoutEffect, useRef, type ReactNode } from 'react';
 import { CircleSlash, Flag, Trash2, X } from 'lucide-react';
+import { calm } from './motion';
 import type { Verdict } from '../domain/types';
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from '@/components/ui/menu';
 import { MenuKeys, Tip, VERDICT_LABEL } from './kit';
-import { useChanged } from './motion';
 
 export function FlagButtons({ v, onSet, size = 'sm' }: { v: Verdict | null; onSet: (v: Verdict) => void; size?: 'sm' | 'lg' }) {
   const icon = size === 'lg' ? 16 : 13;
@@ -35,13 +35,33 @@ export function FlagButtons({ v, onSet, size = 'sm' }: { v: Verdict | null; onSe
   );
 }
 
-/** The corner chip: blue Pick, red Reject, nothing when Unflagged. It stamps on when the flag
- * changes while it's on screen (not when a scrolled-in tile mounts). */
+/** Stamp only the mark left visible after auto-advance. A second React render
+ * of the whole tile for each key would also rebuild its menus and tooltips. */
+export function useTileStamp(v: Verdict | null, enabled: boolean) {
+  const ref = useRef<HTMLElement>(null);
+  const previous = useRef(v);
+  useLayoutEffect(() => {
+    const changed = previous.current !== v;
+    previous.current = v;
+    const tile = ref.current;
+    if (!changed || !enabled || !tile || calm() || !v || v === 'unflagged') return;
+    const mark = tile.querySelector(tile.matches('.cur, :hover') ? '.flag.on svg' : '.chip');
+    if (!mark) return;
+    const clear = () => mark.classList.remove('stamp');
+    mark.classList.add('stamp');
+    mark.addEventListener('animationend', clear, { once: true });
+    return () => {
+      mark.removeEventListener('animationend', clear);
+      clear();
+    };
+  }, [v, enabled]);
+  return ref;
+}
+
 export function VerdictChip({ v, you }: { v: Verdict | null; you?: boolean }) {
-  const stamp = useChanged(v);
   if (v !== 'pick' && v !== 'reject') return null;
   return (
-    <span key={stamp} className={`chip ${v}${stamp ? ' stamp' : ''}`}>
+    <span className={`chip ${v}`}>
       {v === 'pick' ? <Flag size={10} strokeWidth={2.2} fill="currentColor" /> : <X size={10} strokeWidth={2.6} />}
       <span className="label">{VERDICT_LABEL[v]}</span>
       {you && <span className="you">· you</span>}

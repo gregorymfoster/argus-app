@@ -11,4 +11,5 @@ await import('./shots/screens.mjs');
 await import('./shots/cull.mjs');
 await import('./shots/edit.mjs');
 await import('./shots/app.mjs');
+await import('./shots/ai.mjs');
 await finish();

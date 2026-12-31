@@ -2,18 +2,21 @@
 //! Shoot set its style; each other Photo gets that style moved the way the person's edits
 //! move from frame to frame inside a Shoot (docs/research/auto-edit-research.md).
 //!
-//! A mixed model fitted by `bench/shoot_style.py export` to Greg's RAW and edit pairs: every
+//! A mixed model fitted by `bench/raw_auto.py` to Greg's Lightroom settings: every
 //! Shoot has its own offset from Auto (its style), and a ridge learned only from differences
 //! inside Shoots says how that offset follows the scene (the same cheap and scene facts the
 //! Edit head reads). For a Photo, the Shoot's offset comes from the hand-edited Photos (the
 //! anchors), the ones whose scene is closer counting more, shrunk toward the average Shoot
-//! while there are few. Held out by day and rendered, one hero edit lands at 8.7 dE from
-//! Greg's own edit against 10.0 for copying the hero's sliders (Sync) and 9.2 for the head.
-//! With `gp` and `fallback` set (the research lab's E4 and E8, docs/research/lab-notebook.md)
-//! the anchors are read as a Gaussian process and a Photo unlike all of them leans toward the
-//! Edit head: 8.58 with one hero and 7.79 with three, against 8.71 and 7.90.
+//! while there are few. With `gp` and `fallback` set (the research lab's E4 and E8,
+//! docs/research/lab-notebook.md) the anchors are read as a Gaussian process and a Photo
+//! unlike all of them leans toward the Edit head. White balance follows the light instead: the
+//! person sets one colour temperature per light, and the camera's own reading of it wanders from
+//! frame to frame, so a Photo shot in an anchor's light is drawn to that anchor's colour. Held
+//! out by day and rendered, one hero edit lands at 7.2 dE from Greg's own edit and three at 6.1
+//! (docs/research/lightroom-gap.md).
 
-use crate::edit_head::{Head, Sample, SLIDERS};
+use crate::develop::{white::White, Process};
+use crate::edit_head::{Head, SLIDERS};
 use crate::library::{Author, Library, Photo, PhotoId};
 use crate::recipe::{Adjust, Recipe};
 use crate::Result;
@@ -24,6 +27,51 @@ use std::sync::{Mutex, OnceLock};
 /// At most this many hand-edited Photos of the Shoot are read as anchors (the hero first,
 /// then the most recently edited), so matching a big Shoot stays quick.
 pub const MAX_ANCHORS: usize = 8;
+
+/// How far apart, in Temp and Tint steps, two cameras' readings can be and still be one light
+/// (an anchor's pull fades as exp(-apart / this)), and how many anchors in the Photo's own light
+/// the model's own guess counts for (`bench/raw_auto.py` `balance`).
+const LIGHT_REACH: f64 = 12.0;
+const OWN_GUESS: f64 = 0.2;
+
+/// A Photo as the model reads it, measured on its unedited render with no Look: its facts,
+/// plain Auto (no Edit head) and the light its camera balanced for.
+#[derive(Clone)]
+pub struct Measured {
+    pub facts: Vec<(String, f64)>,
+    auto: Adjust,
+    shot: White,
+}
+
+/// A hand-edited Photo as the model reads it.
+#[derive(Clone)]
+pub struct Anchor {
+    facts: Vec<(String, f64)>,
+    /// How far its own Basic sliders (Look included) sit from plain Auto, in [`SLIDERS`] order.
+    offset: [f64; 9],
+    shot: White,
+    /// The light the person balanced it for. None: left as shot.
+    chosen: Option<White>,
+}
+
+impl Anchor {
+    fn new(seen: Measured, own: &Adjust) -> Self {
+        let mine = crate::edit_head::sliders(own);
+        let theirs = crate::edit_head::sliders(&seen.auto);
+        let by_hand = own.temp != 0.0 || own.tint != 0.0;
+        Anchor {
+            offset: std::array::from_fn(|j| mine[j] - theirs[j]),
+            chosen: by_hand.then(|| seen.shot.moved(own.temp, own.tint)),
+            shot: seen.shot,
+            facts: seen.facts,
+        }
+    }
+}
+
+/// How unlike two scenes are: the mean squared distance of their facts, in SDs.
+fn apart(x: &[f64], y: &[f64]) -> f64 {
+    x.iter().zip(y).map(|(p, q)| (p - q).powi(2)).sum::<f64>() / x.len().max(1) as f64
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -57,17 +105,18 @@ struct Gp {
 impl Model {
     pub fn shipped() -> &'static Model {
         static M: OnceLock<Model> = OnceLock::new();
-        M.get_or_init(|| {
-            let m: Model = serde_json::from_str(include_str!("shoot_match.json"))
-                .expect("shoot_match.json parses");
-            assert_eq!(m.ratio.len(), SLIDERS.len(), "shoot_match.json ratio");
-            m
-        })
+        M.get_or_init(|| Model::of_json(include_str!("develop/match.json")))
+    }
+
+    fn of_json(json: &str) -> Model {
+        let m: Model = serde_json::from_str(json).expect("the shipped Shoot match parses");
+        assert_eq!(m.ratio.len(), SLIDERS.len(), "Shoot match's ratio");
+        m
     }
 
     /// The offset from plain Auto (in [`SLIDERS`] order) for a Photo with these facts,
     /// given the Shoot's hand-edited `anchors`. Without anchors it is the average Shoot's.
-    pub fn offset(&self, facts: &[(String, f64)], anchors: &[Sample]) -> [f64; 9] {
+    pub fn offset(&self, facts: &[(String, f64)], anchors: &[Anchor]) -> [f64; 9] {
         self.offset_with(facts, anchors, true)
     }
 
@@ -76,7 +125,7 @@ impl Model {
     pub fn offset_with(
         &self,
         facts: &[(String, f64)],
-        anchors: &[Sample],
+        anchors: &[Anchor],
         smart: bool,
     ) -> [f64; 9] {
         let own = self.within.predict(facts);
@@ -85,10 +134,7 @@ impl Model {
         }
         let z = self.within.z(facts);
         let za: Vec<Vec<f64>> = anchors.iter().map(|a| self.within.z(&a.facts)).collect();
-        let dist = |x: &[f64], y: &[f64]| {
-            x.iter().zip(y).map(|(p, q)| (p - q).powi(2)).sum::<f64>() / x.len().max(1) as f64
-        };
-        let d: Vec<f64> = za.iter().map(|a| dist(&z, a)).collect();
+        let d: Vec<f64> = za.iter().map(|a| apart(&z, a)).collect();
         let matched = match self.gp.as_ref().filter(|_| smart) {
             Some(gp) => self.gp_offset(gp, &own, anchors, &za, &d),
             None => self.mean_offset(&own, anchors, &d),
@@ -104,17 +150,30 @@ impl Model {
         }
     }
 
+    /// Temp and Tint for a Photo in the light its camera read as `seen.shot`, where the offsets
+    /// alone would `guess`: each anchor shot in that light, and in a scene like it, pulls toward
+    /// the colour the person gave it.
+    fn balance(&self, seen: &Measured, anchors: &[Anchor], guess: (f64, f64)) -> (f64, f64) {
+        let z = self.within.z(&seen.facts);
+        let mut sum = (OWN_GUESS * guess.0, OWN_GUESS * guess.1, OWN_GUESS);
+        for a in anchors {
+            let (temp, tint) = seen.shot.sliders_to(a.shot);
+            let scene = apart(&z, &self.within.z(&a.facts));
+            let w = (-temp.hypot(tint) / LIGHT_REACH - scene).exp();
+            let to = a.chosen.map_or((0.0, 0.0), |c| seen.shot.sliders_to(c));
+            sum = (sum.0 + w * to.0, sum.1 + w * to.1, sum.2 + w);
+        }
+        (sum.0 / sum.2, sum.1 / sum.2)
+    }
+
     /// How well the anchors cover a frame with these facts, 1 for a frame just like one of
     /// them, toward 0 for a scene unlike all of them (where the match leans on the Edit
     /// head, so the person should look at it).
-    pub fn reach(&self, facts: &[(String, f64)], anchors: &[Sample]) -> f64 {
+    pub fn reach(&self, facts: &[(String, f64)], anchors: &[Anchor]) -> f64 {
         let z = self.within.z(facts);
         let near = anchors
             .iter()
-            .map(|a| {
-                let za = self.within.z(&a.facts);
-                z.iter().zip(&za).map(|(p, q)| (p - q).powi(2)).sum::<f64>() / z.len().max(1) as f64
-            })
+            .map(|a| apart(&z, &self.within.z(&a.facts)))
             .fold(f64::INFINITY, f64::min);
         if !near.is_finite() {
             return 0.0;
@@ -126,7 +185,7 @@ impl Model {
     }
 
     /// The shipped-first rule: the anchors' similarity-weighted mean miss, shrunk.
-    fn mean_offset(&self, own: &[f64], anchors: &[Sample], d: &[f64]) -> [f64; 9] {
+    fn mean_offset(&self, own: &[f64], anchors: &[Anchor], d: &[f64]) -> [f64; 9] {
         let w: Vec<f64> = d
             .iter()
             .map(|d| (-d / (2.0 * self.width * self.width)).exp())
@@ -155,17 +214,14 @@ impl Model {
         &self,
         gp: &Gp,
         own: &[f64],
-        anchors: &[Sample],
+        anchors: &[Anchor],
         za: &[Vec<f64>],
         d: &[f64],
     ) -> [f64; 9] {
         let n = anchors.len();
         let kern = |d: f64| (-d / (2.0 * gp.length * gp.length)).exp();
-        let dist = |x: &[f64], y: &[f64]| {
-            x.iter().zip(y).map(|(p, q)| (p - q).powi(2)).sum::<f64>() / x.len().max(1) as f64
-        };
         let kaa: Vec<Vec<f64>> = (0..n)
-            .map(|i| (0..n).map(|l| kern(dist(&za[i], &za[l]))).collect())
+            .map(|i| (0..n).map(|l| kern(apart(&za[i], &za[l]))).collect())
             .collect();
         let miss: Vec<[f64; 9]> = anchors
             .iter()
@@ -206,9 +262,6 @@ impl Model {
     pub fn heroes(&self, facts: &[Vec<(String, f64)>], edited: &[usize], k: usize) -> Vec<usize> {
         let n = facts.len();
         let z: Vec<Vec<f64>> = facts.iter().map(|f| self.within.z(f)).collect();
-        let dist = |x: &[f64], y: &[f64]| {
-            x.iter().zip(y).map(|(p, q)| (p - q).powi(2)).sum::<f64>() / x.len().max(1) as f64
-        };
         let free: Vec<usize> = (0..n).filter(|i| !edited.contains(i)).collect();
         if edited.is_empty() && k == 1 {
             let dims = z.first().map_or(0, |v| v.len());
@@ -218,7 +271,7 @@ impl Model {
             return free
                 .iter()
                 .copied()
-                .min_by(|&a, &b| dist(&z[a], &centre).total_cmp(&dist(&z[b], &centre)))
+                .min_by(|&a, &b| apart(&z[a], &centre).total_cmp(&apart(&z[b], &centre)))
                 .into_iter()
                 .collect();
         }
@@ -227,7 +280,7 @@ impl Model {
         let (rho, length) = self.gp.as_ref().map_or((0.8, 0.45), |g| (g.rho, g.length));
         let (vu, ve) = (1.0, 1.5);
         let cov = |a: usize, b: usize| {
-            vu + rho * ve * (-dist(&z[a], &z[b]) / (2.0 * length * length)).exp()
+            vu + rho * ve * (-apart(&z[a], &z[b]) / (2.0 * length * length)).exp()
                 + if a == b { (1.0 - rho) * ve } else { 0.0 }
         };
         // Conditioning on one frame drops trace(K) by ||K[:,i]||² / K[i,i].
@@ -312,10 +365,10 @@ pub fn suggest_heroes(
                 None,
             )
         } else {
-            let Ok((f, _)) = measure(lib, &p) else {
+            let Ok(seen) = measure(lib, &p) else {
                 continue;
             };
-            f
+            seen.facts
         };
         if matches!(lib.read_recipe(p.id)?, Some(v) if v.author == Author::Person) {
             edited.push(photos.len());
@@ -365,11 +418,9 @@ fn solve(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Vec<f64> {
     x
 }
 
-/// A Photo's facts and plain Auto (no Edit head) as the model reads them: measured on its
-/// unedited render, with no Look. Kept in memory by file and Auto's settings, so the live
+/// `p` as the model reads it. Kept in memory by file and Auto's settings, so the live
 /// Shoot look preview re-matches a whole Shoot from a slider drag without rendering.
-pub fn measure(lib: &Library, p: &Photo) -> Result<(Vec<(String, f64)>, Adjust)> {
-    type Measured = (Vec<(String, f64)>, Adjust);
+pub fn measure(lib: &Library, p: &Photo) -> Result<Measured> {
     static MEASURED: OnceLock<Mutex<HashMap<String, Measured>>> = OnceLock::new();
     let plain = crate::auto::Params {
         edit_head: false,
@@ -402,11 +453,13 @@ pub fn measure(lib: &Library, p: &Photo) -> Result<(Vec<(String, f64)>, Adjust)>
     let auto = crate::auto::auto_adjust_with(render, true, &plain)?;
     let analysis = crate::render::analysis(lib, p).ok();
     let facts = crate::edit_head::facts(&render(&Adjust::default())?, &auto, analysis.as_deref());
-    cache
-        .lock()
-        .unwrap()
-        .insert(key, (facts.clone(), auto.clone()));
-    Ok((facts, auto))
+    let seen = Measured {
+        facts,
+        auto,
+        shot: crate::render::as_shot(p)?,
+    };
+    cache.lock().unwrap().insert(key, seen.clone());
+    Ok(seen)
 }
 
 /// The hero `first` and the other Photos of `shoot` the person edited by hand (their newest
@@ -439,33 +492,28 @@ pub fn anchors_of(
         .collect())
 }
 
-/// The anchors as the model reads them: each one's facts and how far its own Basic sliders
-/// (Look included) sit from plain Auto. An anchor that can't be measured is left out.
-pub fn samples(lib: &Library, anchors: &[Photo]) -> Result<Vec<Sample>> {
-    let mut samples = Vec::new();
-    for p in anchors {
+/// The anchors as the model reads them. One that can't be measured is left out.
+pub fn read_anchors(lib: &Library, photos: &[Photo]) -> Result<Vec<Anchor>> {
+    let mut anchors = Vec::new();
+    for p in photos {
         let own = lib.current_recipe(p.id)?;
-        if let Some(s) = sample_with(lib, p, &own)? {
-            samples.push(s);
-        }
+        anchors.extend(read_anchor(lib, p, &own)?);
     }
-    Ok(samples)
+    Ok(anchors)
 }
 
 /// One anchor as the model reads it, edited as `recipe` (saved or not, so a slider drag on
 /// the hero re-matches the Shoot before it is saved). None when it can't be measured.
-pub fn sample_with(lib: &Library, p: &Photo, recipe: &Recipe) -> Result<Option<Sample>> {
+pub fn read_anchor(lib: &Library, p: &Photo, recipe: &Recipe) -> Result<Option<Anchor>> {
     let own = lib.with_look(p, recipe)?;
-    // An odd file costs that anchor, not the match.
-    let Ok((facts, auto)) = measure(lib, p) else {
+    // One still to move onto today's rendering says nothing about its sliders.
+    if !Process::of(&own.global).is_new() {
         return Ok(None);
-    };
-    let mine = crate::edit_head::sliders(&own.global);
-    let theirs = crate::edit_head::sliders(&auto);
-    Ok(Some(Sample {
-        facts,
-        offset: std::array::from_fn(|j| mine[j] - theirs[j]),
-    }))
+    }
+    // An odd file costs that anchor, not the match.
+    Ok(measure(lib, p)
+        .ok()
+        .map(|seen| Anchor::new(seen, &own.global)))
 }
 
 /// The Shoot match for Photo `target`: its Basic sliders, as they render (Look included),
@@ -478,35 +526,33 @@ pub fn sliders(
     if target.kind != "raw" {
         return Ok(None);
     }
-    sliders_from(lib, target, &samples(lib, anchors)?)
+    sliders_from(lib, target, &read_anchors(lib, anchors)?)
 }
 
-/// [`sliders`] from anchors already measured with [`samples`], so a batch measures them once.
+/// [`sliders`] from anchors already read with [`read_anchors`], so a batch measures them once.
 pub fn sliders_from(
     lib: &Library,
     target: &Photo,
-    samples: &[Sample],
+    anchors: &[Anchor],
 ) -> Result<Option<(Adjust, usize)>> {
-    if target.kind != "raw" || samples.is_empty() {
+    if target.kind != "raw" || anchors.is_empty() {
         return Ok(None);
     }
-    let (facts, auto) = measure(lib, target)?;
     let smart = crate::jobs::config(lib)?.shoot_match_smart;
-    Ok(Some((
-        matched(&facts, &auto, samples, smart),
-        samples.len(),
-    )))
+    let want = matched(&measure(lib, target)?, anchors, smart);
+    Ok(Some((want, anchors.len())))
 }
 
-/// The Basic sliders (as they render, Look included) for a frame measured as `facts` and
-/// `auto`, from the anchors' `samples`: no rendering, so a whole Shoot re-matches in
-/// milliseconds.
-pub fn matched(facts: &[(String, f64)], auto: &Adjust, samples: &[Sample], smart: bool) -> Adjust {
-    let off = Model::shipped().offset_with(facts, samples, smart);
-    let a = crate::edit_head::sliders(auto);
+/// The Basic sliders (as they render, Look included) for a Photo measured as `seen`, from the
+/// `anchors`: no rendering, so a whole Shoot re-matches in milliseconds.
+pub fn matched(seen: &Measured, anchors: &[Anchor], smart: bool) -> Adjust {
+    let model = Model::shipped();
+    let off = model.offset_with(&seen.facts, anchors, smart);
+    let a = crate::edit_head::sliders(&seen.auto);
     let mut v: [f64; 9] = std::array::from_fn(|j| a[j] + off[j]);
     if smart {
-        protect_light(facts, &mut v);
+        (v[6], v[7]) = model.balance(seen, anchors, (v[6], v[7]));
+        protect_light(&seen.facts, &mut v);
     }
     let r = |x: f64| x.round();
     Adjust {
@@ -563,6 +609,20 @@ fn protect_light(f: &[(String, f64)], v: &mut [f64; 9]) {
 mod tests {
     use super::*;
 
+    const DAYLIGHT: White = White {
+        mired: 182.0,
+        tint: 0.0,
+    };
+
+    fn anchor(facts: Vec<(String, f64)>, offset: [f64; 9]) -> Anchor {
+        Anchor {
+            facts,
+            offset,
+            shot: DAYLIGHT,
+            chosen: None,
+        }
+    }
+
     #[test]
     fn protect_faces_colored_light_and_highlights() {
         let mut v = [0., 0., 0., 0., 0., 0., 18., -14., 12.];
@@ -577,6 +637,71 @@ mod tests {
         v[0] = 0.;
         protect_light(&facts, &mut v);
         assert!(v[0] <= 0. && v[2] < 0. && v[4] < 0.);
+    }
+
+    #[test]
+    fn the_match_on_the_profile_follows_the_hero() {
+        let m = Model::of_json(include_str!("develop/match.json"));
+        let mut facts = m.within.mean_facts();
+        facts.extend(SLIDERS.iter().map(|k| (format!("auto_{k}"), 0.0)));
+        let mut hero = m.offset(&facts, &[]);
+        hero[0] += 0.6;
+        hero[6] += 12.0;
+        let one = [anchor(facts.clone(), hero)];
+        let same = m.offset(&facts, &one);
+        let usual = m.offset(&facts, &[]);
+        assert!(same[0] - usual[0] > 0.25 && same[6] - usual[6] > 4.0);
+        let more = m.offset(&facts, &vec![one[0].clone(); 6]);
+        assert!(
+            more[0] > same[0] && more[6] > same[6],
+            "more edits, more trust"
+        );
+    }
+
+    #[test]
+    fn a_photo_in_an_anchors_light_takes_the_colour_the_person_gave_it() {
+        let m = Model::shipped();
+        let facts = m.within.mean_facts();
+        // What the person's 4000 K looks like from each frame's own as-shot light.
+        let theirs = White {
+            mired: 250.0,
+            tint: 12.0,
+        };
+        let seen = |mired: f32| Measured {
+            facts: facts.clone(),
+            auto: Adjust::default(),
+            shot: White { mired, tint: 5.0 },
+        };
+        let hero = |mired: f32| {
+            let (temp, tint) = seen(mired).shot.sliders_to(theirs);
+            Anchor::new(
+                seen(mired),
+                &Adjust {
+                    temp,
+                    tint,
+                    ..Adjust::default()
+                },
+            )
+        };
+        let off = |mired: f32, anchors: &[Anchor]| {
+            let (temp, tint) = m.balance(&seen(mired), anchors, (0.0, 0.0));
+            let (want, green) = seen(mired).shot.sliders_to(theirs);
+            (temp - want).hypot(tint - green) / want.hypot(green)
+        };
+        // The camera read the same room 8 mireds cooler here: most of the way to 4000 K, and
+        // nearer with more frames edited, where copying the slider would keep the 8 mireds.
+        let (one, three) = (
+            off(192.0, &[hero(200.0)]),
+            off(192.0, &[hero(200.0), hero(196.0), hero(190.0)]),
+        );
+        assert!(three < one && one < 0.3, "{one} {three}");
+        // Another light: nothing to copy, the model's own guess stands (to the whole step).
+        let far = m.balance(&seen(320.0), &[hero(200.0)], (3.0, -2.0));
+        assert_eq!((far.0.round(), far.1.round()), (3.0, -2.0));
+        // An anchor left as shot says to leave this one as shot too.
+        let plain = Anchor::new(seen(200.0), &Adjust::default());
+        let left = m.balance(&seen(200.0), &[plain], (30.0, 0.0));
+        assert!(left.0 < 30.0 * 0.2, "{left:?}");
     }
 
     #[test]
@@ -620,12 +745,10 @@ mod tests {
         let m = Model::shipped();
         let f = m.within.mean_facts();
         let none = m.offset(&f, &[]);
-        let warm = Sample {
-            facts: f.clone(),
-            offset: std::array::from_fn(|j| {
-                none[j] + if SLIDERS[j] == "temp" { 30.0 } else { 0.0 }
-            }),
-        };
+        let warm = anchor(
+            f.clone(),
+            std::array::from_fn(|j| none[j] + if SLIDERS[j] == "temp" { 30.0 } else { 0.0 }),
+        );
         let one = m.offset(&f, std::slice::from_ref(&warm));
         let three = m.offset(&f, &[warm.clone(), warm.clone(), warm.clone()]);
         let t = SLIDERS.iter().position(|s| *s == "temp").unwrap();
@@ -653,10 +776,10 @@ mod tests {
         let f = m.within.mean_facts();
         let none = m.within.predict(&f);
         let t = SLIDERS.iter().position(|s| *s == "temp").unwrap();
-        let warm = Sample {
-            facts: f.clone(),
-            offset: std::array::from_fn(|j| none[j] + if j == t { 30.0 } else { 0.0 }),
-        };
+        let warm = anchor(
+            f.clone(),
+            std::array::from_fn(|j| none[j] + if j == t { 30.0 } else { 0.0 }),
+        );
         // n anchors at the Photo's own facts: the miss carries n s / (n s + 1 - rho), s = 1/ratio + rho
         for n in [1usize, 3] {
             let got = m.offset(&f, &vec![warm.clone(); n]);
@@ -671,10 +794,7 @@ mod tests {
         // an anchor from a very different scene (facts clip at 3 SD): the match leans toward the Edit head
         let near = m.offset(&f, std::slice::from_ref(&warm));
         let far: Vec<(String, f64)> = f.iter().map(|(k, v)| (k.clone(), v + 1e3)).collect();
-        let odd = Sample {
-            facts: far,
-            offset: warm.offset,
-        };
+        let odd = anchor(far, warm.offset);
         let got = m.offset(&f, &[odd]);
         let head = Head::shipped().predict(&f);
         assert!(
@@ -692,10 +812,10 @@ mod tests {
         let f = m.within.mean_facts();
         let none = m.within.predict(&f);
         let t = SLIDERS.iter().position(|s| *s == "temp").unwrap();
-        let warm = Sample {
-            facts: f.clone(),
-            offset: std::array::from_fn(|j| none[j] + if j == t { 30.0 } else { 0.0 }),
-        };
+        let warm = anchor(
+            f.clone(),
+            std::array::from_fn(|j| none[j] + if j == t { 30.0 } else { 0.0 }),
+        );
         let plain = m.offset_with(&f, std::slice::from_ref(&warm), false);
         let want = none[t] + 30.0 / (1.0 + m.ratio[t]);
         assert!((plain[t] - want).abs() < 1e-6, "{} vs {want}", plain[t]);

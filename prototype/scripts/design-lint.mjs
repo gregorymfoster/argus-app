@@ -24,7 +24,10 @@ const RULES = {
   spinner: 'spinner (use ProgressBar with a count and an ETA)',
   'em-dash': 'em-dash in UI text',
   hotkeys: "react-hotkeys-hook imported directly (use useHotkeys from '@/ui/hotkeys': a bare ⌘ fired one-key hotkeys)",
+  'raw-error': "String(e) or e.message shown as text (use errorText(e) from data/errors: String(e) reads \"Error: ...\")",
 };
+// The one place that turns a failure into words, and the seams that wrap or report raw errors.
+const RAW_ERROR_OK = new Set(['src/data/errors.ts', 'src/data/backend.ts', 'src/analytics/posthog.ts']);
 
 // Files that draw fake photos for the dummy Library, not UI, so their colors aren't chrome.
 const PAINTERS = new Set(['src/data/demo.ts', 'src/data/painter.ts', 'src/domain/render.ts']);
@@ -90,6 +93,7 @@ function scan(file) {
       if (/\banimate-spin\b|\bLoader2\b|\bclassName=["'][^"']*\bspinner\b/.test(line)) at('spinner', 'spinner');
       if (line.includes('—')) at('em-dash', '—');
       if (/from ['"]react-hotkeys-hook['"]/.test(line) && rel !== 'src/ui/hotkeys.ts') at('hotkeys', 'react-hotkeys-hook');
+      if (/String\((e|err|error)\)|\b(e|err|error)\.message\b|as Error\)\.message/.test(line) && !RAW_ERROR_OK.has(rel)) at('raw-error', line.trim().slice(0, 80));
     }
   });
   return { rel, hits };

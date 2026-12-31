@@ -1,0 +1,29 @@
+# Each mutation swaps a piece of Asks.tla for a plausible bug in the code it models and
+# names the rule that must break on it. `scripts/formal --mutations` must print DETECTED.
+
+mutation an Ask names its Drafts instead of holding the Recipes, so it shows what they are now
+detects AnswerIsAboutWhatWasShown on three
+-     /\ read' = read \cup {[ask |-> i, edit |-> asks[i].shown]}
++     /\ read' = read \cup {[ask |-> i, edit |-> edit]}
+
+mutation an answer goes to whichever Ask is open, not the one on screen
+detects AnswerIsAboutWhatWasShown on three
+-     /\ IF asks[screen.ask].state = "open"
+-        THEN /\ asks' = [asks EXCEPT ![screen.ask].state = "answered"]
+-             /\ meant' = [meant EXCEPT ![screen.ask] = screen.edit]
+-        ELSE UNCHANGED <<asks, meant>>
++     /\ IF \E i \in Ids : asks[i].state = "open"
++        THEN LET i == CHOOSE x \in Ids : asks[x].state = "open" IN
++             /\ asks' = [asks EXCEPT ![i].state = "answered"]
++             /\ meant' = [meant EXCEPT ![i] = screen.edit]
++        ELSE UNCHANGED <<asks, meant>>
+
+mutation asking again leaves the Ask before it open
+detects OneOpen on three
+-     /\ asks' = [Withdrawn EXCEPT ![count + 1] = [state |-> "open", shown |-> edit]]
++     /\ asks' = [asks EXCEPT ![count + 1] = [state |-> "open", shown |-> edit]]
+
+mutation handing over a new Shoot withdraws answered Asks too
+detects AnswersStand on three
+- Hand == asks' = Withdrawn /\ UNCHANGED <<edit, count, screen, meant, read>>
++ Hand == asks' = [i \in Ids |-> [asks[i] EXCEPT !.state = "withdrawn"]] /\ UNCHANGED <<edit, count, screen, meant, read>>

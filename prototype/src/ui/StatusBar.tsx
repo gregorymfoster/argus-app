@@ -17,6 +17,7 @@ import { modelNeededCopy, plain, type QueueStatus } from '../data/suggestions';
 import { restartToUpdate, useUpdate } from '../data/updates';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { UpdateNotes } from './Updates';
+import { AiWorkItem } from './AiWork';
 
 const Slot = createContext<HTMLElement | null>(null);
 
@@ -102,13 +103,13 @@ function WorkItems() {
   const primary = running.find(w => w.kind === 'export' || w.kind === 'import') ?? running[0];
   if (primary) {
     const w = primary;
-    items.unshift([w.key, <Work q={q} icon={runningIcon(w.kind, 12, `sb-icon${w.kind === 'import' ? '' : ' on'}`)} label={w.kind === 'export' ? 'Exporting' : w.label} done={w.done} total={w.total} eta_s={w.eta_s} testid={w.testid} title={w.detail ? `${w.label} · ${w.detail}` : undefined} />]);
+    items.unshift([w.key, <Work q={q} icon={runningIcon(w.kind, 12, `sb-icon${w.kind === 'import' ? '' : ' on'}`)} label={w.held && w.detail ? w.detail : w.kind === 'export' ? 'Exporting' : w.label} done={w.done} total={w.held ? undefined : w.total} eta_s={w.eta_s} testid={w.testid} title={w.detail ? `${w.label} · ${w.detail}` : undefined} />]);
   }
   // The Queue (Suggestions, culls, previews, Keywords): only while it has something to say.
   const r = q.failed ? null : q.running;
   // While Prepare runs its line stands for the Queue's.
   if (q.failed > 0 || (!primary && !items.some(([k]) => k === 'prepare') && (r || q.queued > 0))) {
-    const label = q.failed ? `${q.failed} failed, open to retry` : q.paused ? 'Background work paused' : r ? r.label : queueLine(q);
+    const label = q.failed ? `${q.failed} failed, open to retry` : q.paused ? 'Background work paused' : r?.waiting ? `Waiting for ${plain(r.waiting)}` : r ? r.label : queueLine(q);
     items.push(['queue', <Work q={q} icon={<Sparkles size={12} className="sb-icon" />} label={label} done={r?.done} total={r && r.total > 0 ? r.total : undefined} eta_s={r && !r.waiting && !q.paused ? q.eta_s : null} testid="queue-progress" title={r?.waiting ? `Waiting: ${plain(r.waiting)}` : 'Background work'} />]);
   }
   return (
@@ -160,6 +161,7 @@ export function StatusBar({ slot }: { slot: (el: HTMLElement | null) => void }) 
   return (
     <div className="status-bar" data-testid="status-bar">
       <MeterLine />
+      <AiWorkItem />
       <WorkItems />
       <div className="status-mid" ref={slot} />
       <UpdateItem />

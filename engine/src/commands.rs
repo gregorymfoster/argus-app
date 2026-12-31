@@ -12,7 +12,19 @@
 //! | `models`    | {}                                        | {model, pinned, models: [{name, bytes, loaded}], error?} |
 //! | `set_model` | {model}                                   | {model}                       |
 //! | `set_api_key` | {key}                                   | {ok} (macOS Keychain; offers `claude-api` in `providers`) |
-//! | `photos` | {shoot_id?, verdict?, query?, album_id?, person_id?}                      | [Photo] with `preview`, and `edit`: a stamp of the current Recipe (null if never edited) |
+//! | `ai_rules` | {}                                       | [`crate::library::Rules`]: what AI apps must keep to in this Library |
+//! | `set_ai_rules` | [`crate::library::Rules`]            | as `ai_rules`                 |
+//! | `ai_apps` | {}                                       | {apps: [{id, name, installed, connected, last_seen}]}: Claude and ChatGPT on this Mac |
+//! | `connect_ai_app` | {app: claude\|chatgpt}           | {file, next}: sets Argus up in it; `next` is what the person does now |
+//! | `hand_to_ai` | {app, photo_ids, kind: edit\|cull_and_edit\|custom, note} | {brief_id}: starts a Brief and opens the app with a message ready to send |
+//! | `brief_status` | {}                                 | {brief, shoot, ask, photos, progress?, eta_s?, steps?, unread?}: the job an AI app has, what it's asking and how it's going; polled |
+//! | `ask_image` | {ask_id, edit (or `original`), photo_id, long_edge} | {images: [data URL]}: an edit as the Ask holds it |
+//! | `answer_ask` | {ask_id, choice, note?, fixes?: {"<photo>": text}} | {answered}; `choice` null asks for other styles |
+//! | `pause_ai` | {paused}                               | {paused}: AI apps can look but not change anything |
+//! | `undo_brief` | {}                                   | {batch_id, photo_ids}: takes the AI's edits off, keeping the person's, and ends the Brief |
+//! | `end_brief` | {}                                    | {ended}                       |
+//! | `open_ai_app` | {app}                               | {opened}                      |
+//! | `photos` | {shoot_id?, verdict?, query?, album_id?, person_id?, photo_ids?}                      | [Photo] with `preview`, and `edit`: a stamp of the current Recipe (null if never edited) |
 //! | `eye_flags` | {shoot_id?}                               | [{id, closed, soft}]: stored eye Facts only, never computes; Photos with neither left out |
 //! | `flag`   | {ids, verdict, author = "person", reason?, label?, batch_id?} | {flagged, batch_id, photos: [CullState]} |
 //! | `rate`   | {ids, stars (0-5), author = "person", label?, batch_id?} | {rated, batch_id, photos: [CullState]} |
@@ -88,7 +100,7 @@
 
 use crate::library::{Author, Library, PhotoFilter, PhotoId, ShootId, Verdict};
 use crate::providers::{ClaudeCode, Ollama};
-use crate::tools::{Part, Tools};
+use crate::tools::{briefs, Part, Tools};
 use crate::{Error, Result};
 use base64::Engine as _;
 use serde::de::DeserializeOwned;
@@ -103,6 +115,7 @@ fn person() -> Author {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PhotosArgs {
+    photo_ids: Option<Vec<PhotoId>>,
     shoot_id: Option<ShootId>,
     verdict: Option<Verdict>,
     /// Only the Photos a search finds (search_photos words), in capture order.
@@ -305,6 +318,10 @@ fn reveal(path: &Path, is_file: bool) -> bool {
     cmd.spawn().is_ok()
 }
 
+/// What the person sends to their AI app when they hand it Photos: the Brief has the rest.
+const HAND_OVER: &str =
+    "Please edit the photos I just handed you in Argus. Start with its start_here tool.";
+
 fn data_url(jpeg: &[u8]) -> Value {
     Value::String(format!(
         "data:image/jpeg;base64,{}",
@@ -490,7 +507,7 @@ fn run(tools: &Tools, command: &str, a: Value) -> Result<Value> {
             {
                 let mut state = IMPORT.lock().unwrap();
                 if state.0 {
-                    return Err(Error("an Import is already running".into()));
+                    return Err(Error("An Import is already running".into()));
                 }
                 *state = (true, None);
             }
@@ -583,7 +600,7 @@ fn run(tools: &Tools, command: &str, a: Value) -> Result<Value> {
         "edited_previews" => {
             let a: EditedPreviewArgs = args(command, a)?;
             let lib = Library::open(tools.library())?;
-            let files = crate::tools::edited_previews(&lib, &a.photo_ids, a.long_edge)?;
+            let files = crate::tools::preview_files(&lib, &a.photo_ids, a.long_edge, true)?;
             Ok(json!(files))
         }
         // The app uses a data URL per frame. CLI and MCP return the same
@@ -660,7 +677,10 @@ fn run(tools: &Tools, command: &str, a: Value) -> Result<Value> {
             if let Some(path) = a.path {
                 let path = crate::export::expand_home(&path);
                 if !path.is_dir() {
-                    return Err(Error(format!("reveal: no folder at {}", path.display())));
+                    return Err(Error(format!(
+                        "There's no folder at {} any more",
+                        path.display()
+                    )));
                 }
                 return Ok(json!({ "path": path, "shown": reveal(&path, false) }));
             }
@@ -736,6 +756,94 @@ fn run(tools: &Tools, command: &str, a: Value) -> Result<Value> {
             crate::providers::store_api_key(&a.key)?;
             Ok(json!({ "ok": true }))
         }
+        "ai_rules" => Ok(json!(Library::open(tools.library())?.rules()?)),
+        "set_ai_rules" => {
+            let lib = Library::open(tools.library())?;
+            lib.set_rules(&args(command, a)?)?;
+            Ok(json!(lib.rules()?))
+        }
+        "ai_apps" => Ok(crate::ai_apps::Places::of_this_mac().status()),
+        "connect_ai_app" => {
+            #[derive(Deserialize)]
+            struct Args {
+                app: crate::ai_apps::AiApp,
+            }
+            let a: Args = args(command, a)?;
+            crate::ai_apps::connect(a.app)
+        }
+        "open_ai_app" => {
+            #[derive(Deserialize)]
+            struct Args {
+                app: crate::ai_apps::AiApp,
+            }
+            let a: Args = args(command, a)?;
+            crate::ai_apps::Places::of_this_mac().open(a.app, None)?;
+            Ok(json!({ "opened": true }))
+        }
+        "hand_to_ai" => {
+            #[derive(Deserialize)]
+            struct Args {
+                app: crate::ai_apps::AiApp,
+                photo_ids: Vec<i64>,
+                kind: crate::library::BriefKind,
+                #[serde(default)]
+                note: String,
+            }
+            let a: Args = args(command, a)?;
+            let mut lib = Library::open(tools.library())?;
+            let brief = lib.start_brief(a.app.name(), a.kind, &a.photo_ids, &a.note)?;
+            let link = a.app.link(HAND_OVER);
+            if let Err(e) = crate::ai_apps::Places::of_this_mac().open(a.app, Some(&link)) {
+                lib.end_brief()?;
+                return Err(e);
+            }
+            Ok(json!({ "brief_id": brief.id }))
+        }
+        "brief_status" => briefs::status(&Library::open(tools.library())?),
+        "ask_image" => {
+            #[derive(Deserialize)]
+            struct Args {
+                ask_id: i64,
+                edit: String,
+                photo_id: i64,
+                long_edge: usize,
+            }
+            let a: Args = args(command, a)?;
+            let lib = Library::open(tools.library())?;
+            let edge = a.long_edge.clamp(64, 4096);
+            let jpeg = briefs::picture(&lib, a.ask_id, &a.edit, a.photo_id, edge)?;
+            Ok(json!({ "images": [data_url(&jpeg)] }))
+        }
+        "answer_ask" => {
+            let mut a = a;
+            let id = a.as_object_mut().and_then(|m| m.remove("ask_id"));
+            let id = id.and_then(|v| v.as_i64()).unwrap_or_default();
+            let lib = Library::open(tools.library())?;
+            let ask = lib.answer_ask(id, &args(command, a)?)?;
+            briefs::log_answer(&lib, &ask)?;
+            Ok(json!({ "answered": true }))
+        }
+        "pause_ai" => {
+            #[derive(Deserialize)]
+            struct Args {
+                paused: bool,
+            }
+            let a: Args = args(command, a)?;
+            Library::open(tools.library())?.pause_brief(a.paused)?;
+            Ok(json!({ "paused": a.paused }))
+        }
+        "undo_brief" => {
+            let mut lib = Library::open(tools.library())?;
+            let brief = lib
+                .open_brief()?
+                .ok_or_else(|| Error("There's nothing to undo any more.".into()))?;
+            let (batch, photos) = lib.undo_brief(&brief)?;
+            Ok(json!({ "batch_id": batch, "photo_ids": photos }))
+        }
+        "end_brief" => {
+            Library::open(tools.library())?.end_brief()?;
+            Ok(json!({ "ended": true }))
+        }
         "photos" => {
             let a: PhotosArgs = args(command, a)?;
             let lib = Library::open(tools.library())?;
@@ -744,6 +852,12 @@ fn run(tools: &Tools, command: &str, a: Value) -> Result<Value> {
                 shoot: a.shoot_id,
                 verdict: a.verdict,
             })?;
+            if let Some(ids) = a.photo_ids {
+                let order: std::collections::HashMap<_, _> =
+                    ids.into_iter().enumerate().map(|(i, id)| (id, i)).collect();
+                photos.retain(|p| order.contains_key(&p.id));
+                photos.sort_by_key(|p| order[&p.id]);
+            }
             let query = match a.album_id {
                 Some(id) => Some(
                     lib.albums()?

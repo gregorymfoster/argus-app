@@ -97,8 +97,12 @@ pub struct Status {
 }
 
 pub fn status() -> Status {
+    status_of(&files(), available())
+}
+
+/// [`status`] of any downloaded model's files.
+pub fn status_of(files: &[ModelFile], installed: bool) -> Status {
     let d = dir();
-    let files = files();
     let have = |f: &ModelFile| {
         let done = d.join(&f.file);
         let part = d.join(format!("{}.part", f.file));
@@ -108,7 +112,7 @@ pub fn status() -> Status {
             .unwrap_or(0)
     };
     Status {
-        installed: available(),
+        installed,
         bytes: files.iter().map(|f| f.bytes).sum(),
         have_bytes: files.iter().map(have).sum(),
         folder: d.to_string_lossy().into_owned(),

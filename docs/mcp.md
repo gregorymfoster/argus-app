@@ -2,65 +2,58 @@
 
 The Mac app, CLI and MCP server share one Library and one editing engine. The helper speaks stdio to the client that started it. It opens no network port. The client can send tool results, including previews, to its model provider. Choose a client you trust with the Photos and the Library.
 
-## Connect a local agent
+## Connect Claude or ChatGPT
 
-Open the Library once in Argus. Substitute its actual folder below. A release includes the matching helper inside the app.
+The person's own app does the thinking, on the plan they already pay for. Argus calls no model and holds no key.
 
-```sh
-helper=/Applications/Argus.app/Contents/Resources/bin/argus
-library="$HOME/Pictures/Argus/library"
-"$helper" doctor --library "$library"
-codex mcp add argus -- "$helper" mcp --compact --library "$library"
-```
+- **Claude for Mac:** `argus connect claude` writes a desktop extension, `Argus.mcpb`. Open it and press Install in Claude. The extension only starts the helper inside `Argus.app`, so it never needs an update.
+- **ChatGPT for Mac and Codex:** `argus connect chatgpt` adds Argus to `~/.codex/config.toml`, which both read, and leaves the rest of the file as it was. Quit the app and open it again.
 
-Start a new session and ask for `agent_status`. Check the path and version before writing anything. If you switch Libraries, update the client’s path too. The helper refuses to open a missing Library.
+`argus connect` alone says which are on this Mac, which are set up and when each last started the helper. The code is `engine/src/ai_apps.rs`.
 
-In compact mode the client sees the tools for a typical Shoot and three ways to reach the rest. Ask `find_tools` for a `query` such as `mask` or the exact `name` of a tool such as `import_folder`. Read its schema. Pass `{name, arguments}` to `read_tool` for a read or `run_tool` for a write. Omit `--compact` to list every tool up front. From the shell, use `argus tools --query mask`, `argus describe add_mask` and `argus tool NAME JSON --library "$library" --out preview.jpg`. JPEGs go to files or MCP image parts.
+The helper is `/Applications/Argus.app/Contents/Resources/bin/argus`. Any other MCP client can start it as `argus mcp`, for example `claude mcp add argus -- /Applications/Argus.app/Contents/Resources/bin/argus mcp`. It serves the Library open in Argus. When the person opens another one, the next call says so and nothing runs there until the client asks for `start_here`, because Photo ids mean other Photos in it. `--library DIR` stays on one Library instead.
+
+With `--compact` the client sees the tools for a typical Shoot and three ways to reach the rest. Ask `find_tools` for a `query` such as `mask` or the exact `name` of a tool such as `import_folder`. Read its schema. Pass `{name, arguments}` to `read_tool` for a read or `run_tool` for a write. Omit `--compact` to list every tool up front. From the shell, use `argus tools --query mask`, `argus describe add_mask` and `argus tool NAME JSON --library "$library" --out preview.jpg`. JPEGs go to files or MCP image parts.
+
+The Mac app runs the Queue. To run queued work with the app closed, set `ARGUS_QUEUE=on` for the helper. This can also start pending deliveries. If Claude doesn't show Argus, look at `~/Library/Logs/Claude/mcp-server-argus.log`: the helper writes a line there when it starts, and its errors.
+
+## What the app knows without a skill
+
+Connecting is all the person does. `start_here` returns the guide (`engine/src/guide.md`): how to agree on the Photos, cull, choose a style together, edit each frame, check it at 100%, work in Layers, and export. It comes with the Brief if there is one, the Rules, the newest Shoots and the styles the person chose before.
+
+A tool result carries it because nothing else reaches every app. Claude's own app drops a server's `instructions` ([claude-ai-mcp #93](https://github.com/anthropics/claude-ai-mcp/issues/93), still open 2026-12-30), Claude Code cuts them and every tool description at 2,048 characters, and OpenAI asks for the key points in the first 512. So the helper refuses every other tool until `start_here` has been called, and again after 20 quiet minutes, because Claude's app keeps one helper for all its chats. Change how the AI apps work by editing the guide, not a prompt somewhere else.
+
+## A job in Argus
+
+A **Brief** is what the person handed over: these Photos, this kind of edit, this note. They start one with **Hand to AI**, which opens Claude or ChatGPT with a message ready to send, or the app starts one with `start_brief` after they agree in a chat. While it's open, the Status bar shows how far the app has got and the last things it did, with Pause and Undo all.
+
+An **Ask** is the app putting Drafts in front of them. `ask_person` shows up to 4 edits of up to 6 Photos full size in Argus, brings the window forward if the person is still in the AI app, and returns at once; `read_answer` waits up to 50 seconds for the answer. The Ask keeps the Recipes as they were, so the answer is about what they saw (`formal/Asks.tla`). The code is `engine/src/library/briefs.rs` and `engine/src/tools/briefs.rs`.
+
+## The person's Rules
+
+What an AI app may do in a Library is up to the person, not the prompt. Argus holds every call that comes through `call_agent` (MCP and the CLI's agent commands) to the Library's Rules, and never the person's own window. The code is `engine/src/library/rules.rs`; `agent_status` shows them as `rules`.
+
+| Rule | Starts | What happens |
+| --- | --- | --- |
+| `no_added_blur` | on | An edit, Draft or Suggestion with more Lens Blur than the saved edit has is refused. Keeping the person's blur, turning it down and Undo are fine |
+| `min_long_edge` | off | Exports get it as `min_long_edge`: every file is at least that long after cropping, enlarged if need be (`enlarged` in the reply). A smaller size is refused unless `allow_small` is true, for when the person asked for one |
+| `inspect_first` | on | `commit_drafts` with `apply` saves nothing until `inspect_edit` has looked at each Draft as it is |
+| `ask_style` | on | In a Brief, no edit is saved until the person has chosen a style from an Ask. `start_brief` with `choose_for_them` is for when they said to choose for them |
+
+The person changes them with `argus rules --library DIR --min-long-edge 8000` (`0` for no limit; `--no-added-blur on|off`, `--inspect-first on|off`, `--ask-style on|off`). No tool can. An assistant with a shell must not either, unless they ask.
 
 ## Finish a Shoot
 
 1. Import the folder or choose a Shoot from `list_shoots`. Page through `get_contact_sheet`. Compact legends give the column names once in `fields` and common values in `shared`. Keep Photo IDs separate from tile numbers.
 2. Call `cull_batch` with one decision per Photo. Save its batch ID and revision map for Undo. A person’s flags and stars take precedence. Check which decisions Argus skipped.
-3. Call `review_selection` with `picks_of` set to the Shoot ID. Keep the returned selection and revisions. Try `render_photo` with `set`, for example `{"photo_id":7,"set":{"exposure":0.3},"compare":true,"original":true}`. This puts the original, saved edit and draft side by side with matching framing. Add a zero-based `face` or a `region` for a native detail crop. Check `denoise.state` before judging noise. Pending means the requested base was unavailable when Argus rendered the preview. See `denoise_status` for the actual job.
-4. Pass revisions as `expected` to `propose_edits`. Stage a review or apply the batch within the scope the person approved. On a conflict, render the proposed Recipe beside the latest edit before deciding what to keep. Review again after a change. A short selection is a snapshot, so its ID will go stale.
-5. With Argus closed, use `work_shoot` to check the Queue. Use `action: "wait"` to watch a worker or `"next"` for local work on this Shoot. Check `ran`, holds and failures. Repeat while ready or recoverable. Use `job_ids` for a subset. Setting `now: true` skips the idle delay. Delivery stays separate.
-6. Review the final Picks. Pass `photo_ids`, `picks_of`, `selection`, `expected` and `export` to `export_plan` and then inside `start_run.args` with `kind: "export"`. A new or missing Pick stops the Run before it freezes. To deliberately include a person’s Reject, review explicit IDs and set `allow_rejected: true`. After approval the Run keeps its files and edits even if someone changes the Picks.
-7. Call `run_export`, then `export_plan` with `verify: true`. Check for missing or changed files. Use `inspect_export` with the receipt digest and the same Export settings to see the actual output. Receipts require Usage recording. Use `save_handoff` with the current selection, Shoot ID and optional skipped IDs and Export settings. A new session can read the checkpoint in `agent_status` with `shoot_id`. Recheck files before relying on a previous verification.
+3. For a look that needs more than sliders, work in Drafts: `save_draft` keeps named edits beside many Photos at once, `render_proofs` compares them on one image, and `inspect_edit` with `photo_ids` checks a few Photos per call and lists the ones `left`. Look at any with findings by `photo_id`, then `commit_drafts`. `agent_status` with `shoot_id` counts Picks drafted, inspected, saved and exported.
+4. Call `review_selection` with `picks_of` set to the Shoot ID. Keep the returned selection and revisions. Try `render_photo` with `set`, for example `{"photo_id":7,"set":{"exposure":0.3},"compare":true,"original":true}`. This puts the original, saved edit and draft side by side with matching framing. Add a zero-based `face` or a `region` for a native detail crop. Check `denoise.state` before judging noise. Pending means the requested base was unavailable when Argus rendered the preview. See `denoise_status` for the actual job.
+5. Pass revisions as `expected` to `propose_edits`. Stage a review or apply the batch within the scope the person approved. On a conflict, render the proposed Recipe beside the latest edit before deciding what to keep. Review again after a change. A short selection is a snapshot, so its ID will go stale.
+6. With Argus closed, use `work_shoot` to check the Queue. Use `action: "wait"` to watch a worker or `"next"` for local work on this Shoot. Check `ran`, holds and failures. Repeat while ready or recoverable. Use `job_ids` for a subset. Setting `now: true` skips the idle delay. Delivery stays separate.
+7. Review the final Picks. Pass `photo_ids`, `picks_of`, `selection`, `expected` and `export` to `export_plan` and then inside `start_run.args` with `kind: "export"`. A new or missing Pick stops the Run before it freezes. To deliberately include a person’s Reject, review explicit IDs and set `allow_rejected: true`. After approval the Run keeps its files and edits even if someone changes the Picks.
+8. Call `run_export`, then `export_plan` with `verify: true`. Check for missing or changed files. Use `inspect_export` with the receipt digest and the same Export settings to see the actual output. Receipts require Usage recording. Use `save_handoff` with the current selection, Shoot ID and optional skipped IDs and Export settings. A new session can read the checkpoint in `agent_status` with `shoot_id`. Recheck files before relying on a previous verification.
 
 To pick up the work yourself, open the Shoot, press ⌘K and choose **Take over remaining Picks**. That opens Picks with a pending assistant draft or no saved edit. Use **Review assistant edits** in the grid to apply just the changes you want.
-
-## Add Argus to Claude Desktop
-
-Local release builds include a matching helper at `/Applications/Argus.app/Contents/Resources/bin/argus`. If you use an older build or run from the repo, build the helper from the same checkout and use its absolute path instead.
-
-```sh
-cargo build --release -p argus-cli
-```
-
-Then open Claude Desktop's Settings, go to Developer, and press Edit Config. That opens `~/Library/Application Support/Claude/claude_desktop_config.json`. Add an `argus` entry under `mcpServers` (keep any servers already there), with absolute paths:
-
-```json
-{
-  "mcpServers": {
-    "argus": {
-      "command": "/Applications/Argus.app/Contents/Resources/bin/argus",
-      "args": ["mcp", "--library", "/Users/you/Pictures/Argus/Argus.library"]
-    }
-  }
-}
-```
-
-Open the Library in Argus first. The server checks for an existing `library.db` and exits on a missing path. Use the same folder in both clients. The Mac app normally runs the Queue. To run queued work with the app closed, set `ARGUS_QUEUE=on` for the helper. This can also start pending deliveries.
-
-Quit Claude Desktop completely (Cmd-Q) and reopen it. Argus then appears in the tools menu under the chat box. Try "Import ~/Pictures/2026-10-12_tahoe into Argus and show me the contact sheet", then "reject the blurry ones".
-
-If it doesn't show up, look at `~/Library/Logs/Claude/mcp-server-argus.log`. The server writes one line to stderr when it starts, and errors land there too.
-
-## Add Argus to Claude Code
-
-```sh
-claude mcp add argus -- /Applications/Argus.app/Contents/Resources/bin/argus mcp --library /Users/you/Pictures/Argus/Argus.library
-```
 
 ## Review a selection together
 
@@ -79,7 +72,8 @@ For Export, include `expected` alongside `photo_ids` and `export` in `start_run.
 
 | Tool | What it does |
 | --- | --- |
-| `agent_status` / `save_handoff` | Check the connected Library, build, worker, unfinished Runs and remaining Picks. Save the most recent review and optional file verification for this Shoot. |
+| `start_here` | The guide to working in Argus, with the Brief, Rules, newest Shoots and past choices. First in every conversation |
+| `agent_status` / `save_handoff` | Check the connected Library, build, worker, unfinished Runs, the settings of the `last_export` and remaining edits. `picks_without_recorded_export` lists Picks with no logged Export, or returns null when Usage is off. Verify current files separately with `export_plan`. Save the most recent review and optional file verification for this Shoot. |
 | `cull_batch` | Apply per-Photo Verdicts, reasons and stars as one undoable batch. |
 | `denoise_status` | Check the available base and any Denoise job for this Photo. |
 | `face_crops` | Compare detected faces from the original previews. |
@@ -93,6 +87,7 @@ For Export, include `expected` alongside `photo_ids` and `export` in `start_run.
 | `list_photos` | Photos in capture order with Verdict, reason and Stack; filter by Shoot or Verdict |
 | `find_cards` | Memory cards mounted on this Mac (volumes with a `DCIM` folder) |
 | `scan_folder` | The photos in a folder or on a Card without importing them, each marked if the Library already has it (same name, size and capture time); a RAW+JPEG frame is one Photo, the RAW; `shoots` proposes a Shoot per outing (a new one after an hour's gap) |
+| `open_photos` | Open selected files or the photos directly in a folder in place. Pass absolute `paths`. Returns `photo_ids` including matches already in the Library, their common source `folder` if any, and `failed`. Use Import for Cards. |
 | `import_folder` | Import a folder, or just the chosen `files` in it, as one new Shoot. A RAW+JPEG frame is one Photo (the RAW, with its JPEG kept beside it, or skipped with `raw_only`) (dedupes, never writes to originals) |
 | `estimate_import` | How much disk an Import would take before running it: the originals' size, whether they'd be copied into the Library, the estimated previews, the total and the free space. Reads file sizes only |
 | `library_storage` | Where the Library folder is and what each part takes on disk (originals inside and outside it, previews, cache, database, Backups), how many originals are missing, and the free space |
@@ -134,6 +129,13 @@ For Export, include `expected` alongside `photo_ids` and `export` in `start_run.
 | `rerate_shoot` | Learn as you cull: refresh a culled Shoot's AI stars from the person's Picks and Rejects so far (not an undo step), and return the Keepers first `order` (every Photo but the Rejects, likeliest keeper first) |
 | `read_recipe` / `write_recipe` | Read a Photo's Recipe, or save one as a new Version on many Photos in one batch |
 | `propose_edits` | Send the revisions from `review_selection` as `expected` and one entry per Photo in `edits`. Each entry needs `photo_id` and `set`. You can add `note` and `relative`. Argus stages Suggestions unless you pass `apply: true` at the person’s request. One stale revision stops the whole batch. |
+| `save_draft` | Keep named edits beside Photos without changing the saved edit: settings, local adjustments with Masks and Spots, many Photos per call, branched `from` `saved`, `original`, `auto` or another Draft. They last across sessions |
+| `list_drafts` / `drop_drafts` | Drafts on Photos or in a Shoot, with whether each was inspected and whether the saved edit changed since; or forget them |
+| `render_proofs` | One labelled image comparing edits side by side: a row per Photo, a column per edit, the whole frame or the same `face` or `region` in every cell, with light measurements per cell. `not_shown` lists the Photos for the next call |
+| `inspect_edit` | One edit up close: the frame before and after, faces at 100% and each suspicious spot, with findings (seams, halos, smoothed skin, lifted noise, new clipping) and measurements per face and local adjustment. With `photo_ids`, a quicker look at up to eight: each frame and its worst spot, findings only, and the ones `left` for the next call |
+| `start_brief` | Tell Argus which Photos the app is about to edit, so the person sees progress and can pause it or undo everything |
+| `ask_person` / `read_answer` | Show Drafts to the person in Argus to choose a style or check finished Photos, then wait for their answer. `alike` names pairs that look nearly the same |
+| `commit_drafts` | Turn Drafts into Suggestions to review in Argus, or with `apply: true` save them as one undoable batch. Refuses when the person edited a Photo since, or while the `inspect_first` Rule is on and a Draft hasn't been inspected |
 | `edit_recipe` | Change a few settings (exposure, temp, tint, contrast, highlights, shadows, whites, blacks, vibrance, saturation, `hsl.<colour>.<hue\|sat\|lum>`, and the retouch amounts `skin`, `eyes`, `teeth` and `correction.face`) on many Photos as one batch, absolute or relative |
 | `auto_edit` | Lightroom's Auto on `photo_ids` or every Photo of `shoot_id`, as one batch: exposure, tone, white balance and vibrance measured from small renders of each Photo (well under a second each, no model); the rest of the Recipe is kept |
 | `learn_edit_head` | Learn this Library's own Edit head from every RAW the person has exported, on top of the one Argus ships; Auto uses it when the Edit head is on |
@@ -147,6 +149,9 @@ For Export, include `expected` alongside `photo_ids` and `export` in `start_run.
 | `add_spot` / `edit_spot` / `remove_spot` | Lightroom's Heal and Clone: cover a small circle (blemish, stray hair, dust) with pixels from elsewhere in the Photo, on many Photos as one batch; Argus picks the source unless `from` is given. Move, resize, re-source or remove one by id |
 | `pick_spot_source` | Where Argus would copy from for a Spot, without changing anything (the Edit screen's Heal tool) |
 | `view_mask` | See where a Mask lands, tinted over the render, with the share of the frame it covers |
+| `layer_stats` | Per Layer, top first: the share of the frame its Mask covers, and lightness, warmth, tint, chroma and clipping under it before the Layers and after the stack (Deep mode) |
+| `deep_models` | Whether Deep mode's selection models are installed (SAM 2.1 for click and box, OWLv2 for words; 403 MB in the models folder); without them select Masks follow colour edges and words Masks know only the built-in kinds. `download: true` queues the one-time download (job `download_model` with `model: "deep"`) |
+| `match_layer` | Carry one Layer to other Photos and solve its Exposure and Temp per Photo so lightness and warmth under its Mask match the source; flags Photos where the Mask found nothing |
 | `view_depth` | Lens Blur's depth map, the focal range in use, a depth histogram, and the range around a point |
 | `render_photo` | See a Photo with its edits, rendered from the original (or try a draft Recipe without saving it) |
 | `list_versions` | A Photo's Recipe history: every Version with who made it and its batch label |

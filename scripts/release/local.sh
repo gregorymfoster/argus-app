@@ -68,12 +68,22 @@ case "${ARGUS_BUILD_PRIORITY:-gentle}" in
 esac
 step "Building Argus $VERSION (${ARGUS_BUILD_PRIORITY:-gentle} priority)"
 rm -rf "$OUT" && mkdir -p "$OUT"
+# Sign with Greg's Developer ID (scripts/release/signing-setup.sh), so every release has the same
+# identity (his Team ID) and Keychain's Always Allow for "Argus Google Drive" carries over. An
+# ad-hoc signature ("-") names only this build's code hash: macOS then asks after each update.
+SIGN_ID="${ARGUS_SIGNING_IDENTITY:-$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application: .*\)"$/\1/p' | head -n1)}"
+if [ -z "$SIGN_ID" ]; then
+  echo "release: WARNING no Developer ID certificate; signing ad-hoc, so macOS will ask for the Google Drive Keychain item again. See docs/release.md, Signing." >&2
+  SIGN_ID=-
+fi
+# Tauri notarizes by itself when these are set; local.sh notarizes the .dmg with notarytool instead.
+unset APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID APPLE_API_KEY APPLE_API_ISSUER APPLE_API_KEY_PATH APPLE_CERTIFICATE
 node -e '
-  const [v, k, e] = process.argv.slice(1);
+  const [v, k, e, id] = process.argv.slice(1);
   console.log(JSON.stringify({ version: v,
-    bundle: { resources: { "../target/release/argus": "bin/argus" }, createUpdaterArtifacts: true, macOS: { signingIdentity: "-" } },
+    bundle: { resources: { "../target/release/argus": "bin/argus" }, createUpdaterArtifacts: true, macOS: { signingIdentity: id } },
     plugins: { updater: { pubkey: k, endpoints: [e] } } }));' \
-  "$VERSION" "$(cat "$KEY.pub")" "https://github.com/$RELEASE_REPO/releases/latest/download/latest.json" \
+  "$VERSION" "$(cat "$KEY.pub")" "https://github.com/$RELEASE_REPO/releases/latest/download/latest.json" "$SIGN_ID" \
   > "$OUT/release.conf.json"
 export TAURI_SIGNING_PRIVATE_KEY="$KEY"
 TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$(cat "$KEY.password")"
@@ -93,6 +103,11 @@ fi
 export ARGUS_RELEASE_VERSION="$VERSION"
 "${PRIO[@]}" cargo build --locked --release -p argus-cli
 [ "$(target/release/argus --version)" = "argus $VERSION" ] || die "helper version mismatch"
+# Tauri signs only the app's own executable; the helper rides along as a resource, and
+# notarization rejects any executable not signed with the Developer ID, hardened, timestamped.
+if [ "$SIGN_ID" != - ]; then
+  codesign --force --options runtime --timestamp -s "$SIGN_ID" target/release/argus || die "couldn't sign the helper"
+fi
 # npm ci wipes and reinstalls node_modules; skip it when the lockfile hasn't changed since.
 scripts/cached app-npm --in app/package.json --in app/package-lock.json --out app/node_modules \
   -- sh -c 'cd app && npm ci --no-audit --no-fund'
@@ -111,11 +126,34 @@ unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
 
 step "Collecting the release files"
 bundle=app/target/release/bundle
-scripts/timeout 90 uv run --isolated --with 'jsonschema==4.26.0' python scripts/release/check-helper.py \
+# The identity Keychain remembers: one certificate for every release, not this build's hash.
+codesign --verify --deep --strict "$bundle/macos/Argus.app" || die "Argus.app's signature doesn't verify"
+req=$(codesign -d -r- "$bundle/macos/Argus.app" 2>&1)
+if [ "$SIGN_ID" != - ]; then
+  case "$req" in *'identifier "com.gregorymfoster.argus"'*'certificate leaf[subject.OU]'*) ;;
+    *) die "Argus.app isn't signed by \"$SIGN_ID\": $req" ;; esac
+fi
+scripts/timeout 90 uv run --script scripts/release/check-helper.py \
   "$bundle/macos/Argus.app/Contents/Resources/bin/argus" "$VERSION"
 tarball=$(ls "$bundle"/macos/*.app.tar.gz | head -n1)
 [ -f "$tarball.sig" ] || die "updater signature missing; is the signing key right?"
 cp "$(ls "$bundle"/dmg/*.dmg | head -n1)" "$OUT/$name.dmg"
+# Notarize the first-install .dmg so Gatekeeper opens it without "Open Anyway" (ADR 0004).
+# Updates come through the updater, aren't quarantined, and don't need it.
+if [ "$SIGN_ID" != - ]; then
+  codesign --force --timestamp -s "$SIGN_ID" "$OUT/$name.dmg"
+  # The same App Store Connect API key Recap's release notarizes with (apps/mac/recap/Scripts/release.sh).
+  ASC_KEY_ID="${ASC_KEY_ID:-}"
+  ASC_ISSUER="${ASC_ISSUER:-}"
+  ASC_KEY_PATH="${ASC_KEY_PATH:-$HOME/.appstoreconnect/private_keys/AuthKey_$ASC_KEY_ID.p8}"
+  [ -f "$ASC_KEY_PATH" ] || die "no App Store Connect API key at $ASC_KEY_PATH, needed to notarize"
+  step "Notarizing the .dmg (usually a few minutes)"
+  scripts/timeout 1800 xcrun notarytool submit "$OUT/$name.dmg" \
+    --key "$ASC_KEY_PATH" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER" --wait > "$OUT/notarize.log" 2>&1 || true
+  cat "$OUT/notarize.log"
+  grep -q "status: Accepted" "$OUT/notarize.log" || die "notarization failed; see $OUT/notarize.log"
+  xcrun stapler staple "$OUT/$name.dmg" || die "couldn't staple the notarization ticket"
+fi
 cp "$tarball" "$OUT/$name.app.tar.gz"
 node scripts/release/latest-json.mjs --version "$VERSION" --repo "$RELEASE_REPO" --tag "$TAG" \
   --platform "$PLATFORM" --bundle "$name.app.tar.gz" --sig "$tarball.sig" --notes "Argus $VERSION" \

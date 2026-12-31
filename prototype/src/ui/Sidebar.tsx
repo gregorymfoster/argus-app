@@ -1,7 +1,8 @@
-import { Clock, Download, Flag, Images, Plus, Search, Users } from 'lucide-react';
+import { Clock, Download, Flag, FolderOpen, ImagePlus, Images, Plus, Search, Users } from 'lucide-react';
 import { OTHER_SHOOTS, PHOTOS, SHOOT } from '../data/shoot';
 import { useRef, useState, type MouseEvent } from 'react';
 import { LIVE, inCollection, openShoot, openShootToExport } from '../data/live';
+import { openPhotos } from '../data/openPhotos';
 import { ShootItem } from './ShootItem';
 import { useLibrary, verdictOf } from '../store/library';
 import { go, type Route } from '../router';
@@ -78,6 +79,12 @@ export function Sidebar({ route, onPalette, onExport, onAuto, onCull }: { route:
         <Download size={14} />
         Import
         <span className="hint">⇧⌘I</span>
+      </button>
+      <button className="nav-item" onClick={() => void openPhotos('files')} data-testid="nav-open-photos" title="Edit photos in place or drop them from Finder">
+        <ImagePlus size={14} /> Open photos… <span className="hint">⌘O</span>
+      </button>
+      <button className="nav-item" onClick={() => void openPhotos('folder')} data-testid="nav-open-folder" title="Edit the photos in this folder without its subfolders">
+        <FolderOpen size={14} /> Open folder… <span className="hint">⇧⌘O</span>
       </button>
       <div className="nav-label">Library</div>
       <button className={`nav-item ${SHOOT.id === 'all' && route.name === 'cull' ? 'active' : ''}`} onClick={() => view('all')} aria-current={SHOOT.id === 'all' || undefined} data-testid="nav-all">

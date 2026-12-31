@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import { Toaster as Sonner, type ToasterProps } from 'sonner';
 
-// The bars docked at the bottom of each screen: the Status bar (which holds each screen's footer), the Loupe's flag row and the Look's bar. Toasts sit just above whichever is
-// highest, so an Undo toast never covers the key hints.
-const BOTTOM_BARS = '.status-bar, .loupe-bar';
+// The bars docked at the bottom of each screen: the Status bar (which holds each screen's footer), the Loupe's flag row and the
+// Import dialog's footer (a cull's toast covered its Add to, 2026-12-30). Toasts sit just above whichever is highest, so an
+// Undo toast never covers the key hints.
+const BOTTOM_BARS = '.status-bar, .loupe-bar, .imp-foot';
 const GAP = 12;
 
 function useBottomOffset() {

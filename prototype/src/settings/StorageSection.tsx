@@ -38,7 +38,7 @@ import {
   type When,
 } from '../data/backups';
 import { Seg } from '../ui/kit';
-import { ProgressBar, eta } from '../ui/Progress';
+import { ProgressBar, duration } from '../ui/Progress';
 import { SpaceOnMac } from './SpaceOnMac';
 import { errorText } from '../data/errors';
 
@@ -90,7 +90,7 @@ export function StorageSection() {
       setPlaces(p);
       refreshPolls('backup_places');
     } catch (e) {
-      setError(String(e));
+      setError(errorText(e));
     }
   }, []);
   useEffect(() => {
@@ -109,6 +109,8 @@ export function StorageSection() {
   if (place) return <PlaceDetail place={place} job={running.find((j) => j.args.place === place.id)} onBack={() => setOpen(null)} onChange={refresh} />;
 
   const denoise = disk.denoise_cache ?? { bytes: 0, files: 0 };
+  // Greys only: blue, red, green and amber mean Pick, Reject, done and the Shoot elsewhere. Brightest is
+  // what can't be rebuilt (originals), faintest what can (previews, caches); Greg 2026-12-30.
   const parts = [
     { key: 'originals', label: 'Originals in the Library', where: 'originals/', u: disk.originals_in_library, color: 'var(--text)', why: places.places.length ? 'Check coverage under Backups' : 'Only copy until backed up' },
     {
@@ -127,11 +129,11 @@ export function StorageSection() {
       color: 'var(--border-strong)',
       why: 'Downloads for Edit and Export',
     },
-    { key: 'db', label: 'Edits and Library database', where: 'library.db', u: disk.database, color: 'var(--done)', why: 'Every Verdict, Recipe and Look' },
-    { key: 'snapshots', label: 'Database backups', where: 'backups/', u: disk.backups, color: 'var(--shoot)', why: 'Daily copies on this Mac' },
-    { key: 'previews', label: 'Previews', where: 'previews/', u: disk.previews, color: 'var(--pick)', why: 'Rebuildable from the originals' },
-    { key: 'denoise', label: 'AI Denoise cache', where: 'cache/denoise/', u: denoise, color: 'var(--accent)', why: `Rebuildable · up to ${Math.round((disk.denoise_cap ?? 0) / 2 ** 30)} GB` },
-    { key: 'cache', label: 'Other cache', where: 'cache/', u: { bytes: Math.max(0, disk.cache.bytes - denoise.bytes), files: Math.max(0, disk.cache.files - denoise.files) }, color: 'var(--reject)', why: 'Rebuildable' },
+    { key: 'db', label: 'Edits and Library database', where: 'library.db', u: disk.database, color: 'var(--text-3)', why: 'Every Verdict, Recipe and Look' },
+    { key: 'snapshots', label: 'Database backups', where: 'backups/', u: disk.backups, color: 'var(--text-3)', why: 'Daily copies on this Mac' },
+    { key: 'previews', label: 'Previews', where: 'previews/', u: disk.previews, color: 'var(--border-hover)', why: 'Rebuildable from the originals' },
+    { key: 'denoise', label: 'AI Denoise cache', where: 'cache/denoise/', u: denoise, color: 'var(--border-hover)', why: `Rebuildable · up to ${Math.round((disk.denoise_cap ?? 0) / 2 ** 30)} GB` },
+    { key: 'cache', label: 'Other cache', where: 'cache/', u: { bytes: Math.max(0, disk.cache.bytes - denoise.bytes), files: Math.max(0, disk.cache.files - denoise.files) }, color: 'var(--border-hover)', why: 'Rebuildable' },
   ];
   const whole = disk.total.bytes + (disk.free_bytes ?? 0) || 1;
   const connected = places.places.filter((p) => p.available).length;
@@ -359,7 +361,7 @@ function PlaceDetail({ place: p, job, onBack, onChange }: { place: Place; job?: 
             <span className="mono muted">{whenText(r.at)}</span>
             <span title={r.why}>{r.why}</span>
             <span className="mono">{r.bytes ? `+${r.files.toLocaleString()} · ${bytes(r.bytes)}` : `${r.files.toLocaleString()} files`}</span>
-            <span className="mono faint">{r.secs < 5 ? '<5 s' : (eta(r.secs) ?? '–').replace('~', '')}</span>
+            <span className="mono faint">{r.secs < 5 ? '<5 s' : duration(r.secs)}</span>
             <span>
               <span className={`store-tag ${r.ok ? 'ok' : 'warn'}`} title={r.check}>
                 {r.check}
@@ -552,8 +554,8 @@ function AddPlace({ onDone }: { onDone: () => void }) {
                     {!est.fits
                       ? `Needs ${bytes(est.bytes)}; only ${bytes(est.free_bytes)} free there.${toDrive ? ' Free some space in Drive, or copy Edits only.' : ''}`
                       : toDrive
-                        ? `About ${(eta(est.secs) ?? 'a few seconds').replace('~', '')} at a typical upload speed (estimate). Runs on the Queue, 10 minutes at a time, and carries on after a quit.`
-                        : `About ${(eta(est.secs) ?? 'a few seconds').replace('~', '')} to write${cloud ? ', then the app uploads it at its own pace' : ''}. Runs on the Queue and carries on after a quit.`}
+                        ? `About ${est.secs < 5 ? 'a few seconds' : duration(est.secs)} at a typical upload speed (estimate). Runs on the Queue, 10 minutes at a time, and carries on after a quit.`
+                        : `About ${est.secs < 5 ? 'a few seconds' : duration(est.secs)} to write${cloud ? ', then the app uploads it at its own pace' : ''}. Runs on the Queue and carries on after a quit.`}
                   </span>
                 </div>
               )}

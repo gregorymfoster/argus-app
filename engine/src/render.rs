@@ -2,7 +2,8 @@
 //! export share. RAW Photos go through [`crate::develop`]; JPEG Photos through
 //! [`crate::develop_rgb8`]. Originals are only read.
 
-use crate::library::{read_jpeg_upright, Library, Photo};
+use crate::develop::{white::White, Process};
+use crate::library::{read_rgb_upright, Library, Photo};
 use crate::masks::Analysis;
 use crate::pipeline::Primaries;
 use crate::recipe::Recipe;
@@ -130,6 +131,16 @@ pub(crate) fn inspected(
     recipe: &Recipe,
     long_edge: Option<usize>,
 ) -> Result<(RgbImage, &'static str)> {
+    inspected_with(photo, recipe, long_edge, masks_for(lib, photo, recipe))
+}
+
+/// [`inspected`] with the Analysis already read, so renders can run off the Library's thread.
+pub(crate) fn inspected_with(
+    photo: &Photo,
+    recipe: &Recipe,
+    long_edge: Option<usize>,
+    analysis: Option<Arc<Analysis>>,
+) -> Result<(RgbImage, &'static str)> {
     if photo.original() == crate::library::Original::InDrive {
         return Err(Error::original_in_drive(&photo.file_name));
     }
@@ -142,14 +153,7 @@ pub(crate) fn inspected(
         None if photo.kind != "raw" => "unsupported",
         None => "pending",
     };
-    let img = render_with_base(
-        photo,
-        recipe,
-        long_edge,
-        masks_for(lib, photo, recipe),
-        Primaries::Srgb,
-        base,
-    )?;
+    let img = render_with_base(photo, recipe, long_edge, analysis, Primaries::Srgb, base)?;
     Ok((img, state))
 }
 
@@ -189,7 +193,7 @@ fn develop_photo(
             let amount = crate::denoise::amount(recipe);
             let base = base.filter(|_| amount > 0.0);
             match long_edge
-                .map(|e| demosaiced(path, e))
+                .map(|e| demosaiced(path, e, recipe))
                 .transpose()?
                 .flatten()
             {
@@ -214,18 +218,18 @@ fn develop_photo(
                 }
                 None => match base {
                     Some(b) => {
-                        let raw = decode(path)?;
+                        let raw = decode(path)?.made_for(recipe);
                         let (w, h) = raw.crop_size();
+                        let mosaic = crate::pipeline::normalize_white_balance(&raw);
+                        let mut rgb = crate::pipeline::demosaic_bilinear(&mosaic, w, h, raw.cfa);
+                        raw.process.quiet(&mut rgb, w, h, true);
                         let d = Demosaiced {
                             width: w,
                             height: h,
-                            rgb: crate::pipeline::demosaic_bilinear(
-                                &crate::pipeline::normalize_white_balance(&raw),
-                                w,
-                                h,
-                                raw.cfa,
-                            ),
-                            camera_to_srgb: crate::pipeline::camera_to_srgb_matrix(raw.xyz_to_cam),
+                            rgb,
+                            camera: raw.camera(),
+                            thumb: Arc::new(crate::develop::thumb_of_raw(&raw)),
+                            window: crate::develop::WHOLE,
                             orientation: raw.orientation,
                             scale: 1.0,
                             lens: crate::lens::Lens::new(raw.lens.clone()),
@@ -247,8 +251,8 @@ fn develop_photo(
                 },
             }
         }
-        "jpeg" => {
-            let mut img = read_jpeg_upright(path)?;
+        "jpeg" | "png" | "heic" | "tiff" => {
+            let mut img = read_rgb_upright(path)?;
             let full = img.width().max(img.height()) as f32;
             if let Some(e) = long_edge.map(|e| e as u32) {
                 if img.width().max(img.height()) > e {
@@ -283,7 +287,7 @@ fn full_size(
     primaries: Primaries,
 ) -> Result<RgbImage> {
     Ok(develop(
-        &decode(path)?,
+        &decode(path)?.made_for(recipe),
         &DevelopOptions {
             recipe: recipe.clone(),
             analysis,
@@ -308,7 +312,9 @@ fn blended(d: &Demosaiced, den: &[f32], amount: f32) -> Result<Demosaiced> {
         rgb,
         width: d.width,
         height: d.height,
-        camera_to_srgb: d.camera_to_srgb,
+        camera: d.camera.clone(),
+        thumb: d.thumb.clone(),
+        window: d.window,
         orientation: d.orientation,
         scale: d.scale,
         lens: d.lens.fresh(),
@@ -326,40 +332,63 @@ struct Key {
     inode: u64,
     modified: Option<SystemTime>,
     long_edge: usize,
+    source: Source,
 }
 
-/// Whether reading the file moves its modified time, so the cache must not key on it.
+/// What a cached file is.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Touched {
-    No,
-    OnRead,
+enum Source {
+    /// A RAW, prepared for a rendering.
+    Raw(Process),
+    /// A denoised base. Reading one moves its modified time, so the cache must not key on it.
+    Base,
 }
 
 /// Recent RAWs taken through stages 1-3, newest first. Decoding a 61 MP RAW costs ~0.2 s
 /// and demosaicing another ~0.1 s, while colour and tone at 1536 px take ~10 ms, so the
-/// Edit screen's sliders re-render from here. A 1536 px entry is ~19 MB.
+/// Edit screen's sliders re-render from here. A 1536 px entry is ~19 MB, a 3072 px one ~75 MB.
 static DEMOSAICED: Mutex<VecDeque<(Key, Arc<Demosaiced>)>> = Mutex::new(VecDeque::new());
-const CACHE_BYTES: usize = 160 << 20;
+const CACHE_BYTES: usize = 256 << 20;
+// The open Photo and its Denoise base both fit at every size Edit draws at Fit (Drag preview,
+// view, Retina), or each drag would decode the RAW again.
+const _: () = {
+    const RGB_F32: usize = 12;
+    assert!(2 * RGB_F32 * (768 * 512 + 1536 * 1024 + 3072 * 2048) <= CACHE_BYTES);
+};
 
 /// Stages 1-3 for `path` at `long_edge`, from the cache when it has them. None when the
 /// RAW is no bigger than `long_edge`.
-fn demosaiced(path: &Path, long_edge: usize) -> Result<Option<Arc<Demosaiced>>> {
+fn demosaiced(path: &Path, long_edge: usize, recipe: &Recipe) -> Result<Option<Arc<Demosaiced>>> {
+    let source = Source::Raw(Process::of(&recipe.global));
     // Decode outside the lock, so other Photos render meanwhile.
-    cached(path, long_edge, Touched::No, || {
-        Ok(Demosaiced::new(&decode(path)?, long_edge))
+    cached(path, long_edge, source, || {
+        Ok(Demosaiced::new(&decode(path)?.made_for(recipe), long_edge))
     })
+}
+
+/// The light the camera balanced RAW `photo` for, from the image its measuring renders share.
+pub(crate) fn as_shot(photo: &Photo) -> Result<White> {
+    let path = Path::new(&photo.path);
+    Ok(
+        match demosaiced(path, crate::auto::MEASURE_EDGE, &Recipe::default())? {
+            Some(d) => d.camera.as_shot(),
+            None => decode(path)?.camera().as_shot(),
+        },
+    )
 }
 
 /// The denoised base `file` at the size of a [`demosaiced`] image with long edge
 /// `long_edge` (only `rgb`, `width` and `height` are meaningful).
 fn denoised(file: &Path, width: usize, height: usize) -> Result<Arc<Demosaiced>> {
-    cached(file, width.max(height), Touched::OnRead, || {
+    cached(file, width.max(height), Source::Base, || {
         let rgb = crate::denoise::base_for(file, width, height)?;
         Ok(Some(Demosaiced {
             width,
             height,
             rgb,
-            camera_to_srgb: [[0.0; 3]; 3],
+            camera: Default::default(),
+            thumb: Default::default(),
+            window: crate::develop::WHOLE,
             orientation: crate::Orientation::Normal,
             scale: 1.0,
             lens: Default::default(),
@@ -368,11 +397,18 @@ fn denoised(file: &Path, width: usize, height: usize) -> Result<Arc<Demosaiced>>
     .ok_or_else(|| Error("denoised base is empty".into()))
 }
 
+/// A full or half-size Denoise file is a single compressed stream. For
+/// provisional detail reuse the base Edit already fitted to its view. A
+/// cache miss leaves the expensive disk read to the settled render.
+pub(crate) fn warm_denoised(file: &Path) -> Result<Option<Arc<Demosaiced>>> {
+    cached(file, crate::denoise::VIEW_EDGE, Source::Base, || Ok(None))
+}
+
 /// `make()` for `path` at `long_edge`, through the cache of recent images.
 fn cached(
     path: &Path,
     long_edge: usize,
-    touched: Touched,
+    source: Source,
     make: impl FnOnce() -> Result<Option<Demosaiced>>,
 ) -> Result<Option<Arc<Demosaiced>>> {
     use std::os::unix::fs::MetadataExt;
@@ -381,11 +417,12 @@ fn cached(
         path: path.to_path_buf(),
         len: meta.len(),
         inode: meta.ino(),
-        modified: match touched {
-            Touched::No => meta.modified().ok(),
-            Touched::OnRead => None,
+        modified: match source {
+            Source::Raw(_) => meta.modified().ok(),
+            Source::Base => None,
         },
         long_edge,
+        source,
     };
     {
         let mut cache = DEMOSAICED.lock().unwrap();
@@ -409,6 +446,7 @@ fn cached(
                 && k.len == key.len
                 && k.inode == key.inode
                 && k.modified == key.modified
+                && k.source == key.source
                 && long_edge > 0
                 && k.long_edge > long_edge
                 && k.long_edge % long_edge == 0
@@ -431,6 +469,34 @@ fn cached(
         total <= CACHE_BYTES || Arc::ptr_eq(v, &d)
     });
     Ok(Some(d))
+}
+
+#[test]
+fn provisional_denoise_reuses_only_the_current_view_without_inflating_a_cold_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("test.v1.bin");
+    std::fs::write(&file, b"cold").unwrap();
+    assert!(warm_denoised(&file).unwrap().is_none());
+    let view = cached(&file, crate::denoise::VIEW_EDGE, Source::Base, || {
+        Ok(Some(Demosaiced {
+            width: 2,
+            height: 1,
+            rgb: vec![0.5; 6],
+            camera: Default::default(),
+            thumb: Default::default(),
+            window: crate::develop::WHOLE,
+            orientation: crate::Orientation::Normal,
+            scale: 1.,
+            lens: Default::default(),
+        }))
+    })
+    .unwrap()
+    .unwrap();
+    assert!(Arc::ptr_eq(&view, &warm_denoised(&file).unwrap().unwrap()));
+    let replacement = dir.path().join("new");
+    std::fs::write(&replacement, b"warm").unwrap();
+    std::fs::rename(replacement, &file).unwrap();
+    assert!(warm_denoised(&file).unwrap().is_none());
 }
 
 /// Encode as JPEG (4:2:0, as cameras do).

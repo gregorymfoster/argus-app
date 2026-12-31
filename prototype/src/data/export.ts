@@ -3,6 +3,7 @@
 // and the arguments the engine's `export_photos` takes. The dialog, Export mode, Settings ›
 // Export and the Status bar all read them here.
 
+import { isOpenedSet, openedFolder, onShootChange } from './live';
 import { SHOOT } from './shoot';
 import type { Photo } from '../domain/types';
 
@@ -50,8 +51,8 @@ export interface Preset {
 export const BUILT_IN: Preset[] = [
   // Measured on Greg's A7R V frames (2026-11-02, docs/export.md): past quality 85 the file
   // grows fast for little visible gain, and a full 61 MP frame at 85 is still only ~6 MB.
-  { id: 'recommended', label: 'Recommended · JPEG 85 full', set: { format: 'jpeg', size: 'full', quality: 85, sharpen: 'off', colorSpace: 'srgb' } },
-  { id: 'full', label: 'Full size JPEG', set: { format: 'jpeg', size: 'full', quality: 92 } },
+  { id: 'recommended', label: 'Recommended · JPEG 85', set: { format: 'jpeg', size: 'full', quality: 85, sharpen: 'off', colorSpace: 'srgb' } },
+  { id: 'full', label: 'Best quality · JPEG 92', set: { format: 'jpeg', size: 'full', quality: 92 } },
   { id: 'web', label: 'Web · 2048 px', set: { format: 'jpeg', size: '2048', quality: 85 } },
   { id: 'social', label: 'Instagram · 1080 short edge', set: { format: 'jpeg', size: 'short-1080', quality: 85, sharpen: 'standard' } },
   { id: 'phone', label: 'Phone · HEIC 12 MP', set: { format: 'heic', size: 'mp-12', quality: 85, sharpen: 'low' } },
@@ -86,6 +87,24 @@ export const load = (): Settings => {
   const saved = read<Partial<Settings>>(KEY, {});
   return { ...DEFAULTS, ...saved, watermark: { ...DEFAULTS.watermark, ...saved.watermark } };
 };
+
+// Keep changes while going back and forth between Edit and Export. Never
+// inherit a previous Shoot's delivery apps, watermark or Original preset.
+let openedSettings: Settings | undefined;
+onShootChange(() => { openedSettings = undefined; });
+export function exportSettings(): Settings {
+  if (!isOpenedSet()) return load();
+  const source = openedFolder();
+  return openedSettings ?? {
+    ...DEFAULTS, naming: 'original', shootFolder: false,
+    folder: source ? source.replace(/\/$/, '') + '/Edited' : DEFAULTS.folder,
+  };
+}
+
+export function rememberSettings(settings: Settings) {
+  if (isOpenedSet()) openedSettings = settings;
+  else write(KEY, settings);
+}
 
 /** Where exports go and what happens after, as Settings › Export shows them. */
 export type ExportPlace = Pick<Settings, 'folder' | 'shootFolder' | 'reveal' | 'addToPhotos' | 'toGoogle'>;

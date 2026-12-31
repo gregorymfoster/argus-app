@@ -163,6 +163,15 @@ await shot('10-settings-library', '#/cull', {
     await p.waitForTimeout(300);
   },
 });
+// AI and Compute, scrolled to the downloaded models (search by meaning, Deep mode's selection).
+await shot('10-settings-ai', '#/cull', {
+  act: async (p) => {
+    await p.keyboard.press('Control+Comma');
+    await p.getByTestId('settings-ai').click();
+    await p.getByTestId('settings-deep-models').scrollIntoViewIfNeeded();
+    await p.waitForTimeout(300);
+  },
+});
 await shot('10-settings-storage', '#/cull', {
   act: async (p) => {
     await p.keyboard.press('Control+Comma');

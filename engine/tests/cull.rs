@@ -169,6 +169,32 @@ fn cull_skips_made_up_and_missing_photo_numbers() {
 }
 
 #[test]
+fn cull_report_names_its_batch_so_undo_reverts_this_cull() {
+    // The toast's Undo used undo_batch with no id, which reverts the newest AI batch: an
+    // Auto or Queue job that landed after the cull would have been undone instead.
+    let (_tmp, mut lib, shoot) = library_with(2);
+    let sheet = ContactSheet::build(&lib, shoot).unwrap();
+    let result = CullResult {
+        summary: String::new(),
+        photos: vec![photo(1, Verdict::Reject, "blurry", None, None)],
+    };
+    let r = apply(&mut lib, &sheet, &result).unwrap();
+    assert_eq!(
+        lib.last_batch(Some(Author::Ai)).unwrap().map(|b| b.0),
+        Some(r.batch_id)
+    );
+    let later = lib.begin_batch(Author::Ai, "Auto").unwrap();
+    assert_ne!(later, r.batch_id);
+    lib.undo_batch(r.batch_id, Author::Person).unwrap();
+    let photos = lib.list_photos(&PhotoFilter::default()).unwrap();
+    assert_eq!(
+        photos[0].verdict,
+        Verdict::Unflagged,
+        "the cull's Reject came off"
+    );
+}
+
+#[test]
 fn ollama_request_sends_each_photo_with_its_number_and_the_schema() {
     let (_tmp, lib, shoot) = library_with(3);
     let sheet = ContactSheet::build(&lib, shoot).unwrap();

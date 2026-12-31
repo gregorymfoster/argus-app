@@ -99,6 +99,8 @@ export interface Shoot {
   name: string;
   count: number;
   live: boolean;
+  /** When its first Photo was taken (live Shoots); the list sorts newest first by it. */
+  taken?: string | null;
 }
 
 /** Slider values. Every field is optional so partial adjustments stack. */
@@ -152,7 +154,7 @@ export interface Adjust {
   colorNoiseDetail?: number; // [50]
   colorNoiseSmoothness?: number; // [50]
   // Optics
-  /** Lens corrections from the camera's own data (engine lens.rs); absent = 'camera'. */
+  /** Lens corrections from the camera's own data (engine lens.rs); absent = 'off'. */
   lensCorrections?: 'camera' | 'on' | 'off';
   removeCA?: number; // 0 or 1
   defringePurple?: number; // 0..20
@@ -160,6 +162,8 @@ export interface Adjust {
   distortion?: number; // -100..100
   lensVignette?: number; // -100..100
   lensVignetteMidpoint?: number; // 0..100 [50]
+  /** Which rendering the values were made for (GLOSSARY: Process); absent = today's. Never set here. */
+  process?: number;
 }
 
 /** A point curve: [input, output] pairs on 0..255. */
@@ -208,7 +212,7 @@ export type HslBand = (typeof HSL_BANDS)[number];
 export type HslShift = { hue?: number; sat?: number; lum?: number };
 
 /** The Adjust sliders that are plain numbers (all but the Color mixer). */
-export type NumKey = Exclude<keyof Adjust, 'hsl' | 'curve' | 'grading' | 'calibration' | 'pointColor' | 'lensCorrections'>;
+export type NumKey = Exclude<keyof Adjust, 'hsl' | 'curve' | 'grading' | 'calibration' | 'pointColor' | 'lensCorrections' | 'process'>;
 
 /** How a Mask is made; the engine's kinds (engine/src/masks/mod.rs). */
 export type MaskRef = (
@@ -225,6 +229,8 @@ export type MaskRef = (
   | { kind: 'brush'; dots: { x: number; y: number; r: number }[]; erase?: { x: number; y: number; r: number }[] }
   | { kind: 'luminance'; lo: number; hi: number; smooth?: number }
   | { kind: 'color'; points: { x: number; y: number }[]; range?: number }
+  | { kind: 'select'; points?: { x: number; y: number; keep?: boolean }[]; box?: { x0: number; y0: number; x1: number; y1: number } }
+  | { kind: 'words'; text: string }
 ) & { invert?: boolean; components?: MaskComponent[] };
 
 /** How a component joins its Mask: Lightroom's Add, Subtract and Intersect. */
@@ -239,7 +245,16 @@ export interface LocalAdjust {
   /** Lightroom's Mask Amount, 0..200 percent; absent is 100. */
   amount?: number;
   source: Actor;
+  /** Deep mode Layer: 0..100 percent of the finished layer that shows; absent is 100. */
+  opacity?: number;
+  blend?: BlendMode;
+  hidden?: boolean;
+  /** The Layers panel group it folds into. */
+  group?: string;
 }
+
+/** Photoshop's blend modes, as engine::recipe::Blend. */
+export type BlendMode = 'normal' | 'multiply' | 'screen' | 'overlay' | 'softLight' | 'luminosity' | 'color';
 
 export interface Look {
   id: string;
@@ -305,7 +320,8 @@ export interface LensBlur {
  */
 export interface Spot {
   id: string;
-  mode: 'heal' | 'clone';
+  /** remove fills from what's around it (Content-Aware, no generation); `from` is unused. */
+  mode: 'heal' | 'clone' | 'remove';
   x: number;
   y: number;
   r: number;
@@ -313,6 +329,8 @@ export interface Spot {
   feather: number;
   opacity: number;
   source?: Actor;
+  /** A brushed stroke in place of the circle: dots like a brush Mask's. */
+  dots?: { x: number; y: number; r: number }[];
 }
 
 /** A Preset on a Recipe: its Amount (0..2) and each setting it changed, before and after. */

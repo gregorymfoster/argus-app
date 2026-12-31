@@ -37,7 +37,7 @@ fn sony_arws_carry_their_lens_corrections() {
 }
 
 #[test]
-fn lens_corrections_brighten_the_corners_unless_turned_off() {
+fn lens_corrections_brighten_the_corners_once_turned_on() {
     let Some(p) = fixture("raw/DSC04949.ARW") else {
         return;
     };
@@ -80,15 +80,18 @@ fn lens_corrections_brighten_the_corners_unless_turned_off() {
         corners(&on),
         corners(&off)
     );
-    // The default follows the camera, which corrected all three on this file.
-    let camera = develop(
-        &raw,
-        &DevelopOptions {
-            long_edge: Some(600),
+    // As camera is all three on this file, and the default is none.
+    let asked = |recipe| {
+        let long_edge = Some(600);
+        let opts = DevelopOptions {
+            long_edge,
+            recipe,
             ..Default::default()
-        },
-    );
-    assert_eq!(camera.data, on.data);
+        };
+        develop(&raw, &opts).data
+    };
+    assert!(render("camera").data == on.data);
+    assert!(asked(Recipe::default()) == off.data);
 }
 
 #[test]
@@ -99,7 +102,7 @@ fn edit_recipe_takes_lens_corrections_as_a_word() {
     assert_eq!(r.global.other["lensCorrections"], "off");
     r.set_value("lensCorrections", &"camera".into(), false)
         .unwrap();
-    assert!(!r.global.other.contains_key("lensCorrections"));
+    assert_eq!(r.global.other["lensCorrections"], "camera");
     assert!(r
         .set_value("lensCorrections", &"maybe".into(), false)
         .is_err());

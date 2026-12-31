@@ -303,13 +303,24 @@ fn white_balance(lib: &mut Library, a: WhiteBalance, batch: Option<BatchId>) -> 
             r.global.tint = tint;
             r
         };
+        // How this Photo's sliders move it: read from the file, so only when it's asked for.
+        let balance = || -> Result<wb::Balance> {
+            Ok(
+                if photo.kind == "raw" && crate::develop::Process::of(&own.global).is_new() {
+                    wb::Balance::of_raw(&crate::decode(&photo.original_file()?)?)
+                } else {
+                    wb::Balance::Flat
+                },
+            )
+        };
         let render = |temp: f64, tint: f64| -> Result<crate::RgbImage> {
             let r = lib.with_look(&photo, &with(temp, tint))?;
             render::render_in(lib, &photo, &r, Some(crate::auto::MEASURE_EDGE))
         };
         let (temp, tint) = match (&a.at, a.preset.as_deref()) {
             (Some(p), None) => {
-                wb::neutral_at(p.x, p.y, (own.global.temp, own.global.tint), render)?
+                let at = (own.global.temp, own.global.tint);
+                wb::neutral_at(p.x, p.y, at, &balance()?, render)?
             }
             (None, Some("as_shot")) => (-corr, 0.0),
             (None, Some("auto")) => {
@@ -322,6 +333,10 @@ fn white_balance(lib: &mut Library, a: WhiteBalance, batch: Option<BatchId>) -> 
                     return Err(Error(format!(
                         "Photo {id} is a JPEG: Kelvin presets need a RAW; use as_shot, auto or the eyedropper"
                     )));
+                }
+                if let Some((t, n)) = balance()?.preset(name) {
+                    next.push((id, with(t - corr, n)));
+                    continue;
                 }
                 let raw = crate::decode(&photo.original_file()?)?;
                 let k = wb::as_shot_kelvin(raw.wb, raw.xyz_to_cam).ok_or_else(|| {

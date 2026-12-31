@@ -486,7 +486,7 @@ impl Library {
                 )
                 .optional()
                 .map_err(db_err)?
-                .ok_or_else(|| Error("nothing to restore".into()))?;
+                .ok_or_else(|| Error("Nothing to put back".into()))?;
             // A Photo imported again since can't come back twice.
             if lib.db.query_row("SELECT 1 FROM trash.sqlite_master WHERE name = 't_photos'", [], |_| Ok(())).optional().map_err(db_err)?.is_some() {
                 let again: i64 = lib

@@ -33,13 +33,16 @@ pub struct ImportRequest {
     pub files: Option<Vec<String>>,
     #[serde(default)]
     pub raw_only: bool,
+    /// Preserve Open Photos' literal selection across a resumed Run.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub individual: bool,
     /// Default: true from a memory Card, false from a folder (ADR 0011).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy: Option<bool>,
     /// Queue an AI cull once the Photos are in.
     #[serde(default)]
     pub cull: bool,
-    /// Queue edit Suggestions once the Photos are in (default: as `cull`).
+    /// Queue edit Suggestions as the person Picks Photos (default: as `cull`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suggest: Option<bool>,
     /// Queue the AI's captions and Keywords once the Photos are in (default: as `cull`).
@@ -121,6 +124,7 @@ pub fn import_files(lib: &mut Library, req: ImportRequest) -> Result<ImportOutco
             .clone()
             .map(|f| f.into_iter().map(PathBuf::from).collect()),
         raw_only: req.raw_only,
+        individual: req.individual,
         copy: req.copy.unwrap_or_else(|| is_on_card(folder)),
         preview_long_edge: req.preview_long_edge,
         run: Some(run),
@@ -246,6 +250,12 @@ fn queue_after_import(
         )?;
     }
     let suggest = req.suggest.unwrap_or(req.cull);
+    // Register the preference before the first flag can arrive, including
+    // when the queue is paused. Never opt in a Shoot with Suggestions off.
+    lib.set_setting(
+        &format!("suggest_on_pick:{shoot}"),
+        &json!({"enabled":suggest,"provider":req.provider}),
+    )?;
     let kinds = [
         // The rules' cull runs at once; a model's waits like other model work.
         (
@@ -255,7 +265,6 @@ fn queue_after_import(
             },
             req.cull,
         ),
-        ("suggest_shoot", suggest),
         ("tag_photos", req.tag.unwrap_or(req.cull)),
     ];
     let mut args = json!({ "shoot_id": shoot });
@@ -263,13 +272,11 @@ fn queue_after_import(
         args["provider"] = json!(p);
     }
     for (kind, _) in kinds.iter().filter(|(_, on)| *on) {
-        // Keywords wait behind the keepers' Suggestions: those are what the person comes
-        // back to edit.
         let priority = (*kind == "tag_photos").then_some(jobs::PRIORITY_KEYWORDS);
         jobs::enqueue(lib, kind, &args, priority, None)?;
     }
     if req.prepare.unwrap_or(suggest) {
-        crate::prepare::start(lib, shoot, since)?;
+        crate::prepare::start_pass(lib, shoot, since, true)?;
     }
     Ok(())
 }

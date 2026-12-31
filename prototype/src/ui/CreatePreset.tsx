@@ -12,6 +12,7 @@ import { GROUPS } from '../domain/settings';
 import type { Recipe } from '../domain/types';
 import { renamePreset, savePreset } from '../data/yourPresets';
 import { Kbd } from './kit';
+import { errorText } from '../data/errors';
 
 type Ask = { mode: 'create' | 'update' | 'rename'; photo: string; recipe: Recipe; preset?: Preset };
 
@@ -77,7 +78,7 @@ export function CreatePresetDialog({ onSaved }: { onSaved: (text: string) => voi
       }
       setAsk(null);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(errorText(e));
       input.current?.focus();
     } finally {
       setBusy(false);

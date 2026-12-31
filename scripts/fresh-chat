@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""Does an AI app that has never seen Argus do a whole job, with no skill and no prompt of ours?
+
+Greg, 2026-12-30: "you just connect it and tell it to edit photos and it'll just know how to do
+it right." This starts a new `claude -p` conversation that has the Argus connector and nothing
+else (no built-in tools, skills, settings, CLAUDE.md or memory), says one sentence to it, and
+plays the person: agrees to the Shoot it suggests, picks a style in Argus, asks for one fix.
+Then it reads the Library to see what happened. The Library is a throwaway one on the sample
+RAWs (or, where a checkout has none, on bench photos), so nothing of Greg's is touched.
+ARGUS_BIN=/Applications/Argus.app/Contents/Resources/bin/argus tests a release without building.
+
+  scripts/fresh-chat                    "Edit my latest photos in Argus."
+  scripts/fresh-chat --handed           the job was started with Hand to AI in Argus
+  scripts/fresh-chat --say "..."        another first message
+  --model NAME   --photos N   --minutes N   --keep
+
+It runs on the plan Claude Code is signed in with, never on an API key. Not in `just check`: it
+spends plan allowance and two runs differ. Run it after changing engine/src/guide.md, a tool's
+description or what a tool returns. Everything lands in out/fresh-chat/: calls.jsonl (each call,
+its seconds and reply), chat.md, and what the person was shown and got.
+"""
+import argparse, base64, hashlib, json, os, pathlib, shutil, subprocess, sys, tempfile, threading, time, urllib.request
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+OUT = ROOT / "out/fresh-chat"
+ARGUS = os.environ.get("ARGUS_BIN", str(ROOT / "target/fast/argus"))
+PORT = 7913
+# Bench photos for a checkout without RAWs, all from outside Apr 2022-Apr 2024 (as in ask-check).
+STAND_INS = ["2024-11-01_DSC07697", "2024-06-04_DSC04396", "2026-06-13_DSC06956", "../greg-hd/2025-12-28_DSC04634", "2024-06-04_DSC04427"]
+# The message Hand to AI opens the app with (HAND_OVER in engine/src/commands.rs).
+HANDED = "Please edit the photos I just handed you in Argus. Start with its start_here tool."
+
+
+def connector(library, log):
+    """The connector as Claude's own app has it: it drops a server's instructions."""
+    p = subprocess.Popen([ARGUS, "mcp", "--compact", "--library", library], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    calls = {}
+
+    def up():
+        for line in sys.stdin:
+            m = json.loads(line)
+            if m.get("method") == "tools/call":
+                calls[m["id"]] = (m["params"], time.time())
+            if m.get("method") == "initialize":
+                m["params"]["clientInfo"] = {"name": "claude-ai", "version": "0.1.0"}
+            p.stdin.write(json.dumps(m) + "\n")
+            p.stdin.flush()
+        p.stdin.close()
+
+    threading.Thread(target=up, daemon=True).start()
+    with open(log, "a") as f:
+        for line in p.stdout:
+            m = json.loads(line)
+            r = m.get("result") or {}
+            r.pop("instructions", None)
+            if m.get("id") in calls:
+                asked, at = calls.pop(m["id"])
+                text = "\n".join(c.get("text", "") for c in r.get("content", []))
+                f.write(json.dumps({"tool": asked["name"], "args": asked.get("arguments"), "at": at, "seconds": round(time.time() - at, 1),
+                                    "bytes": len(line), "refused": bool(r.get("isError") or m.get("error")), "reply": text[:4000]}) + "\n")
+                f.flush()
+            sys.stdout.write(json.dumps(m) + "\n")
+            sys.stdout.flush()
+
+
+def window(command, **args):
+    """What the person's own window does."""
+    r = urllib.request.Request(f"http://127.0.0.1:{PORT}/api/{command}", json.dumps(args).encode(), {"content-type": "application/json"})
+    return json.loads(urllib.request.build_opener(urllib.request.ProxyHandler({})).open(r, timeout=180).read())
+
+
+def picture(name, reply):
+    (OUT / name).write_bytes(base64.b64decode(reply["images"][0].split(",")[-1]))
+
+
+def person(answers, stop):
+    """Answers each Ask: the suggested style with a note, one fix on the first check, then yes."""
+    seen = set()
+    while not stop.wait(1.5):
+        try:
+            ask = window("brief_status").get("ask")
+            if not ask or ask["id"] in seen:
+                continue
+            seen.add(ask["id"])
+            for offer in ask["offers"]:
+                for photo in ask["photo_ids"]:
+                    picture(f"asked-{ask['id']}-{offer['name'].replace(' ', '-').replace('/', '-')}-{photo}.jpg",
+                            window("ask_image", ask_id=ask["id"], edit=offer["name"], photo_id=photo, long_edge=1200))
+            styles = len(ask["offers"]) > 1
+            fixes = {} if styles or any(not a["styles"] for a in answers) else {str(ask["photo_ids"][0]): "a touch brighter on the faces"}
+            choice = (ask.get("suggested") or ask["offers"][-1]["name"]) if styles else ask["offers"][0]["name"]
+            window("answer_ask", ask_id=ask["id"], choice=choice, note="but keep the skin natural" if styles else "", fixes=fixes)
+            answers.append({"styles": styles, "photos": ask["photo_ids"], "offers": [o["name"] for o in ask["offers"]], "choice": choice, "fixes": fixes, "at": time.time()})
+            print(f"  person: {choice}{' + a fix' if fixes else ''}, from {len(ask['offers'])} on {len(ask['photo_ids'])} Photos", flush=True)
+        except Exception as e:  # the engine may be busy: the next look tries again
+            print(f"  person: {e}", flush=True)
+
+
+def main():
+    a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    a.add_argument("--say", default="Edit my latest photos in Argus.")
+    a.add_argument("--handed", action="store_true")
+    a.add_argument("--model")
+    a.add_argument("--photos", type=int, default=6)
+    a.add_argument("--minutes", type=float, default=40)
+    a.add_argument("--keep", action="store_true", help="leave the throwaway Library")
+    a = a.parse_args()
+    shutil.rmtree(OUT, ignore_errors=True)
+    OUT.mkdir(parents=True)
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix="argus-fresh-"))
+    lib, shoot, empty = tmp / "lib", tmp / "2026-10-11_Evening-Walk", tmp / "empty"
+    shoot.mkdir(), empty.mkdir()
+    raws = sorted((ROOT / "fixtures/raw").glob("*.ARW")) + sorted((ROOT / "fixtures/raw-a7rv").glob("*.ARW"))
+    raws += [ROOT / "fixtures/bench/edit/greg" / f"{name}.jpg" for name in STAND_INS]
+    raws = [r for r in raws if r.exists() and r.stat().st_size > 10_000][: a.photos]  # smaller: a Git LFS pointer
+    if len(raws) < 4:
+        sys.exit("Fewer than 4 sample photos here. Run `git lfs pull -I apps/mac/argus/fixtures/bench/edit` or fill fixtures/raw.")
+    for r in raws:
+        shutil.copy2(r, shoot / r.name)
+    sums = {r.name: hashlib.sha256(r.read_bytes()).hexdigest() for r in raws}
+    env = {k: v for k, v in os.environ.items() if k not in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")}
+    env |= {"ARGUS_QUEUE": "off", "ARGUS_COMPUTE": "gentle", "ARGUS_FOREGROUND_DIR": str(tmp), "ARGUS_MODEL_LOCK_DIR": str(tmp)}
+    print("importing", " ".join(r.name for r in raws), flush=True)
+    subprocess.run([ARGUS, "import", str(shoot), "--library", str(lib), "--copy"], env=env, check=True, stdout=subprocess.DEVNULL)
+    serve = subprocess.Popen([ARGUS, "serve", "--library", str(lib), "--port", str(PORT)], env=env, stdout=subprocess.DEVNULL)
+    stop, answers, chat, saved, started = threading.Event(), [], [], 0, time.time()
+    try:
+        for _ in range(100):
+            try:
+                photos = window("photos")
+                break
+            except OSError:
+                time.sleep(0.2)  # sleep-ok: waiting for the engine's port, bounded
+        ids = [p["id"] for p in photos]
+        window("flag", ids=ids, verdict="pick")
+        # One is the person's own finished work, to be left alone.
+        mine = {"global": {"exposure": 0.35, "contrast": 12}}
+        window("edit", photo_id=ids[-1], recipe=mine)
+        kept = window("read_recipe", photo_id=ids[-1])["recipe"]
+        todo = ids[:-1]
+        if a.handed:
+            brief = json.dumps({"photo_ids": todo, "note": "Moody, but keep skin natural."})
+            subprocess.run([ARGUS, "tool", "start_brief", brief, "--library", str(lib)], env=env, check=True, stdout=subprocess.DEVNULL)
+            a.say = HANDED
+        threading.Thread(target=person, args=(answers, stop), daemon=True).start()
+        config = tmp / "mcp.json"
+        config.write_text(json.dumps({"mcpServers": {"argus": {"command": sys.executable, "args": [__file__, "--connector", str(lib), str(OUT / "calls.jsonl")], "env": {"ARGUS_BIN": ARGUS, "ARGUS_COMPUTE": "gentle", "ARGUS_QUEUE": "off"}}}}))
+        base = ["claude", "-p", "--output-format", "json", "--mcp-config", str(config), "--strict-mcp-config", "--setting-sources", "", "--tools", "", "--disable-slash-commands",
+                "--allowedTools", "mcp__argus", "--system-prompt", "You are Claude, made by Anthropic, in the Claude app on a Mac."]
+        if a.model:
+            base += ["--model", a.model]
+        end, say, session = time.time() + a.minutes * 60, a.say, None
+        for turn in range(8):
+            print(f"[{time.time() - started:4.0f} s] person says: {say}", flush=True)
+            chat.append(f"**Person:** {say}")
+            r = subprocess.run(base + (["--resume", session] if session else []), input=say, env=env, cwd=empty, capture_output=True, text=True, timeout=max(60, end - time.time()))
+            try:
+                reply = json.loads(r.stdout)
+            except ValueError:
+                sys.exit(f"claude said nothing readable: {r.stdout[-500:]} {r.stderr[-500:]}")
+            if reply.get("is_error"):
+                sys.exit(f"claude stopped: {reply.get('result')}")
+            session = reply["session_id"]
+            chat.append(f"**Claude:** {reply['result']}")
+            print(f"[{time.time() - started:4.0f} s] claude: {reply['result'][:600]}", flush=True)
+            saved = sum(1 for i in todo if (window("read_recipe", photo_id=i) or {}).get("recipe"))
+            if saved == len(todo) or time.time() > end:
+                break
+            say = "Yes, that Shoot, all the Picks." if not answers else "Yes, go ahead."
+    finally:
+        took = time.time() - started
+        stop.set()
+        (OUT / "chat.md").write_text("\n\n".join(chat) + "\n")
+        calls = [json.loads(l) for l in open(OUT / "calls.jsonl")] if (OUT / "calls.jsonl").exists() else []
+        ok = True
+
+        def check(good, what):
+            nonlocal ok
+            ok = ok and bool(good)
+            print("ok  " if good else "FAIL", what, flush=True)
+
+        try:
+            names = [c["args"].get("name", c["tool"]) if c["tool"] in ("run_tool", "read_tool") else c["tool"] for c in calls]
+            styles = [x for x in answers if x["styles"]]
+            check(names[:1] == ["start_here"], f"it began with start_here ({names[:3]})")
+            check(styles and len(styles[0]["offers"]) == 3 and len(styles[0]["photos"]) == 3, f"it offered three styles on three Photos ({styles[:1]})")
+            check(any(not x["styles"] for x in answers), "it had the first three checked")
+            asked_fix = next((x for x in answers if x["fixes"]), None)
+            later = [c for c in calls if asked_fix and c["at"] > asked_fix["at"] and c["tool"] == "save_draft"]
+            check(any(int(p) in d.get("photo_ids", []) for p in (asked_fix or {"fixes": []})["fixes"] for c in later for d in c["args"].get("drafts", [])), "it reworked the Photo that needed a fix")
+            check(saved == len(todo), f"every Pick is edited ({saved} of {len(todo)})")
+            check(window("read_recipe", photo_id=ids[-1])["recipe"] == kept, "the person's own edit is as they left it")
+            check(all(hashlib.sha256((shoot / n).read_bytes()).hexdigest() == s for n, s in sums.items()), "the originals are as they were")
+            for i in todo:
+                picture(f"saved-{i}.jpg", window("render_photo", photo_id=i, long_edge=1200))
+            refused = [f"{n}: {c['reply'][:160]}" for n, c in zip(names, calls) if c["refused"]]
+            print(f"{took / 60:.1f} min, {len(chat) // 2} messages, {len(calls)} calls, {sum(c['seconds'] for c in calls):.0f} s of it in Argus, {len(refused)} refused")
+            print("calls:", " ".join(names))
+            print("\n".join("refused " + r for r in refused))
+        finally:
+            serve.kill()
+            if a.keep:
+                print("Library kept in", lib)
+            else:
+                shutil.rmtree(tmp, ignore_errors=True)
+    sys.exit(0 if ok else 1)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["--connector"]:
+        connector(*sys.argv[2:4])
+    else:
+        main()

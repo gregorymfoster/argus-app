@@ -133,6 +133,20 @@ fn render_detail_goes_past_the_tool_cap_to_full_size() {
 
     let capped = dispatch(&tools, "render_photo", args.clone()).unwrap();
     assert_eq!(capped["width"], 1536);
+    let patch = dispatch(
+        &tools,
+        "render_detail",
+        json!({"photo_id":id, "long_edge":6000, "focus":{"x":0.93,"y":0.05},
+        "recipe":{"exposure":0.3,"crop":{"turns":1}}}),
+    )
+    .unwrap();
+    assert_eq!(patch["tile"]["frame_width"], 1600);
+    assert_eq!(patch["tile"]["top"], 0);
+    assert_eq!(
+        patch["tile"]["left"].as_u64().unwrap() + patch["tile"]["width"].as_u64().unwrap(),
+        1600
+    );
+    assert_eq!(patch["images"].as_array().unwrap().len(), 1);
     let detail = dispatch(&tools, "render_detail", args).unwrap();
     assert_eq!(
         (detail["width"].clone(), detail["height"].clone()),
@@ -652,6 +666,44 @@ fn a_bad_api_key_is_refused_before_it_reaches_the_keychain() {
 }
 
 #[test]
+fn offline_radial_weights_and_edited_previews_do_not_need_the_original() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("trip");
+    write_jpeg(&src.join("a.jpg"), 640, 480, 3);
+    let t = Tools::new(dir.path().join("lib"));
+    dispatch(&t, "import_folder", json!({"folder":src})).unwrap();
+    dispatch(&t, "edit", json!({"photo_id":1,"recipe":{"exposure":0.3}})).unwrap();
+    let thumb = |edge| {
+        dispatch(
+            &t,
+            "edited_previews",
+            json!({"photo_ids":[1],"long_edge":edge}),
+        )
+        .unwrap()["1"]
+            .clone()
+    };
+    let full = thumb(800);
+    let weights = || {
+        dispatch(&t,"view_mask",json!({"photo_id":1,"as":"weights","long_edge":320,
+        "recipe":{"crop":{"turns":1}},"mask":{"kind":"radial","x":0.35,"y":0.42,"rx":0.2,"ry":0.1}})).unwrap()
+    };
+    let before = weights();
+    std::fs::remove_dir_all(src).unwrap();
+    assert_eq!(weights(), before);
+    assert_eq!(thumb(400), full, "reuse the same edit at another size");
+    dispatch(&t, "edit", json!({"photo_id":1,"recipe":{"exposure":1.2}})).unwrap();
+    let approx = thumb(400);
+    assert!(approx.as_str().unwrap().contains("-draft-"));
+    let sheet = dispatch(
+        &t,
+        "get_contact_sheet",
+        json!({"photo_ids":[1],"edited":true}),
+    )
+    .unwrap();
+    assert!(sheet.to_string().contains("approximate"), "{sheet}");
+}
+
+#[test]
 fn edited_previews_are_cached_on_disk_until_the_recipe_changes() {
     let dir = tempfile::tempdir().unwrap();
     let src = dir.path().join("2026-10-12_one");
@@ -1101,4 +1153,101 @@ fn mask_coordinates_follow_the_render_and_draft() {
     assert!(dispatch(&t, "read_recipe", json!({"photo_id":1}))
         .unwrap()
         .is_null());
+}
+
+#[test]
+fn open_photos_edits_only_the_chosen_files_and_reuses_versions_across_shoots() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("From Finder");
+    let a = src.join("Portrait 1.JPG");
+    let b = src.join("Portrait 1.jpeg");
+    write_jpeg(&a, 128, 160, 3);
+    write_jpeg(&b, 160, 128, 5);
+    write_jpeg(&src.join("Edited/copy.jpg"), 200, 120, 7);
+    write_jpeg(&src.join(".hidden.jpg"), 100, 120, 11);
+    let tools = Tools::new(dir.path().join("lib"));
+    let open = |paths: Value| dispatch(&tools, "open_photos", json!({"paths": paths})).unwrap();
+    let first = open(json!([a]));
+    assert_eq!(first["photo_ids"].as_array().unwrap().len(), 1);
+    assert_eq!(first["folder"], json!(src.canonicalize().unwrap()));
+    let id = &first["photo_ids"][0];
+    let list = || dispatch(&tools, "photos", json!({})).unwrap();
+    assert_eq!(list().as_array().unwrap().len(), 1);
+    assert_eq!(list()[0]["path"], json!(a.canonicalize().unwrap()));
+    dispatch(
+        &tools,
+        "edit",
+        json!({"photo_id":id,"recipe":{"global":{"exposure":0.5}}}),
+    )
+    .unwrap();
+    let both = open(json!([src]));
+    assert_eq!(both["photo_ids"].as_array().unwrap().len(), 2);
+    assert_eq!(list().as_array().unwrap().len(), 2);
+    let again = open(json!([a, a]));
+    assert_eq!(again["photo_ids"], first["photo_ids"]);
+    let selected = dispatch(&tools, "photos", json!({"photo_ids":again["photo_ids"]})).unwrap();
+    assert_eq!(selected.as_array().unwrap().len(), 1);
+    assert_eq!(selected[0]["id"], *id);
+    assert_eq!(selected[0]["verdict"], "unflagged");
+    assert!(!selected[0]["edit"].is_null());
+    assert_eq!(
+        dispatch(&tools, "list_shoots", json!({}))
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn open_photos_renders_desktop_formats_and_reports_bad_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("Camera roll");
+    std::fs::create_dir_all(&src).unwrap();
+    let tools = Tools::new(dir.path().join("lib"));
+    let img = image::RgbImage::from_pixel(120, 160, image::Rgb([80, 100, 145]));
+    img.save(src.join("photo.tif")).unwrap();
+    #[cfg(target_os = "macos")]
+    for format in ["png", "heic"] {
+        assert!(std::process::Command::new("/usr/bin/sips")
+            .args(["-s", "format", format])
+            .arg(src.join("photo.tif"))
+            .arg("--out")
+            .arg(src.join(format!("photo.{format}")))
+            .status()
+            .unwrap()
+            .success());
+    }
+    std::fs::write(src.join("broken.jpg"), b"not a photo").unwrap();
+    let result = dispatch(&tools, "open_photos", json!({"paths":[src]})).unwrap();
+    let ids = result["photo_ids"].as_array().unwrap();
+    assert_eq!(
+        ids.len(),
+        if cfg!(target_os = "macos") { 3 } else { 1 },
+        "{result}"
+    );
+    assert_eq!(result["failed"].as_array().unwrap().len(), 1);
+    for id in ids {
+        dispatch(
+            &tools,
+            "edit",
+            json!({"photo_id":id,"recipe":{"global":{"exposure":0.5}}}),
+        )
+        .unwrap();
+        let r = dispatch(
+            &tools,
+            "export_photos",
+            json!({"photo_ids":[id],"folder":src.join("Edited"),"naming":"original"}),
+        )
+        .unwrap();
+        let jpeg = std::fs::read(r["exported"][0]["path"].as_str().unwrap()).unwrap();
+        let result = image::load_from_memory(&jpeg).unwrap().into_rgb8();
+        assert_eq!(result.dimensions(), (120, 160));
+        assert!(
+            result.get_pixel(50, 50)[0] > 85,
+            "Photo {id}: {:?}",
+            result.get_pixel(50, 50)
+        );
+    }
 }

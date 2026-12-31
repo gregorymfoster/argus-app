@@ -8,11 +8,11 @@
 //! on the frames the person ticked in Edit's Apply look popover, as one undoable batch. Frames
 //! edited by hand are never touched, and each keeps its own crop and spots.
 
-use crate::edit_head::{Sample, SLIDERS};
+use crate::edit_head::SLIDERS;
 use crate::library::{Author, BatchId, Library, Photo, PhotoId};
 use crate::pre_edit::sync_base;
 use crate::recipe::Recipe;
-use crate::shoot_match::{self, Model, MAX_ANCHORS};
+use crate::shoot_match::{self, Anchor, Model, MAX_ANCHORS};
 use crate::suggest::shoot_match_recipe;
 use crate::{Error, Result};
 use serde::Serialize;
@@ -87,23 +87,23 @@ pub fn preview_within(
         .filter(|p| p.id != hero.id)
         .take(MAX_ANCHORS - 1)
         .collect();
-    let mut samples: Vec<Sample> = Vec::new();
+    let mut read: Vec<Anchor> = Vec::new();
     let mut anchors = Vec::new();
     if hero.kind == "raw" {
-        if let Some(s) = shoot_match::sample_with(lib, hero, recipe)? {
-            samples.push(s);
+        if let Some(a) = shoot_match::read_anchor(lib, hero, recipe)? {
+            read.push(a);
             anchors.push(hero.id);
         }
     }
     for p in &others {
-        if let Some(s) = shoot_match::sample_with(lib, p, &lib.current_recipe(p.id)?)? {
-            samples.push(s);
+        if let Some(a) = shoot_match::read_anchor(lib, p, &lib.current_recipe(p.id)?)? {
+            read.push(a);
             anchors.push(p.id);
         }
     }
     let smart = crate::jobs::config(lib)?.shoot_match_smart;
     let base = sync_base(recipe);
-    let samples = std::sync::Arc::new(samples);
+    let read = std::sync::Arc::new(read);
 
     // What each frame shows before rendering: the hero as dragged, other hand edits as saved.
     let mut todo: Vec<(Photo, Option<Recipe>)> = Vec::new();
@@ -125,7 +125,7 @@ pub fn preview_within(
     }
 
     let revisions = lib.revisions(ids)?;
-    let mut frames = frames_within(lib.root(), todo, base, samples, smart, long_edge, stall);
+    let mut frames = frames_within(lib.root(), todo, base, read, smart, long_edge, stall);
     for f in &mut frames {
         f.revision = revisions.get(&f.photo_id).cloned();
         f.reference = f
@@ -149,7 +149,7 @@ fn frames_within(
     root: &std::path::Path,
     todo: Vec<(Photo, Option<Recipe>)>,
     base: Recipe,
-    samples: std::sync::Arc<Vec<Sample>>,
+    anchors: std::sync::Arc<Vec<Anchor>>,
     smart: bool,
     long_edge: Option<usize>,
     stall: Duration,
@@ -170,7 +170,7 @@ fn frames_within(
         stall,
         move |lib, id, (p, own): (Photo, Option<Recipe>)| {
             let anchor = own.is_some();
-            frame(lib, &p, own, &base, &samples, smart, long_edge)
+            frame(lib, &p, own, &base, &anchors, smart, long_edge)
                 .unwrap_or_else(|e| failed(id, anchor, e.to_string()))
         },
         |i, why| failed(order[i].0, order[i].1, why),
@@ -182,7 +182,7 @@ fn frame(
     p: &Photo,
     own: Option<Recipe>,
     base: &Recipe,
-    samples: &[Sample],
+    anchors: &[Anchor],
     smart: bool,
     long_edge: Option<usize>,
 ) -> Result<Frame> {
@@ -191,19 +191,24 @@ fn frame(
     let mut reference = None;
     let (recipe, reach, matched) = match own {
         Some(r) => (r, 1.0, false),
-        None if p.kind == "raw" && !samples.is_empty() => {
-            let (facts, auto) = shoot_match::measure(lib, p)?;
-            let want = shoot_match::matched(&facts, &auto, samples, smart);
-            let reach = Model::shipped().reach(&facts, samples);
+        None if p.kind == "raw" && !anchors.is_empty() => {
+            let seen = shoot_match::measure(lib, p)?;
+            let want = shoot_match::matched(&seen, anchors, smart);
+            let reach = Model::shipped().reach(&seen.facts, anchors);
             let recipe = shoot_match_recipe(lib, p, base, &want)?;
-            review = shoot_match::review_light(&facts)
+            review = shoot_match::review_light(&seen.facts)
                 .or_else(|| (recipe.crop.w * recipe.crop.h < 0.5).then_some("tight crop"))
                 .or_else(|| (reach < CHECK_BELOW).then_some("check light"));
             if review.is_some() {
-                reference = samples
+                reference = anchors
                     .iter()
                     .enumerate()
-                    .map(|(i, s)| (i, Model::shipped().reach(&facts, std::slice::from_ref(s))))
+                    .map(|(i, a)| {
+                        (
+                            i,
+                            Model::shipped().reach(&seen.facts, std::slice::from_ref(a)),
+                        )
+                    })
                     .max_by(|a, b| a.1.total_cmp(&b.1))
                     .map(|(i, _)| i as PhotoId);
             }

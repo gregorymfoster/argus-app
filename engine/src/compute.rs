@@ -121,10 +121,33 @@ impl Compute {
         }
     }
 
+    /// A single Photo can be blocking a user action or the tail of a drain.
+    /// On macOS, Background QoS stalled even a single JPEG in thread startup
+    /// for over a minute. Keep Gentle's thread count and give just that short
+    /// task Utility I/O priority, as the RAW compression pass already does.
+    pub(crate) fn photo_plan(self, cores: usize, count: usize) -> CpuPlan {
+        let mut plan = self.cpu_plan(cores);
+        if cfg!(target_os = "macos") && count == 1 && plan.priority == CpuPriority::Background {
+            plan.priority = CpuPriority::Utility;
+        }
+        plan
+    }
+
     /// A thread pool for CPU work at this level; run work inside it with `install`.
     pub fn cpu_pool(self) -> crate::Result<rayon::ThreadPool> {
         self.cpu_plan(cores()).pool()
     }
+}
+
+#[test]
+fn a_single_photo_keeps_gentles_thread_limit_and_batches_keep_background_priority() {
+    let gentle = Compute::Gentle;
+    assert_eq!(gentle.photo_plan(16, 1).threads, 4);
+    if cfg!(target_os = "macos") {
+        assert_eq!(gentle.photo_plan(16, 1).priority, CpuPriority::Utility);
+    }
+    assert_eq!(gentle.photo_plan(16, 2), gentle.cpu_plan(16));
+    assert_eq!(Compute::Full.photo_plan(16, 1), Compute::Full.cpu_plan(16));
 }
 
 /// Logical cores on this machine.

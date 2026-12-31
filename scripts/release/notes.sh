@@ -31,7 +31,7 @@ Paste this into Terminal. It installs Argus, [Ollama](https://ollama.com) and th
 curl -fsSL https://github.com/$RELEASE_REPO/releases/latest/download/install.sh | bash
 \`\`\`
 
-Rather do it by hand? Download **$DMG** below, open it and drag Argus into Applications. The first time you open it, macOS stops it because Argus isn't notarized. Go to System Settings > Privacy & Security, scroll to the note about Argus and click Open Anyway. You only do this once, and later versions install themselves.
+Rather do it by hand? Download **$DMG** below, open it and drag Argus into Applications. The first time, macOS asks whether to open an app from the internet; click Open. Later versions install themselves.
 
 ## What's new in $VERSION
 
@@ -46,7 +46,7 @@ $(cat "$highlights")
 
 Argus needs a Mac with Apple Silicon and macOS 13 or later. The default model runs best with 32 GB of memory; the [README](https://github.com/gregorymfoster/argus-app#set-up-the-ai) covers smaller models and using your Claude plan instead.
 
-It's a free side project without a paid Apple developer account, which is why macOS asks you to confirm it once. The app is open source under the MIT licence at [gregorymfoster/argus-app](https://github.com/gregorymfoster/argus-app), so you can read every line or build it yourself. The "Source code" archives GitHub adds below are only this download page's files.
+It's a free side project, signed with a Developer ID and notarized by Apple. The app is open source under the MIT licence at [gregorymfoster/argus-app](https://github.com/gregorymfoster/argus-app), so you can read every line or build it yourself. The "Source code" archives GitHub adds below are only this download page's files.
 MD
 if [ -n "$SHA256" ]; then
   cat <<MD

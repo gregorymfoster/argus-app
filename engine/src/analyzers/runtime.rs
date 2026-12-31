@@ -66,6 +66,29 @@ pub fn load_file_i64(path: &std::path::Path, shape: &[usize]) -> Result<Model> {
     load_from(path, i64::fact(shape).into())
 }
 
+/// One input of a model with several: its element type and fixed shape.
+pub enum Input<'a> {
+    F32(&'a [usize]),
+    I64(&'a [usize]),
+}
+
+/// An ONNX model from a file whose inputs are all fixed, in the graph's input order.
+pub fn load_file_inputs(path: &std::path::Path, inputs: &[Input]) -> Result<Model> {
+    let err = |e: TractError| Error(format!("model {}: {e}", path.display()));
+    let mut m = tract_onnx::onnx().model_for_path(path).map_err(err)?;
+    for (i, input) in inputs.iter().enumerate() {
+        let fact: InferenceFact = match input {
+            Input::F32(s) => f32::fact(*s).into(),
+            Input::I64(s) => i64::fact(*s).into(),
+        };
+        m = m.with_input_fact(i, fact).map_err(err)?;
+    }
+    m.into_optimized()
+        .map_err(err)?
+        .into_runnable()
+        .map_err(err)
+}
+
 fn load_from(path: &std::path::Path, input: InferenceFact) -> Result<Model> {
     let err = |e: TractError| Error(format!("model {}: {e}", path.display()));
     tract_onnx::onnx()

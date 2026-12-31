@@ -89,7 +89,7 @@ const DEMO: PrepareStatus = {
       st("Faces, focus, level", ["analyze"], 1, 1, null, 240),
       st("Stacks and AI flags", ["check_shoot", "cull_shoot"], 1, 1, null, 8),
       st(
-        "Edits for likely keepers",
+        "Suggestions for Picks",
         ["suggest_shoot", "suggest"],
         33,
         96,

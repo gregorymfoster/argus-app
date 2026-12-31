@@ -5,7 +5,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 
-export type Screen = 'import' | 'cull' | 'loupe' | 'moments' | 'export' | 'edit' | 'people' | 'work';
+export type Screen = 'import' | 'cull' | 'loupe' | 'moments' | 'export' | 'edit' | 'people' | 'work' | 'ask';
 
 export interface Decision {
   id: string;

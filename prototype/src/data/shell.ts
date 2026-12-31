@@ -8,6 +8,11 @@ import { IN_APP } from './backend';
 /** Resolves once `f` runs on each app-shell event `name`, with the stop function. Never in a browser. */
 export async function listenApp<T = unknown>(name: string, f: (payload: T) => void): Promise<() => void> {
   if (!IN_APP) return () => {};
+  // File drops target the window. A global listener misses targeted events.
+  if (name === 'tauri://drag-drop') {
+    const { getCurrentWebviewWindow } = await import('@tauri-apps/api/webviewWindow');
+    return getCurrentWebviewWindow().listen<T>(name, e => f(e.payload));
+  }
   const { listen } = await import('@tauri-apps/api/event');
   return listen<T>(name, (e) => f(e.payload));
 }
@@ -30,6 +35,14 @@ export function onAppEvent<T = unknown>(name: string, f: (payload: T) => void): 
     gone = true;
     off();
   };
+}
+
+// A Finder drag supplies absolute paths. HTML drags within the window (e.g.
+// moving Photos between Shoots) must never be interpreted as files to open.
+export function onPhotoDrop(open: (paths: string[]) => void) {
+  return onAppEvent<{ paths: string[] }>('tauri://drag-drop', ({ paths }) => {
+    if (paths?.length) open(paths);
+  });
 }
 
 /** A command of the app shell itself (updates), not the engine. Only inside the app. */

@@ -44,7 +44,7 @@ fn exported_raws_teach_the_librarys_edit_head() {
     let empty = call(&tools, "learn_edit_head", json!({}));
     assert_eq!(empty["photos"], 0, "{empty}");
     assert!(
-        !tools.library().join("edit-head.json").exists() || empty["photos"] == 0,
+        !tools.library().join("auto-head.json").exists() || empty["photos"] == 0,
         "nothing learned yet"
     );
 
@@ -68,7 +68,7 @@ fn exported_raws_teach_the_librarys_edit_head() {
     assert_eq!(learned["photos"], 1, "{done}");
     assert_eq!(learned["read"], 1, "{done}");
     // One edit moves the head a fifth of the way (1 / (1 + 4)) toward it.
-    let shipped = 36.7;
+    let shipped = 6.0;
     let c = learned["mean"]["contrast"].as_f64().unwrap();
     assert!(c > shipped + 3.0, "contrast offset {c}");
     // Learning again reads nothing new: the sample is cached by Recipe.

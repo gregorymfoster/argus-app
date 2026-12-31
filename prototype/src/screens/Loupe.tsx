@@ -24,7 +24,7 @@ import { sortPhotos } from '../domain/sort';
 import { passesFilter, useGridFilter } from '../data/gridFilter';
 import { eyeFlagsOf, useEyeFlags, usePhotoFacts, type FaceFacts } from '../data/facts';
 import { EyeBadges } from '../ui/EyeBadges';
-import { longEdge, useNeed, useZoomPan, useZoomed } from '../ui/zoomPan';
+import { longEdge, useCovers, useZoomPan, useZoomed } from '../ui/zoomPan';
 import { ZoomReadout } from '../ui/Navigator';
 import { useDetailRender } from '../data/liveEdit';
 import { useSettingsKeys } from '../ui/PasteSettings';
@@ -62,7 +62,7 @@ export function LoupeScreen({ id }: { id: string }) {
   // Library filter. The open Photo stays in even once it no longer passes (just flagged out), until you move on.
   const gf = useGridFilter();
   const shown = PHOTOS.slice(0, state.imported).filter((x) => x.id === p.id || (passesFilter(state, x, gf) && gf.aiOk(x)));
-  const sorted = sortPhotos(shown, sort, { stars: (x) => starsOf(state, x).stars, verdict: (x) => verdictOf(state, x), keeper: keeperRank });
+  const sorted = sortPhotos(shown, sort, { stars: (x) => starsOf(state, x).stars, verdict: (x) => verdictOf(state, x), keeper: keeperRank }, sort.key !== 'keepers');
   // Best Photos keep their rank order under Capture time, as in the grid.
   if (gf.filter === 'best' && sort.key === 'capture') sorted.sort((a, b) => (a.best ?? 1e9) - (b.best ?? 1e9));
   const order = sorted.map((x) => x.id);
@@ -82,8 +82,10 @@ export function LoupeScreen({ id }: { id: string }) {
   // Lightroom's zoom: pinch, tap Space, click, Space-drag, ⌘+ / ⌘−; it stays on for the next photo.
   const zp = useZoomPan({ photoKey: p.id, natural: longEdge(p) });
   const zoomed = useZoomed(zp.z);
-  const need = useNeed(zp.z);
-  const detail = useDetailRender(p.id, null, need, 1536, longEdge(p), LIVE && !before);
+  // Fit keeps the preview, so a fast cull never waits on renders.
+  const covers = useCovers(zp.z);
+  const need = zoomed ? covers : 0;
+  const detail = useDetailRender(p.id, null, need, 1536, longEdge(p), LIVE && !before, zp.z);
   const v = verdictOf(state, p.id);
   const ai = state.aiVerdicts[p.id];
   // Only a real AI Verdict (one a cull wrote) is the AI's suggestion; unflagged is no opinion.
@@ -196,14 +198,14 @@ export function LoupeScreen({ id }: { id: string }) {
       </header>
       <div style={{ flex: 1, display: 'flex', minHeight: 0 }}>
         <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
-          <div className="stage" data-testid="loupe" {...zp.stageProps}>
+          <div className="stage" data-testid="loupe" data-mark={state.overrides[p.id]} {...zp.stageProps}>
             <div className="stage-fit">
-              <PhotoView photo={p} size="full" recipe={state.recipes[p.id]} look={state.look} original={before} rendered={detail.url} edits>
+              <PhotoView photo={p} size="full" recipe={state.recipes[p.id]} look={state.look} original={before} rendered={detail.url} tile={detail.tile} edits>
                 <Faces p={p} all={faces} found={LIVE ? (facts?.faces ?? []) : undefined} />
                 {before && <span className="look-label">Before</span>}
               </PhotoView>
             </div>
-            <ZoomReadout z={zp.z} loading={detail.loading} />
+            <ZoomReadout z={zp.z} loading={detail.loading} draft={detail.failed || detail.draft} />
           </div>
           <div className="loupe-bar" data-testid="loupe-strip">
             <FlagSeg v={v} onSet={set} />
@@ -223,7 +225,7 @@ export function LoupeScreen({ id }: { id: string }) {
                 ['Space', zoomed ? 'Fit' : '100%'],
                 ['← →', 'Move'],
                 ['\\', before ? 'After' : 'Before'],
-                ...(stackIds.length ? ([['C', 'Compare']] as [string, string][]) : []),
+                ...(stackIds.length ? ([['C', 'Side by side']] as [string, string][]) : []),
               ]}
             />
           </div>
@@ -231,7 +233,7 @@ export function LoupeScreen({ id }: { id: string }) {
         <aside className="side info-side" aria-label="Info">
             <div className="scroll info-scroll">
               <section style={{ padding: '10px 12px 8px' }}>
-                <Histogram src={thumb} exif={p.exif} />
+                <Histogram src={thumb} />
               </section>
               {(hasAi || p.reason) && (
                 <section>
@@ -373,9 +375,9 @@ function TakeThumb({ p, s }: { p: Photo; s: Suggestion }) {
   );
 }
 
-/** Lightroom's Metadata panel, trimmed to what a cull needs. */
+/** Lightroom's Metadata panel, trimmed to what a cull needs. Shutter, aperture, ISO and focal
+ *  length are in the header line already, so they aren't repeated here (Greg, 2026-12-30). */
 function Metadata({ p, pos, total, stack }: { p: Photo; pos: number; total: number; stack: number }) {
-  const [shutter, aperture, iso, focal] = p.exif.split(' · ');
   return (
     <div className="signals meta">
       <span className="muted">File</span>
@@ -404,31 +406,12 @@ function Metadata({ p, pos, total, stack }: { p: Photo; pos: number; total: numb
               <span className="mono" title={p.meta.lens}>{p.meta.lens}</span>
             </>
           )}
-          {p.meta.exposure && (
-            <>
-              <span className="muted">Shutter · f</span>
-              <span className="mono">{p.meta.exposure.replace(' · ', '  ')}</span>
-            </>
-          )}
-          {p.meta.isoFocal && (
-            <>
-              <span className="muted">ISO · Focal</span>
-              <span className="mono">{p.meta.isoFocal}</span>
-            </>
-          )}
           <span className="muted">Captured</span>
           <span className="mono">{p.meta.captured}</span>
           <span className="muted">Size</span>
           <span className="mono">{p.meta.size}</span>
         </>
-      ) : (
-        <>
-          <span className="muted">Shutter · f</span>
-          <span className="mono">{[shutter, aperture].filter(Boolean).join('  ')}</span>
-          <span className="muted">ISO · Focal</span>
-          <span className="mono">{[iso?.replace('ISO ', ''), focal].filter(Boolean).join(' · ')}</span>
-        </>
-      )}
+      ) : null}
     </div>
   );
 }

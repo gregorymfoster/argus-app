@@ -57,15 +57,15 @@ await check('smoke-settings-focus-follows-section', async () => {
 await check('smoke-combine-shoots', async () => {
   // ⇧-click selects a run of Shoots, right-click offers Combine, the dialog lists them.
   const { p, ctx } = await page('#/cull');
-  await p.getByTestId('shoot-lisbon').click({ modifiers: ['Shift'] });
+  await p.getByTestId('shoot-dinner').click({ modifiers: ['Shift'] });
   const picked = await p.locator('.nav-item.shoot.selected').count();
   if (picked !== 2) throw new Error(`⇧-click selected ${picked} Shoots`);
-  await p.getByTestId('shoot-lisbon').click({ button: 'right' });
+  await p.getByTestId('shoot-dinner').click({ button: 'right' });
   await p.getByTestId('shoot-combine').click();
   await p.getByTestId('merge-dialog').waitFor();
   const rows = await p.getByTestId('merge-list').locator('li').count();
   if (rows !== 2) throw new Error(`the dialog lists ${rows} Shoots`);
-  if ((await p.getByTestId('merge-name').inputValue()) !== 'Lisbon') throw new Error('the earliest Shoot should keep its name');
+  if ((await p.getByTestId('merge-name').inputValue()) !== '2026-10-05_Birthday-Dinner') throw new Error('the earliest Shoot should keep its name');
   await p.screenshot({ path: `${out}smoke-combine-shoots.png` });
   await p.keyboard.press('Escape');
   await p.getByTestId('merge-dialog').waitFor({ state: 'hidden' });
@@ -225,7 +225,7 @@ await check('smoke-queue-lists-both-lanes', async () => {
   const panel = p.getByTestId('queue-popover');
   await panel.waitFor();
   const text = await panel.innerText();
-  if (!/Denoise DSC08290\.ARW/.test(text) || !/Waiting: the language model is answering/.test(text) || !/Suggestions · Tahoe/.test(text)) throw new Error(`The panel reads "${text}"`);
+  if (!/Denoise DSC08290\.ARW/.test(text) || !/Waiting: the language model is answering/.test(text) || !/Suggestions · 2026-10-12_Tahoe/.test(text)) throw new Error(`The panel reads "${text}"`);
   await panel.screenshot({ path: `${out}15d-queue-two-lanes.png` });
   await ctx.close();
 });

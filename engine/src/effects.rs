@@ -190,10 +190,18 @@ pub fn post_crop_active(a: &Adjust) -> bool {
 
 /// Post-crop Vignette and Grain on the final, cropped image.
 pub fn post_crop(img: &mut RgbImage, a: &Adjust) {
-    if !post_crop_active(a) || img.width < 2 || img.height < 2 {
+    post_crop_window(img, a, (img.width, img.height), (0, 0));
+}
+
+pub(crate) fn post_crop_window(
+    img: &mut RgbImage,
+    a: &Adjust,
+    (w, h): (usize, usize),
+    (left, top): (usize, usize),
+) {
+    if !post_crop_active(a) || w < 2 || h < 2 {
         return;
     }
-    let (w, h) = (img.width, img.height);
     let amount = (a.more("vignette") / 100.0) as f32;
     let mid = (a.more("vignetteMidpoint") / 100.0) as f32;
     let round = (a.more("vignetteRoundness") / 100.0) as f32;
@@ -205,10 +213,11 @@ pub fn post_crop(img: &mut RgbImage, a: &Adjust) {
     let rough = (a.more("grainRoughness") / 100.0) as f32;
     let dec: Vec<f32> = (0..256).map(|v| srgb_decode(v as f32 / 255.0)).collect();
     img.data
-        .par_chunks_mut(w * 3)
+        .par_chunks_mut(img.width * 3)
         .enumerate()
         .for_each(|(y, row)| {
             for (x, px) in row.chunks_mut(3).enumerate() {
+                let (x, y) = (x + left, y + top);
                 let mut lin: [f32; 3] = std::array::from_fn(|c| dec[px[c] as usize]);
                 if amount != 0.0 {
                     let wgt = vignette_weight(x, y, w, h, mid, round, feather);

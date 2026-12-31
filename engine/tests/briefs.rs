@@ -1,0 +1,433 @@
+//! The job the person hands an AI app, from both sides: the window's commands
+//! (`commands::dispatch`) and the tools the app calls (`call_agent`).
+
+use argus_engine::commands::dispatch;
+use argus_engine::library::{BriefKind, Library};
+use argus_engine::tools::{Part, Tools};
+use serde_json::{json, Value};
+
+fn library(n: u8) -> (tempfile::TempDir, Tools, Vec<i64>) {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("2026-10-12_walk");
+    std::fs::create_dir_all(&src).unwrap();
+    for i in 0..n {
+        let img = image::RgbImage::from_fn(600, 400, |x, y| {
+            image::Rgb([(x / 3) as u8, (y / 2) as u8, i * 40 + 60])
+        });
+        img.save(src.join(format!("w{i}.jpg"))).unwrap();
+    }
+    let tools = Tools::new(tmp.path().join("Argus.library")).for_client("claude-ai");
+    json_of(tools.call("import_folder", json!({ "folder": src })));
+    let photos = json_of(tools.call("list_photos", json!({})));
+    let photos = photos.as_array().unwrap();
+    let ids = photos.iter().map(|p| p["id"].as_i64().unwrap()).collect();
+    (tmp, tools, ids)
+}
+
+fn json_of(r: argus_engine::Result<Vec<Part>>) -> Value {
+    match r.unwrap().remove(0) {
+        Part::Json(v) => v,
+        p => panic!("expected JSON first, got {p:?}"),
+    }
+}
+
+fn ai(t: &Tools, name: &str, args: Value) -> Value {
+    json_of(t.call_agent(name, args))
+}
+
+fn refused(t: &Tools, name: &str, args: Value) -> String {
+    t.call_agent(name, args).expect_err(name).to_string()
+}
+
+fn person(t: &Tools, command: &str, args: Value) -> Value {
+    dispatch(t, command, args).unwrap_or_else(|e| panic!("{command}: {e}"))
+}
+
+/// What pressing Open Claude writes, without opening it.
+fn hand_over(t: &Tools, kind: BriefKind, ids: &[i64], note: &str) {
+    let mut lib = Library::open(t.library()).unwrap();
+    lib.start_brief("Claude", kind, ids, note).unwrap();
+}
+
+fn styles(t: &Tools, ids: &[i64]) {
+    for (name, exposure) in [("Natural", 0.1), ("Harbor", -1.4), ("Faded", 1.6)] {
+        ai(
+            t,
+            "save_draft",
+            json!({ "drafts": [{ "photo_ids": ids, "name": name, "note": format!("{name} idea"),
+                "set": { "exposure": exposure } }] }),
+        );
+    }
+}
+
+fn exposure(t: &Tools, id: i64) -> f64 {
+    let r = ai(t, "read_recipe", json!({ "photo_id": id }));
+    r["recipe"]["global"]["exposure"].as_f64().unwrap_or(0.0)
+}
+
+#[test]
+fn a_shoot_goes_from_hand_over_to_chosen_checked_saved_and_undone() {
+    let (_tmp, t, ids) = library(4);
+    hand_over(&t, BriefKind::Edit, &ids, "Warm, but keep skin natural.");
+    let s = person(&t, "brief_status", json!({}));
+    assert_eq!(s["brief"]["begun"], false, "{s}");
+    let brief = ai(&t, "agent_status", json!({}))["brief"].clone();
+    assert_eq!(brief["note"], "Warm, but keep skin natural.");
+    assert_eq!(brief["photo_ids"], json!(ids));
+    let start = ai(&t, "start_here", json!({}));
+    assert_eq!(start["brief"]["note"], brief["note"]);
+    assert_eq!(start["shoots"][0]["photos"], 4, "{}", start["shoots"]);
+    assert!(start["guide"].as_str().unwrap().contains("ask_person"));
+    assert_eq!(
+        person(&t, "brief_status", json!({}))["brief"]["begun"],
+        true
+    );
+
+    // Three styles on three Photos. Nothing is saved before the person chooses.
+    let shown = &ids[..3];
+    styles(&t, shown);
+    let commit = json!({ "drafts": [{ "photo_ids": shown, "name": "Harbor" }], "apply": true });
+    ai(
+        &t,
+        "inspect_edit",
+        json!({ "photo_ids": shown, "edit": "Harbor" }),
+    );
+    assert!(refused(&t, "commit_drafts", commit.clone()).contains("choose"));
+    let asked = ai(
+        &t,
+        "ask_person",
+        json!({ "photo_ids": shown, "edits": ["Natural", "Harbor", "Faded"], "suggested": "Harbor" }),
+    );
+    assert_eq!(asked["alike"], json!([]), "{asked}");
+    let ask = person(&t, "brief_status", json!({}))["ask"].clone();
+    assert_eq!(ask["app"], "Claude");
+    assert_eq!(ask["offers"][1]["note"], "Harbor idea");
+    let id = &asked["ask_id"];
+    assert_eq!(
+        ai(&t, "read_answer", json!({ "ask_id": id, "wait": 0 }))["status"],
+        "open"
+    );
+
+    // The window draws what was offered, even after the Draft moves on.
+    let see = |edit: &str| {
+        person(
+            &t,
+            "ask_image",
+            json!({ "ask_id": id, "edit": edit, "photo_id": shown[0], "long_edge": 300 }),
+        )["images"][0]
+            .clone()
+    };
+    let before = see("Harbor");
+    assert_ne!(before, see("original"));
+    ai(
+        &t,
+        "save_draft",
+        json!({ "drafts": [{ "photo_ids": shown, "name": "Harbor", "set": { "exposure": 0.5 } }] }),
+    );
+    assert_eq!(before, see("Harbor"));
+
+    person(
+        &t,
+        "answer_ask",
+        json!({ "ask_id": id, "choice": "Harbor", "note": "faces brighter" }),
+    );
+    let said = ai(&t, "read_answer", json!({ "ask_id": id }));
+    assert_eq!(
+        (&said["choice"], &said["note"]),
+        (&json!("Harbor"), &json!("faces brighter"))
+    );
+
+    // The first three, checked, with a fix on one.
+    ai(
+        &t,
+        "inspect_edit",
+        json!({ "photo_ids": shown, "edit": "Harbor" }),
+    );
+    let check = ai(
+        &t,
+        "ask_person",
+        json!({ "photo_ids": shown, "edits": ["Harbor"] }),
+    );
+    let on_screen = person(&t, "brief_status", json!({}))["ask"].clone();
+    let one = &on_screen["offers"][0]["photos"][ids[1].to_string()];
+    assert_eq!(one["findings"], json!([]), "{on_screen}");
+    let fixes = json!({ ids[1].to_string(): "a bit darker" });
+    person(
+        &t,
+        "answer_ask",
+        json!({ "ask_id": check["ask_id"], "choice": "Harbor", "fixes": fixes }),
+    );
+    let said = ai(&t, "read_answer", json!({ "ask_id": check["ask_id"] }));
+    assert_eq!(said["fixes"], fixes);
+
+    let all = json!({ "drafts": [{ "photo_ids": ids, "name": "Harbor" }], "apply": true });
+    ai(
+        &t,
+        "save_draft",
+        json!({ "drafts": [{ "photo_ids": [ids[3]], "name": "Harbor", "note": "matched to the rest", "set": { "exposure": 0.5 } }] }),
+    );
+    ai(
+        &t,
+        "inspect_edit",
+        json!({ "photo_ids": ids, "edit": "Harbor" }),
+    );
+    ai(&t, "commit_drafts", all);
+    let s = person(&t, "brief_status", json!({}));
+    let p = &s["progress"];
+    assert_eq!(
+        [&p["total"], &p["drafted"], &p["inspected"], &p["saved"]],
+        [&json!(4); 4],
+        "{s}"
+    );
+    let lines: Vec<&str> = s["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(lines[0], "Saved the edits of 4 Photos");
+    assert_eq!(lines[1], "Checked 4 Photos at 100%: nothing to fix");
+    assert_eq!(lines[2], "w3: matched to the rest");
+
+    let status = ai(&t, "agent_status", json!({}));
+    let how = status["brief"]["how"].as_str().unwrap();
+    assert!(how.contains("step 6"), "{how}");
+    assert_eq!(status["last_export"], json!(null));
+    json_of(t.call(
+        "start_run",
+        json!({ "kind": "export", "args": { "photo_ids": ids, "export": { "folder": "/tmp/first", "quality": 91 } } }),
+    ));
+    let last = ai(&t, "start_here", json!({}))["last_export"].clone();
+    assert_eq!(last["settings"]["folder"], "/tmp/first", "{last}");
+    assert_eq!(last["settings"]["quality"], 91, "{last}");
+
+    // What they chose is there for the next Shoot.
+    let before = ai(&t, "start_here", json!({}))["chosen_before"].clone();
+    assert_eq!(before[0]["style"], "Harbor", "{before}");
+    assert_eq!(before[0]["they_said"], "faces brighter");
+    assert_eq!(
+        before.as_array().unwrap().len(),
+        1,
+        "a check isn't a choice: {before}"
+    );
+
+    // The person changes one, then takes the rest back.
+    assert_eq!(exposure(&t, ids[1]), 0.5);
+    person(
+        &t,
+        "edit",
+        json!({ "photo_id": ids[0], "recipe": { "global": { "exposure": 2.0 } } }),
+    );
+    let undone = person(&t, "undo_brief", json!({}));
+    let mut rest = ids[1..].to_vec();
+    rest.sort();
+    assert_eq!(undone["photo_ids"], json!(rest), "{undone}");
+    assert_eq!(exposure(&t, ids[0]), 2.0);
+    assert_eq!(exposure(&t, ids[1]), 0.0);
+    assert_eq!(person(&t, "brief_status", json!({}))["brief"], json!(null));
+}
+
+#[test]
+fn a_job_agreed_in_the_chat_shows_in_argus_too() {
+    let (_tmp, t, ids) = library(3);
+    let ask = json!({ "picks_of": 1, "note": "warm" });
+    assert!(refused(&t, "start_brief", ask.clone()).contains("no Picks"));
+    let flag = json!({ "photo_ids": ids[..2], "verdict": "pick", "as": "person" });
+    json_of(t.call("set_verdict", flag));
+    ai(&t, "start_brief", ask);
+    let s = person(&t, "brief_status", json!({}));
+    assert_eq!(
+        (&s["brief"]["app"], &s["brief"]["begun"]),
+        (&json!("Claude"), &json!(true))
+    );
+    assert_eq!(s["brief"]["photo_ids"], json!(ids[..2]));
+    assert_eq!(s["steps"][0]["text"], "Started on 2 Photos");
+
+    // Told to choose for them, it saves without asking.
+    ai(
+        &t,
+        "start_brief",
+        json!({ "photo_ids": ids, "choose_for_them": true }),
+    );
+    styles(&t, &ids);
+    ai(
+        &t,
+        "inspect_edit",
+        json!({ "photo_ids": ids, "edit": "Faded" }),
+    );
+    let commit = json!({ "drafts": [{ "photo_ids": ids, "name": "Faded" }], "apply": true });
+    ai(&t, "commit_drafts", commit);
+    assert_eq!(
+        person(&t, "brief_status", json!({}))["progress"]["saved"],
+        3
+    );
+}
+
+#[test]
+fn a_question_is_asked_once_at_a_time_and_answered_once() {
+    let (_tmp, t, ids) = library(2);
+    styles(&t, &ids);
+    let ask = |edits: Value| {
+        ai(
+            &t,
+            "ask_person",
+            json!({ "photo_ids": ids, "edits": edits }),
+        )["ask_id"]
+            .clone()
+    };
+    let answer = |id: &Value, choice: Value| {
+        dispatch(&t, "answer_ask", json!({ "ask_id": id, "choice": choice }))
+    };
+    let first = ask(json!(["Natural", "Faded"]));
+    let second = ask(json!(["Natural", "Harbor"]));
+    assert!(answer(&first, json!("Natural"))
+        .unwrap_err()
+        .to_string()
+        .contains("moved on"));
+    assert_eq!(
+        ai(&t, "read_answer", json!({ "ask_id": first }))["status"],
+        "withdrawn"
+    );
+    assert!(answer(&second, json!("Faded"))
+        .unwrap_err()
+        .to_string()
+        .contains("on offer"));
+    answer(&second, json!("Harbor")).unwrap();
+    assert!(answer(&second, json!("Natural")).is_err());
+    assert_eq!(
+        ai(&t, "read_answer", json!({ "ask_id": second }))["choice"],
+        "Harbor"
+    );
+    assert_eq!(person(&t, "brief_status", json!({}))["ask"], json!(null));
+
+    // Two that nobody could tell apart are called out, so the app makes a new one.
+    ai(
+        &t,
+        "save_draft",
+        json!({ "drafts": [{ "photo_ids": ids, "name": "Twin", "from": "Natural", "set": { "exposure": 0.12 } }] }),
+    );
+    let same = ai(
+        &t,
+        "ask_person",
+        json!({ "photo_ids": ids, "edits": ["Natural", "Twin", "Harbor"] }),
+    );
+    assert_eq!(same["alike"][0][0], "Natural", "{same}");
+    assert_eq!(same["alike"].as_array().unwrap().len(), 1, "{same}");
+}
+
+#[test]
+fn turning_down_every_style_asks_for_new_ones_before_anything_is_saved() {
+    let (_tmp, t, ids) = library(2);
+    hand_over(&t, BriefKind::Edit, &ids, "");
+    styles(&t, &ids);
+    ai(
+        &t,
+        "inspect_edit",
+        json!({ "photo_ids": ids, "edit": "Harbor" }),
+    );
+    let commit = json!({ "drafts": [{ "photo_ids": ids, "name": "Harbor" }], "apply": true });
+    let choose = |edits: Value, choice: Value| {
+        let id = ai(
+            &t,
+            "ask_person",
+            json!({ "photo_ids": ids, "edits": edits }),
+        )["ask_id"]
+            .clone();
+        person(&t, "answer_ask", json!({ "ask_id": id, "choice": choice }));
+    };
+    // Too early to save: the app is sent back to the question it already asked.
+    let asked = ai(
+        &t,
+        "ask_person",
+        json!({ "photo_ids": ids, "edits": ["Natural", "Harbor"] }),
+    );
+    let early = refused(&t, "commit_drafts", commit.clone());
+    let back = format!("read_answer with ask_id {},", asked["ask_id"]);
+    assert!(early.contains(&back), "{early}");
+    choose(json!(["Natural", "Harbor"]), json!(null));
+    assert!(refused(&t, "commit_drafts", commit.clone()).contains("choose"));
+    choose(json!(["Faded", "Harbor"]), json!("Harbor"));
+    // Looking at the finished ones, the person wants another style after all.
+    choose(json!(["Harbor"]), json!(null));
+    assert!(refused(&t, "commit_drafts", commit.clone()).contains("choose"));
+    // Switching the Rule off lets the app choose.
+    let mut rules = person(&t, "ai_rules", json!({}));
+    rules["ask_style"] = json!(false);
+    person(&t, "set_ai_rules", rules);
+    ai(&t, "commit_drafts", commit);
+}
+
+#[test]
+fn a_paused_app_can_look_but_not_change_anything() {
+    let (_tmp, t, ids) = library(1);
+    hand_over(&t, BriefKind::Custom, &ids, "Lift the shadows");
+    person(&t, "pause_ai", json!({ "paused": true }));
+    let draft =
+        json!({ "drafts": [{ "photo_ids": ids, "name": "Natural", "set": { "shadows": 20 } }] });
+    assert!(refused(&t, "save_draft", draft.clone()).contains("paused"));
+    assert_eq!(ai(&t, "agent_status", json!({}))["brief"]["paused"], true);
+    person(&t, "pause_ai", json!({ "paused": false }));
+    ai(&t, "save_draft", draft);
+}
+
+#[test]
+fn what_a_rule_turned_down_shows_in_the_persons_words() {
+    let (_tmp, t, ids) = library(1);
+    hand_over(&t, BriefKind::Custom, &ids, "Make it dreamy");
+    refused(
+        &t,
+        "save_draft",
+        json!({ "drafts": [{ "photo_ids": ids, "name": "Dreamy", "set": { "lensBlur.amount": 40 } }] }),
+    );
+    let s = person(&t, "brief_status", json!({}));
+    assert_eq!(s["steps"][0]["kind"], "refused");
+    assert_eq!(s["steps"][0]["text"], "Argus turned down a background blur");
+}
+
+#[test]
+fn the_guide_only_names_tools_and_fields_that_exist() {
+    let (_tmp, t, _) = library(1);
+    let start = ai(&t, "start_here", json!({}));
+    let guide = start["guide"].as_str().unwrap();
+    let mut known = Tools::specs()
+        .iter()
+        .map(|s| format!("\"{}\" {}", s.name, s.input_schema))
+        .collect::<String>();
+    known += &start.to_string();
+    known += "\"find_tools\""; // The connector's own (cli/src/mcp.rs).
+    let words = guide.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'));
+    for word in words.filter(|w| w.contains('_')) {
+        assert!(known.contains(&format!("\"{word}\"")), "{word}");
+    }
+}
+
+/// The natural first call, `picks_of`, used to take the person's finished Photos into the job
+/// without a word, so an app that didn't look closer edited over them.
+#[test]
+fn a_brief_on_the_picks_leaves_the_persons_own_edits_out() {
+    let (_tmp, t, mut ids) = library(4);
+    ids.sort();
+    person(&t, "flag", json!({ "ids": ids, "verdict": "pick" }));
+    let mine = json!({ "photo_id": ids[1], "recipe": { "global": { "exposure": 0.4 } } });
+    person(&t, "edit", mine.clone());
+    ai(&t, "start_here", json!({}));
+    let mut brief = ai(&t, "start_brief", json!({ "picks_of": 1 }));
+    let photos = brief["photo_ids"].as_array_mut().unwrap();
+    photos.sort_by_key(Value::as_i64);
+    assert_eq!(brief["photo_ids"], json!([ids[0], ids[2], ids[3]]));
+    assert_eq!(brief["edited_by_person"], json!([ids[1]]));
+    // Naming the Photo is how the person asks for it again.
+    let again = ai(&t, "start_brief", json!({ "photo_ids": [ids[1]] }));
+    assert_eq!(again["photo_ids"], json!([ids[1]]));
+    assert_eq!(again["edited_by_person"], json!([ids[1]]));
+    assert!(refused(&t, "start_brief", json!({ "photo_ids": [] })).contains("Photo"));
+    for &id in &ids {
+        person(
+            &t,
+            "edit",
+            json!({ "photo_id": id, "recipe": mine["recipe"] }),
+        );
+    }
+    let all = refused(&t, "start_brief", json!({ "picks_of": 1 }));
+    assert!(all.contains("edited every Pick"), "{all}");
+}

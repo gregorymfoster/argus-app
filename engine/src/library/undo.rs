@@ -267,7 +267,7 @@ impl Library {
 
         let new_batch = self.begin_batch(author, &format!("Undo: {label}"))?;
         for (photo, recipe) in &restore {
-            self.write_recipe(*photo, recipe, author, Some(new_batch))?;
+            self.append_recipe(*photo, recipe, author, Some(new_batch))?;
         }
         let mut verdicts = Vec::new();
         for (photo, prior) in vrestore {

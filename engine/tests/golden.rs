@@ -1,5 +1,7 @@
-//! Golden-image tests (ADR 0005): render every fixture RAW at 1024 px long edge with
-//! default options and compare against `fixtures/golden/<stem>.png`.
+//! Golden-image tests (ADR 0005): render every fixture RAW and compare it against a kept
+//! picture. Two sets ([`SETS`]): `fixtures/develop` is today's rendering with Greg's usual
+//! sliders, and `fixtures/golden` the rendering before 2026-12-31 with none, which Versions
+//! saved on it keep (ADR 0023).
 //!
 //! Tolerance: mean absolute error per channel (0..255 scale) must be <= `MAE_TOLERANCE`.
 //! A deterministic pipeline on the same machine gives MAE 0; 1.0 (~0.4% of full scale)
@@ -8,13 +10,23 @@
 //! exposure, WB, matrix or curve moves MAE by several levels.
 //!
 //! Bless (rewrite references): `ARGUS_BLESS=1 cargo test --profile fast --test engine golden::`
-//! (`just bless`). On failure `out/golden/<stem>_actual.png` and `_diff.png` (|a-b| x8).
+//! (`just bless`). On failure `out/<set>/<stem>_actual.png` and `_diff.png` (|a-b| x8).
 
+use argus_engine::recipe::Recipe;
 use argus_engine::{decode, develop, DevelopOptions, RgbImage};
 use std::path::{Path, PathBuf};
 
 const MAE_TOLERANCE: f64 = 1.0;
-const LONG_EDGE: usize = 1024;
+/// Folder under `fixtures/`, long edge and Recipe of each set.
+const SETS: [(&str, usize, &str); 2] = [
+    (
+        "develop",
+        512,
+        r#"{ "global": { "exposure": 0.3, "contrast": 6, "highlights": -65, "shadows": 50, "whites": 9,
+             "blacks": -14, "vibrance": 15, "temp": 6, "clarity": 10, "hsl": { "blue": { "sat": -15 } } } }"#,
+    ),
+    ("golden", 1024, r#"{ "global": { "process": 1 } }"#),
+];
 const DIFF_GAIN: u32 = 8;
 
 fn root() -> PathBuf {
@@ -52,12 +64,14 @@ fn read_png(path: &Path) -> (usize, usize, Vec<u8>) {
     (info.width as usize, info.height as usize, buf)
 }
 
-fn render(path: &Path) -> RgbImage {
-    let raw = decode(path).expect("decode");
+fn render(path: &Path, long_edge: usize, recipe: &str) -> RgbImage {
+    let recipe = Recipe::from_value(&serde_json::from_str(recipe).unwrap()).unwrap();
+    let raw = decode(path).expect("decode").made_for(&recipe);
     develop(
         &raw,
         &DevelopOptions {
-            long_edge: Some(LONG_EDGE),
+            long_edge: Some(long_edge),
+            recipe,
             ..Default::default()
         },
     )
@@ -78,8 +92,6 @@ fn mae(a: &[u8], b: &[u8]) -> [f64; 3] {
 #[test]
 fn golden_renders_match() {
     let raw_dir = root().join("fixtures/raw");
-    let golden_dir = root().join("fixtures/golden");
-    let out_dir = root().join("out/golden");
     let bless = std::env::var_os("ARGUS_BLESS").is_some_and(|v| v == "1");
 
     let mut files: Vec<PathBuf> = std::fs::read_dir(&raw_dir)
@@ -96,10 +108,12 @@ fn golden_renders_match() {
     }
 
     let mut failures = Vec::new();
-    for file in &files {
+    for (file, (set, long_edge, recipe)) in files.iter().flat_map(|f| SETS.map(|s| (f, s))) {
         let stem = file.file_stem().unwrap().to_string_lossy().to_string();
-        let img = render(file);
-        let golden = golden_dir.join(format!("{stem}.png"));
+        let img = render(file, long_edge, recipe);
+        let golden = root().join(format!("fixtures/{set}/{stem}.png"));
+        let out_dir = root().join("out").join(set);
+        let (name, stem) = (stem.clone(), format!("{set}/{stem}"));
         if bless {
             write_png(&golden, img.width, img.height, &img.data);
             eprintln!("golden: blessed {}", golden.display());
@@ -114,7 +128,7 @@ fn golden_renders_match() {
         }
         let (gw, gh, gdata) = read_png(&golden);
         if (gw, gh) != (img.width, img.height) {
-            let actual = out_dir.join(format!("{stem}_actual.png"));
+            let actual = out_dir.join(format!("{name}_actual.png"));
             write_png(&actual, img.width, img.height, &img.data);
             failures.push(format!(
                 "{stem}: dimension mismatch, got {}x{}, reference {gw}x{gh}; actual: {}",
@@ -130,8 +144,8 @@ fn golden_renders_match() {
             m[0], m[1], m[2]
         );
         if m.iter().any(|&v| v > MAE_TOLERANCE) {
-            let actual = out_dir.join(format!("{stem}_actual.png"));
-            let diff = out_dir.join(format!("{stem}_diff.png"));
+            let actual = out_dir.join(format!("{name}_actual.png"));
+            let diff = out_dir.join(format!("{name}_diff.png"));
             write_png(&actual, img.width, img.height, &img.data);
             let d: Vec<u8> = img
                 .data

@@ -55,9 +55,9 @@ impl Library {
             )
             .optional()
             .map_err(db_err)?
-            .ok_or_else(|| Error(format!("no Shoot {shoot}")))?;
+            .ok_or_else(|| Error(format!("Shoot {shoot} is no longer in the Library")))?;
         if title.trim().is_empty() {
-            return Err(Error("a Shoot needs a name".into()));
+            return Err(Error("A Shoot needs a name".into()));
         }
         let date = naming::parse_shoot_name(&old).date.or(first);
         let name = naming::shoot_slug(title, date.as_deref());
@@ -204,13 +204,13 @@ impl Library {
                     .query_row("SELECT name FROM shoots WHERE id = ?1", [t], |r| r.get(0))
                     .optional()
                     .map_err(db_err)?
-                    .ok_or_else(|| Error(format!("no Shoot {t}")))?;
+                    .ok_or_else(|| Error(format!("Shoot {t} is no longer in the Library")))?;
                 let folder = self.own_originals_folder(t)?;
                 (Some(t), name, folder)
             }
             MoveTo::New(title) => {
                 if title.trim().is_empty() {
-                    return Err(Error("a Shoot needs a name".into()));
+                    return Err(Error("A Shoot needs a name".into()));
                 }
                 let first = rows.iter().map(|(_, r)| r.3.as_str()).min();
                 let name = naming::shoot_slug(&title, first);
@@ -254,7 +254,11 @@ impl Library {
                     let to = dest_dir.join(&leaf);
                     if from.exists() {
                         std::fs::rename(&from, &to).map_err(|e| {
-                            Error(format!("move {} to {}: {e}", from.display(), to.display()))
+                            Error(format!(
+                                "Couldn't move {} to {}: {e}",
+                                from.display(),
+                                to.display()
+                            ))
                         })?;
                         moved_files.push((from, to));
                     }
@@ -409,7 +413,7 @@ impl Library {
                 .query_row("SELECT name FROM shoots WHERE id = ?1", [s], |r| r.get(0))
                 .optional()
                 .map_err(db_err)?
-                .ok_or_else(|| Error(format!("no Shoot {s}")))
+                .ok_or_else(|| Error(format!("Shoot {s} is no longer in the Library")))
         };
         let name = name_of(self, into)?;
         let mut titles = Vec::new();

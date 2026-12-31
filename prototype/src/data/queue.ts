@@ -41,13 +41,13 @@ export function setQueue(args: Record<string, unknown>): Promise<void> {
 /** The Background work panel's demo: running, waiting and done today. */
 const DEMO_JOBS: Record<string, Job[]> = {
   queued: [
-    { id: 3, kind: 'cull_shoot', label: 'AI cull · Birthday dinner', priority: 50, done: 0, total: 0, started_at: null, finished_at: null },
-    { id: 4, kind: 'render_previews', label: 'Previews · Lisbon', priority: 60, done: 0, total: 0, started_at: null, finished_at: null },
-    { id: 5, kind: 'analyze', label: 'Analysing photos · Lisbon', priority: 55, done: 0, total: 0, started_at: null, finished_at: null },
+    { id: 3, kind: 'cull_shoot', label: 'AI cull · 2026-10-05_Birthday-Dinner', priority: 50, done: 0, total: 0, started_at: null, finished_at: null },
+    { id: 4, kind: 'render_previews', label: 'Previews · 2026-09-20_Lisbon', priority: 60, done: 0, total: 0, started_at: null, finished_at: null },
+    { id: 5, kind: 'analyze', label: 'Analysing photos · 2026-09-20_Lisbon', priority: 55, done: 0, total: 0, started_at: null, finished_at: null },
   ],
   done: [
     { id: 1, kind: 'import', label: 'Import · 112 photos', priority: 0, done: 0, total: 0, started_at: '2026-10-18T09:00:00Z', finished_at: '2026-10-18T09:03:48Z' },
-    { id: 0, kind: 'cull_shoot', label: 'AI cull · Tahoe, Oct 12', priority: 0, done: 0, total: 0, started_at: '2026-10-18T09:04:00Z', finished_at: '2026-10-18T09:10:12Z' },
+    { id: 0, kind: 'cull_shoot', label: 'AI cull · 2026-10-12_Tahoe', priority: 0, done: 0, total: 0, started_at: '2026-10-18T09:04:00Z', finished_at: '2026-10-18T09:10:12Z' },
   ],
 };
 

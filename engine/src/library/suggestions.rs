@@ -110,6 +110,7 @@ impl Library {
             .map_err(db_err)?;
         let at = time::now();
         for (id, recipe, note) in edits {
+            self.check_blur(*id, recipe)?;
             self.db.execute("UPDATE suggestions SET status='dismissed' WHERE photo_id=?1 AND proposal IS NOT NULL AND status='open'",[id]).map_err(db_err)?;
             self.db.execute("INSERT INTO suggestions (photo_id,rank,title,note,recipe,status,at,proposal,base_revision)
                 VALUES (?1,1,'Assistant edit',?2,?3,'open',?4,?5,?6)",

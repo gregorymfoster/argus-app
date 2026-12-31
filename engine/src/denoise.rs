@@ -339,8 +339,7 @@ pub fn queue_if_needed(
     recipe: &serde_json::Value,
     author: crate::library::Author,
 ) -> Result<()> {
-    let looking = author == crate::library::Author::Person
-        || lib.setting(FOCUSED)?.and_then(|v| v.as_i64()) == Some(photo);
+    let looking = author == crate::library::Author::Person || focused(lib)? == Some(photo);
     if !looking {
         return Ok(());
     }
@@ -808,7 +807,7 @@ pub fn compute_or(
     let Some(_making) = Making::claim(&file) else {
         return Ok(Ok((file, None)));
     };
-    let (held, mut made) = match make(photo, size, or, progress)? {
+    let (held, mut made) = match make(photo, size.into(), or, progress)? {
         Ok(done) => done,
         Err(gave_up) => return Ok(Err(gave_up)),
     };
@@ -832,6 +831,11 @@ pub struct Held {
 }
 
 impl Held {
+    /// Its long edge in pixels: the grid it was made on.
+    pub fn long_edge(&self) -> usize {
+        self.w.max(self.h)
+    }
+
     /// The base on the `w` x `h` grid of the image it blends into, as [`base_for`].
     pub fn fit(self, w: usize, h: usize) -> Result<Vec<f32>> {
         fit(self.rgb, self.w, self.h, w, h, "held in memory")
@@ -846,9 +850,11 @@ pub enum ForExport {
     Held(Held),
 }
 
-/// The full-size base for an Export: the cached one if it exists or another thread is
-/// making it, else made here and kept in memory.
-pub fn for_export(photo: &Photo) -> Result<ForExport> {
+/// The base for an Export developed at `long_edge` (None: full size): a cached base that
+/// covers that size, or the full one another thread is making; else one made here on the
+/// render's own grid and kept in memory. A 2048 px export of a 61 MP frame so runs the model
+/// over about 54 tiles instead of the full base's 1,080 (2026-12-21).
+pub fn for_export(photo: &Photo, long_edge: Option<usize>) -> Result<ForExport> {
     let file = file_of(photo, Size::Full).ok_or_else(|| {
         Error(format!(
             "Photo {} is not a RAW, so it can't be denoised",
@@ -858,16 +864,48 @@ pub fn for_export(photo: &Photo) -> Result<ForExport> {
     if file.is_file() {
         return Ok(ForExport::File(file));
     }
-    let Some(_making) = Making::claim(&file) else {
-        return Ok(ForExport::File(file));
+    let grid = match long_edge {
+        None => Grid::Full,
+        Some(e) => {
+            if let Some(f) = covering(photo, e) {
+                return Ok(ForExport::File(f));
+            }
+            Grid::Edge(e)
+        }
     };
-    let (held, made) = make(photo, Size::Full, IfCoreMlFails::UseCpu, &|_, _| {})?
+    // Only the full base is shared with the Queue; a smaller one is this Export's own.
+    let _making = match grid {
+        Grid::Full => match Making::claim(&file) {
+            Some(m) => Some(m),
+            None => return Ok(ForExport::File(file)),
+        },
+        _ => None,
+    };
+    let (held, made) = make(photo, grid, IfCoreMlFails::UseCpu, &|_, _| {})?
         .map_err(|gave_up| Error(format!("denoise: {}", gave_up.0)))?;
     crate::debug_log::event(
         "denoise",
         serde_json::json!({ "photo_id": photo.id, "made": made, "held": true }),
     );
     Ok(ForExport::Held(held))
+}
+
+/// Whether an Export developed at `long_edge` (None: full size) finds a base it can use,
+/// so it won't run the model ([`for_export`]).
+pub fn covers_export(photo: &Photo, long_edge: Option<usize>) -> bool {
+    full_ready(photo).is_some() || long_edge.and_then(|e| covering(photo, e)).is_some()
+}
+
+/// A cached half or view-size base at least `long_edge` px on its long edge, the one a
+/// render at that size reads ([`ready_for`]).
+fn covering(photo: &Photo, long_edge: usize) -> Option<PathBuf> {
+    let half_edge = photo.width.max(photo.height) as usize / 2;
+    if long_edge <= VIEW_EDGE {
+        if let Some(f) = view_file(photo).filter(|f| f.is_file()) {
+            return Some(f);
+        }
+    }
+    half_ready(photo).filter(|_| long_edge <= half_edge)
 }
 
 /// Seconds since `t`, to the hundredth: an uncompressed 61 MP RAW reads and demosaics in
@@ -878,9 +916,38 @@ fn secs(t: std::time::Instant) -> f64 {
 
 /// Decode, demosaic and denoise `photo` at `size`, quantized the way [`save`] stores it so a
 /// held base renders exactly like a saved one. `save_s` is left 0.
+/// The grid a base is made on: a [`Size`]'s, or an Export's own long edge.
+#[derive(Clone, Copy)]
+enum Grid {
+    Full,
+    Half,
+    Edge(usize),
+}
+
+impl From<Size> for Grid {
+    fn from(size: Size) -> Grid {
+        match size {
+            Size::Full => Grid::Full,
+            Size::Half => Grid::Half,
+            Size::View => Grid::Edge(VIEW_EDGE),
+        }
+    }
+}
+
+impl Grid {
+    fn name(self) -> &'static str {
+        match self {
+            Grid::Full => "full",
+            Grid::Half => "half",
+            Grid::Edge(VIEW_EDGE) => "view",
+            Grid::Edge(_) => "export",
+        }
+    }
+}
+
 fn make(
     photo: &Photo,
-    size: Size,
+    grid: Grid,
     or: IfCoreMlFails,
     progress: &dyn Fn(usize, usize),
 ) -> Result<OrGaveUp<(Held, Made)>> {
@@ -890,16 +957,17 @@ fn make(
     }
     let t = std::time::Instant::now();
     let raw = crate::decode(&photo.original_file()?)?;
-    let (rgb, w, h) = match size {
-        Size::Full => {
+    let (rgb, w, h) = match grid {
+        Grid::Full => {
             let (w, h) = raw.crop_size();
             let rgb = demosaic_bilinear(&normalize_white_balance(&raw), w, h, raw.cfa);
             (rgb, w, h)
         }
         // The grid a render at half size or below starts from ([`crate::Demosaiced::new`]).
-        Size::Half => crate::pipeline::normalize_demosaic_half(&raw),
-        // The Edit view's own image; a RAW no bigger than that is its full size.
-        Size::View => match crate::Demosaiced::new(&raw, VIEW_EDGE) {
+        Grid::Half => crate::pipeline::normalize_demosaic_half(&raw),
+        // The image a render at this long edge starts from (the Edit view's at VIEW_EDGE);
+        // a RAW no bigger than that is its full size.
+        Grid::Edge(edge) => match crate::Demosaiced::new(&raw, edge) {
             Some(d) => (d.rgb, d.width, d.height),
             None => {
                 let (w, h) = raw.crop_size();
@@ -920,7 +988,7 @@ fn make(
     out.par_iter_mut()
         .for_each(|v| *v = dequantize(quantize(*v)));
     let made = Made {
-        size: size.name(),
+        size: grid.name(),
         backend: backend.name(),
         fell_back,
         tiles: tiles(w, h),
@@ -1108,26 +1176,51 @@ pub fn upscale(rgb: &[f32], w: usize, h: usize, dw: usize, dh: usize) -> Vec<f32
     if (w, h) == (dw, dh) {
         return rgb.to_vec();
     }
+    upscale_window(rgb, (w, h), (dw, dh), (0, 0), (dw, dh))
+}
+
+/// The view base is small enough for a provisional native-pixel tile.
+/// Never inflate a full 61 MP base to show the patch.
+pub(crate) fn view_window(
+    file: &Path,
+    frame: (usize, usize),
+    origin: (usize, usize),
+    size: (usize, usize),
+) -> Result<Vec<f32>> {
+    let (rgb, w, h) = load(file)?;
+    Ok(upscale_window(&rgb, (w, h), frame, origin, size))
+}
+
+pub(crate) fn upscale_window(
+    rgb: &[f32],
+    (w, h): (usize, usize),
+    (dw, dh): (usize, usize),
+    (left, top): (usize, usize),
+    (width, height): (usize, usize),
+) -> Vec<f32> {
     let (sx, sy) = (w as f32 / dw as f32, h as f32 / dh as f32);
-    let mut out = vec![0f32; dw * dh * 3];
-    out.par_chunks_mut(dw * 3).enumerate().for_each(|(y, row)| {
-        let fy = ((y as f32 + 0.5) * sy - 0.5).clamp(0.0, (h - 1) as f32);
-        let y0 = fy as usize;
-        let y1 = (y0 + 1).min(h - 1);
-        let ty = fy - y0 as f32;
-        let (r0, r1) = (&rgb[y0 * w * 3..], &rgb[y1 * w * 3..]);
-        for (x, px) in row.as_chunks_mut::<3>().0.iter_mut().enumerate() {
-            let fx = ((x as f32 + 0.5) * sx - 0.5).clamp(0.0, (w - 1) as f32);
-            let x0 = fx as usize;
-            let x1 = (x0 + 1).min(w - 1);
-            let tx = fx - x0 as f32;
-            for (c, v) in px.iter_mut().enumerate() {
-                let a = r0[x0 * 3 + c] + (r0[x1 * 3 + c] - r0[x0 * 3 + c]) * tx;
-                let b = r1[x0 * 3 + c] + (r1[x1 * 3 + c] - r1[x0 * 3 + c]) * tx;
-                *v = a + (b - a) * ty;
+    let mut out = vec![0f32; width * height * 3];
+    out.par_chunks_mut(width * 3)
+        .enumerate()
+        .for_each(|(y, row)| {
+            let y = y + top;
+            let fy = ((y as f32 + 0.5) * sy - 0.5).clamp(0.0, (h - 1) as f32);
+            let y0 = fy as usize;
+            let y1 = (y0 + 1).min(h - 1);
+            let ty = fy - y0 as f32;
+            let (r0, r1) = (&rgb[y0 * w * 3..], &rgb[y1 * w * 3..]);
+            for (x, px) in row.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+                let fx = (((x + left) as f32 + 0.5) * sx - 0.5).clamp(0.0, (w - 1) as f32);
+                let x0 = fx as usize;
+                let x1 = (x0 + 1).min(w - 1);
+                let tx = fx - x0 as f32;
+                for (c, v) in px.iter_mut().enumerate() {
+                    let a = r0[x0 * 3 + c] + (r0[x1 * 3 + c] - r0[x0 * 3 + c]) * tx;
+                    let b = r1[x0 * 3 + c] + (r1[x1 * 3 + c] - r1[x0 * 3 + c]) * tx;
+                    *v = a + (b - a) * ty;
+                }
             }
-        }
-    });
+        });
     out
 }
 

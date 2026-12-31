@@ -23,9 +23,12 @@ ADR 0005: every change is checkable by Claude without a human. Pick the narrowes
 | View › Zoom, pinch, Edit › Undo routing | `just live <lib> --only zoom,flags`: dispatches `argus:zoom` / `argus:edit-menu`, the same path the Tauri menu takes, and synthetic pinch (ctrl+wheel, WebKit gesture events) | 20 s | both |
 | How any screen looks (unintended visual change) | `just shots [name]`: dummy-data screens diffed against blessed baselines, diffs in `prototype/out/shots/diff/`; `just shots-bless [names]` after an intended change | 3 min all | cloud |
 | The native menu bar itself | `just mac-menus`: launches Argus.app on a throwaway Library, checks menus and shortcuts, clicks Edit › Undo/Redo, Zoom, Settings | 1 min | Mac thread (Accessibility granted once) |
+| Open a file or folder, edit, reopen, export twice and check originals and camera settings | Build the fast CLI, then `cd prototype && PW_BROWSER=webkit node scripts/open-photos.mjs` | 15 s | Mac |
+| The guide or a tool's description, as an AI app that has never seen Argus reads it | `just fresh-chat` (a new `claude -p` with only the connector, and a script as the person; spends plan allowance) | 10-30 min | signed-in Claude Code |
+| Hand to AI, an Ask, the AI app's progress, the guide | `just ask-check` (plays the app and the person against a real engine), `--test engine briefs::`, `node scripts/shots.mjs ai` | 1 min | cloud |
 | Bars, labels, window widths, overlapping tiles, cut-off text, portraits, big Stacks | `just layout` (adds the `?stress=1` demo; add your state to its `STRESS` list); Import: `just import-check` | 2 min | both |
 | An engine call that might hang | `node scripts/shots.mjs stalled` proves the slow/stall chain; a real hang shows as a `[stall]` console error in any check | 30 s | cloud |
-| Before a release (required) | `just ui-gate`: layout, all shots and smoke flows, shoot-look-check, framing-check and mac-e2e, side by side; on green commit `release/ui-gate.txt`. `release-candidate` refuses without it | ~5 min | cloud |
+| Before a release (required) | `just ui-gate`: layout, all shots and smoke flows, shoot-look-check, framing-check, ask-check, mac-e2e and fuzz, in two waves; on green commit `release/ui-gate.txt`. `release-candidate` refuses without it | ~8 min | cloud |
 | Apply look to Shoot (offer, popover, Apply, Undo) | `just shoot-look-check` | ~1 min | cloud |
 | Motion and empty states (flag stamp, key echo, counts, zoom, sliders, Import pop-in, Reduce motion) | `just motion-check` | ~40 s | cloud |
 | Design tokens, stray styles | `npm run design-lint` (in `just check`) | 2 s | both |
@@ -47,4 +50,4 @@ Add the check first (a test at the seam, a `live.mjs` step, or a window event th
 
 After a change to a feature in the table, rerun its check and move this line; `/maintain-verification-skill` re-proves the whole table (outcomes: in sync, updated, bug, blocked).
 
-Last confirmed: never in this form (line added 2026-11-07; the first `/maintain-verification-skill` run on Greg's Mac sets the commit and date).
+Last confirmed: be9f8501f (2026-12-16). Open Photos, camera Import and Export on the Mac with the real engine and a temporary Library. Native picker and Finder drags remain manual checks.

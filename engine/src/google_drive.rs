@@ -217,7 +217,8 @@ mod keychain {
         read_sign_in(passwords::get_generic_password(service, account))
     }
 
-    // After an app update macOS may ask again for access to the existing item.
+    // macOS asks for access when the item doesn't trust this build: once after the first
+    // Developer ID release (ADR 0004), and after every update of an ad-hoc signed build.
     // A declined or unavailable prompt says nothing about the Google sign-in.
     fn read_sign_in(item: security_framework::base::Result<Vec<u8>>) -> Result<Option<String>> {
         const ITEM_NOT_FOUND: i32 = -25300; // errSecItemNotFound

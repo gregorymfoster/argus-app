@@ -1,11 +1,11 @@
 ---
 name: import-resume
-description: TLA+ model of an Import that copies originals into the Library, killed at any step and resumed (copy through a temp file, rename, Photo rows committed every 500 ms). Use before and after changing library/import.rs copy_verified, its commit loop, or the import resume path, and to read a broken rule from `scripts/formal`.
+description: TLA+ model of an Import that copies originals into the Library, killed at any step and resumed (copy through a temp file, rename, Photo rows committed in ready batches). Use before and after changing library/import.rs copy_verified, its commit loop, or the import resume path, and to read a broken rule from `scripts/formal`.
 ---
 
 # Import resume, model-checked
 
-`formal/ImportRun.tla` models an Import with Copy on (originals into `originals/<Shoot>/`), killed up to twice and resumed the way `resume_run` does: same Shoot, same copy folder, temporary files cleared, every file of the card walked again, files whose hash has a committed Photo row skipped. Photo rows go into an open transaction committed every `FLUSH_EVERY` (500 ms), so a kill loses the uncommitted ones while their copies stay. Created 2026-11-06 under the routine in `docs/formal.md`.
+`formal/ImportRun.tla` models an Import with Copy on (originals into `originals/<Shoot>/`), killed up to twice and resumed the way `resume_run` does: same Shoot, same copy folder, temporary files cleared, every file of the card walked again, files whose hash has a committed Photo row skipped. Photo rows go in one transaction per batch of ready results (`gather`, at most 16), so a kill loses the uncommitted ones while their copies stay. Created 2026-11-06 under the routine in `docs/formal.md`.
 
 ## Run it
 
@@ -48,10 +48,14 @@ Imports without Copy (rows only); the card going away mid-Import (the `card` pau
 
 ## Coverage record
 
+2026-12-30. Gathering a batch moved out of the commit loop into `gather`, unchanged. The copy, commit and resume steps are the same.
+
+2026-12-16. The RAW check reads the TIFF header in one block and still uses checked reads for later tags. The same failures stop the copy. Import registers Suggestions after the Photo rows land. The copy and resume steps are unchanged.
+
 2026-12-14. The owned Auto step after Import passes no external revision map. The copy, verification and resume steps are unchanged.
 
 model: ImportRun
-sync: 23201ec2581c27c0389d7892d98d70bcde10e4bc
+sync: ab81ea4c1af79e0a77f471a93f7d13ecaa880cfa
 
 - covers: engine/src/library/import.rs
 - covers: engine/src/tools/import.rs
@@ -59,3 +63,5 @@ sync: 23201ec2581c27c0389d7892d98d70bcde10e4bc
 - covers: engine/src/rawcheck.rs
 
 Functions: `library::import::{copy_verified, clear_tmp, originals_dir}`, `Library::import` (the commit loop and resume), `tools::import::import_files` with `resume_run` (the `import_folder` tool, the Queue's `resume_run` and `argus import` all call it).
+
+2026-12-16. Open Photos records the selected files in the existing Import Run. It reads originals in place and looks up Photo IDs after the batches commit. Copy, cleanup and resume steps are unchanged.

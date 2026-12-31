@@ -8,7 +8,7 @@ const buttonVariants = cva(
   {
     variants: {
       variant: {
-        default: 'bg-accent-strong text-on-accent shadow-[inset_0_1px_0_rgb(255_255_255/0.18),0_1px_2px_rgb(0_0_0/0.4)] hover:bg-accent-hover active:bg-accent-strong',
+        default: 'bg-accent-strong text-on-accent shadow-[inset_0_1px_0_rgb(255_255_255/0.18),0_1px_2px_rgb(0_0_0/0.4)] hover:bg-action-hover active:bg-accent-strong',
         // Secondary: a soft tint, no outline (Claude-style). The transparent border keeps sizes equal to pick/reject.
         outline: 'border border-transparent bg-fill text-text hover:bg-fill-hover active:bg-press',
         ghost: 'text-text-2 hover:bg-hover hover:text-text active:bg-press',

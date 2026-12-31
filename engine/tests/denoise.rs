@@ -180,13 +180,21 @@ fn denoise_amount_queues_the_base_and_renders_blend_it() {
         denoise::ready(&photo).is_none(),
         "the export's own base stays out of the cache"
     );
-    // Held in memory, it renders exactly like the cached base would.
+    // An 800 px export runs the model on the 800 px image it renders, not the full frame
+    // (2026-12-21: a 2048 px export of a 61 MP frame made all 1,080 tiles for ~54 needed).
+    match denoise::for_export(&photo, Some(800)).unwrap() {
+        denoise::ForExport::Held(h) => assert_eq!(h.long_edge(), 800),
+        denoise::ForExport::File(f) => panic!("no base was cached, yet it used {f:?}"),
+    }
+    // With a full-size base cached, the export reads it instead (shrunk to 800 px). The
+    // fake model is a fixed-radius blur, so the two pictures aren't compared here; the real
+    // model's quality on a shrunk image is `view_size_base_quality`'s.
     denoise::compute(&photo, &|_, _| {}).unwrap();
-    assert_eq!(
-        export("out-cached"),
-        denoised,
-        "a held base and a cached one export the same pixels"
-    );
+    assert!(matches!(
+        denoise::for_export(&photo, Some(800)).unwrap(),
+        denoise::ForExport::File(_)
+    ));
+    assert_eq!(export("out-cached").dimensions(), denoised.dimensions());
     assert!(denoise::ready(&photo).is_some(), "an existing base is kept");
     json1(&tools, "clear_cache", json!({}));
     json1(

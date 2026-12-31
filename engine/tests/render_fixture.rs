@@ -64,5 +64,5 @@ fn a_file_that_is_not_a_raw_says_so_plainly() {
     let empty = dir.path().join("EMPTY.ARW");
     std::fs::write(&empty, b"").unwrap();
     let e = decode(&empty).err().expect("an empty file can't decode").0;
-    assert_eq!(e, "not a RAW file Argus can read (0 bytes)");
+    assert_eq!(e, "Not a RAW file Argus can read (0 bytes)");
 }

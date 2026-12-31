@@ -40,6 +40,40 @@ export class ZoomPan {
     dragging: false,
   };
   private frame = 0;
+  focus = { x: 0.5, y: 0.5 };
+  pointer?: { clientX: number; clientY: number };
+
+  /** Called once, before a downloaded original replaces the upright preview.
+   * Map the point under the cursor into the saved crop, then reapply pan after layout. */
+  originalReady(matrix?: number[]) {
+    const stage = this.stage;
+    const photo = this.photo();
+    if (!stage || !photo || !this.zoomed()) return;
+    const rect = stage.getBoundingClientRect();
+    const x = this.pointer?.clientX ?? rect.left + rect.width / 2;
+    const y = this.pointer?.clientY ?? rect.top + rect.height / 2;
+    const view = this.view;
+    // offsetWidth rounds to integer pixels. At 800% that can shift a detail
+    // several pixels, so use the drawn bounds for both halves of the swap.
+    const before = photo.getBoundingClientRect();
+    if (!before.width || !before.height) return;
+    const { px, py } = this.fit();
+    const point = new DOMMatrix(matrix).inverse().transformPoint({
+      x: (x - before.left) / before.width,
+      y: (y - before.top) / before.height,
+    });
+    requestAnimationFrame(() => {
+      if (stage !== this.stage || photo !== this.photo() || view !== this.view) return;
+      const after = photo.getBoundingClientRect();
+      const k = rect.width / stage.offsetWidth;
+      // set() subtracts the new fitted offset when it writes the translation.
+      this.set({
+        s: view.s,
+        x: view.x + photo.offsetLeft - px + (x - after.left - point.x * after.width) / k,
+        y: view.y + photo.offsetTop - py + (y - after.top - point.y * after.height) / k,
+      });
+    });
+  }
 
   photo(): HTMLElement | null {
     return (
@@ -113,8 +147,16 @@ export class ZoomPan {
     };
   }
 
-  set(v: View, animate = false) {
+  set(v: View, animate = false, anchor?: { x: number; y: number }) {
     this.view = this.clamp(v);
+    const { fw, fh } = this.fit();
+    const { W, H } = this.size();
+    const { s, x, y } = this.view;
+    const unit = (n: number) => Math.max(0, Math.min(1, n));
+    this.focus = {
+      x: unit(((anchor?.x ?? W / 2) - x) / (fw * s)),
+      y: unit(((anchor?.y ?? H / 2) - y) / (fh * s)),
+    };
     const p = this.photo();
     if (p) {
       const { px, py } = this.fit();
@@ -149,6 +191,7 @@ export class ZoomPan {
         y: y0 - (y0 - this.view.y) * k,
       },
       animate,
+      { x: x0, y: y0 },
     );
   }
 
@@ -344,6 +387,10 @@ export function useZoomPan({ click = true, photoKey, natural }: Options) {
     };
     const ro = new ResizeObserver(() => z.refresh());
     ro.observe(el);
+    const remember = ({ clientX, clientY }: PointerEvent) => { z.pointer = { clientX, clientY }; };
+    const forget = () => { z.pointer = undefined; };
+    el.addEventListener("pointermove", remember);
+    el.addEventListener("pointerleave", forget);
     el.addEventListener("wheel", wheel, { passive: false });
     el.addEventListener("gesturestart", gestureStart);
     el.addEventListener("gesturechange", gestureChange);
@@ -352,6 +399,8 @@ export function useZoomPan({ click = true, photoKey, natural }: Options) {
     window.addEventListener("blur", blur);
     return () => {
       ro.disconnect();
+      el.removeEventListener("pointermove", remember);
+      el.removeEventListener("pointerleave", forget);
       el.removeEventListener("wheel", wheel);
       el.removeEventListener("gesturestart", gestureStart);
       el.removeEventListener("gesturechange", gestureChange);
@@ -473,10 +522,10 @@ export function useZoomed(z: ZoomPan) {
   return useSyncExternalStore(z.subscribe, () => z.view.s > 1.001);
 }
 
-/** The long edge (device px) the zoomed photo now covers, in 512 px steps; 0 at Fit. */
-export function useNeed(z: ZoomPan) {
+/** The long edge (device px) the photo now covers, in 512 px steps; 0 before it has laid out. */
+export function useCovers(z: ZoomPan) {
   return useSyncExternalStore(z.subscribe, () => {
-    if (z.view.s <= 1.001) return 0;
+    if (!z.photo()) return 0;
     const { fw, fh } = z.fit();
     return (
       Math.ceil(

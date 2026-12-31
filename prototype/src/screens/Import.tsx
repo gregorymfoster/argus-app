@@ -19,8 +19,12 @@ import { usePref } from '../store/variants';
 import { bytes, libraryInfo, tidy } from '../data/libraries';
 import { LIVE, PROVIDERS, listShoots, type ShootRow, chosenProvider } from '../data/live';
 import { estimateImport, formatShootName, importSeconds, type ImportEstimate, findCards, importFailureText, liveImport, scanFolder, suggestName, thumbnail, type Card, type NameSuggestion, type Scan, type ScannedPhoto } from '../data/import';
+import { useAppWork, workEta } from '../data/work';
+import { openPhotos } from '../data/openPhotos';
 import { pickFolder } from '../data/backend';
 import { whileShown } from '../data/poll';
+import { newestShootFirst } from '../domain/shootOrder';
+import { errorText } from '../data/errors';
 
 const AI_NAME_OFF = 'AI naming is off in Settings';
 
@@ -75,7 +79,9 @@ function LiveImportDialog({ open, autoCull, setAutoCull }: ImportProps) {
   // so it closes the open menu instead of itself.
   const [menu, setMenu] = useState<'source' | 'show' | 'dest' | null>(null);
   const menuProps = (m: 'source' | 'show' | 'dest') => ({ open: menu === m, onOpenChange: (o: boolean) => setMenu(o ? m : null) });
-  const [busy, setBusy] = useState(false);
+  const opening = useAppWork().find(w => w.id === 'open');
+  const [importing, setBusy] = useState(false);
+  const busy = importing || !!opening;
   const [note, setNote] = useState<string | null>(null);
   // RAW+JPEG frames are one Photo either way; RAW only (Greg's default) leaves the JPEG behind.
   const [rawOnly, setRawOnly] = useState(true);
@@ -100,7 +106,7 @@ function LiveImportDialog({ open, autoCull, setAutoCull }: ImportProps) {
   const [shootList, setShootList] = useState<ShootRow[]>([]);
   const [addTo, setAddTo] = useState<number | null>(null);
   useEffect(() => {
-    if (open) void listShoots().then((l) => setShootList(l.slice().reverse()), () => {});
+    if (open) void listShoots().then((l) => setShootList(l.slice().sort(newestShootFirst)), () => {});
   }, [open]);
   const addToShoot = shootList.find((s) => s.id === addTo);
   const [recent] = useState(recentFolders);
@@ -125,7 +131,7 @@ function LiveImportDialog({ open, autoCull, setAutoCull }: ImportProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
   const scanTask = useEngineTask('scan', scanning);
-  const importTask = useEngineTask('import', busy);
+  const importTask = useEngineTask('import', importing);
   const nameTime = useTimedEstimate('suggest-name', naming === 'busy' && !!scan, 35);
 
   const choose = useCallback(async (path: string) => {
@@ -145,7 +151,7 @@ function LiveImportDialog({ open, autoCull, setAutoCull }: ImportProps) {
       setShootNames({});
       if (s.photos.length === 0) setNote('No photos found there.');
     } catch (e) {
-      setNote(String(e));
+      setNote(errorText(e));
       setNaming('idle');
     } finally {
       setScanning(false);
@@ -287,7 +293,7 @@ function LiveImportDialog({ open, autoCull, setAutoCull }: ImportProps) {
       if (r.failed.length > 0) setNote(importFailureText(r.failed));
       else if (r.shoot_id == null) setNote(`Nothing new: all ${r.duplicates} photos are already in the Library.`);
     } catch (e) {
-      setNote(String(e));
+      setNote(errorText(e));
     } finally {
       setBusy(false);
     }
@@ -351,7 +357,7 @@ function LiveImportDialog({ open, autoCull, setAutoCull }: ImportProps) {
     return () => clearInterval(t);
   }, [open, prepareCard, canImport, scan, held, folder]);
   useEffect(() => {
-    if (countdown === 0) {
+    if (countdown === 0 && canImport) {
       setCountdown(null);
       setHeld(folder);
       void run(true);
@@ -367,7 +373,6 @@ function LiveImportDialog({ open, autoCull, setAutoCull }: ImportProps) {
   }, [scan, folder, isCard]);
 
   useHotkeys('mod+a', () => setAll(true), { enabled: open && !busy, preventDefault: true }, [visible]);
-  useHotkeys('mod+o', () => void pickOther(), { enabled: open && !busy, preventDefault: true });
   useHotkeys('enter', () => canImport && void run(), { enabled: open && !menu, preventDefault: true }, [canImport, files, name]);
   useHotkeys('space', () => focused && toggle(focused), { enabled: open && !busy, preventDefault: true }, [focused]);
 
@@ -442,7 +447,7 @@ function LiveImportDialog({ open, autoCull, setAutoCull }: ImportProps) {
               ))}
               <div className="menu-sep" />
               <DropdownMenuItem onSelect={pickOther} data-testid="import-folder">
-                <Plus size={13} /> Choose folder… <MenuKeys keys={['⌘', 'O']} />
+                <Plus size={13} /> Choose folder…
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
@@ -529,8 +534,17 @@ function LiveImportDialog({ open, autoCull, setAutoCull }: ImportProps) {
             <div className="imp-empty">
               <span className="muted">{cards === null ? 'Looking for a memory card…' : 'No memory card found.'}</span>
               <Button onClick={pickOther} data-testid="import-folder-empty">
-                <Folder size={13} /> Choose a folder <MenuKeys keys={['⌘', 'O']} />
+                <Folder size={13} /> Choose a folder to import
               </Button>
+              <span className="muted">Drop photos or a folder here to go straight to Edit.</span>
+              <div className="flex items-center gap-2">
+                <Button variant="outline" onClick={() => void openPhotos('files')} data-testid="open-photos-empty">
+                  Open photos… <MenuKeys keys={['⌘', 'O']} />
+                </Button>
+                <Button variant="outline" onClick={() => void openPhotos('folder')} data-testid="open-folder-empty">
+                  Open folder… <MenuKeys keys={['⇧', '⌘', 'O']} />
+                </Button>
+              </div>
             </div>
           )}
           {scan && scan.damaged > 0 && (
@@ -704,7 +718,7 @@ function LiveImportDialog({ open, autoCull, setAutoCull }: ImportProps) {
               <Checkbox checked={autoCull} onCheckedChange={(c) => setAutoCull(c === true)} disabled={busy} data-testid="import-auto-cull" />
               AI cull after import
             </label>
-            <label className="imp-check" title="Edits for the likely keepers, made in the background and waiting in Edit. Nothing changes until you accept one">
+            <label className="imp-check" title="Suggestions for Photos you Pick. Nothing changes until you accept one">
               <Checkbox checked={suggest} onCheckedChange={(c) => setSuggest(c === true ? '1' : '0')} disabled={busy} data-testid="import-suggest" />
               Suggest edits
             </label>
@@ -735,7 +749,11 @@ function LiveImportDialog({ open, autoCull, setAutoCull }: ImportProps) {
               </DropdownMenuContent>
             </DropdownMenu>
             <span className="grow" />
-            {busy ? (
+            {opening ? (
+              <div className="w-80">
+                <ProgressBar label={opening.label} done={opening.done} total={opening.total} eta={workEta(opening)} />
+              </div>
+            ) : busy ? (
               <div style={{ width: 320 }}>
                 <ProgressBar label={copy ? 'Copying and building previews' : 'Building previews'} done={importTask?.done} total={importTask?.total} eta={importTask?.eta_s} testId="import-progress" />
               </div>
@@ -763,8 +781,8 @@ function LiveImportDialog({ open, autoCull, setAutoCull }: ImportProps) {
             <Button variant="ghost" onClick={() => go({ name: 'cull' })} disabled={busy} data-testid="import-cancel">
               Cancel <Kbd quiet>esc</Kbd>
             </Button>
-            <Button variant="default" onClick={() => void run()} disabled={!canImport} data-testid="import-start" title={prepareCard ? 'Import, then prepare: previews, AI flags, edits and denoise for the likely keepers' : undefined}>
-              {busy ? 'Importing…' : `${prepareCard ? 'Import and prepare' : 'Import'} ${files.length}${shootsToImport && addTo == null ? ` into ${shootsToImport.length} Shoots` : ''}`} {!busy && <Kbd>↵</Kbd>}
+            <Button variant="default" onClick={() => void run()} disabled={!canImport} data-testid="import-start" title={prepareCard ? 'Import, then prepare: previews, AI flags, Denoise and Suggestions for your Picks' : undefined}>
+              {importing ? 'Importing…' : `${prepareCard ? 'Import and prepare' : 'Import'} ${files.length}${shootsToImport && addTo == null ? ` into ${shootsToImport.length} Shoots` : ''}`} {!busy && <Kbd>↵</Kbd>}
             </Button>
           </div>
         </footer>
@@ -829,19 +847,21 @@ function ScanTile({ photo, on, changed = false, onToggle, onFocus, disabled, dra
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     const el = ref.current;
-    if (!el || photo.damaged) return;
+    if (!el || photo.damaged || disabled || src) return;
     let live = true;
+    const controller = new AbortController();
     const io = new IntersectionObserver((entries) => {
       if (!entries.some((e) => e.isIntersecting)) return;
       io.disconnect();
-      queueThumb(photo.path).then((s) => live && setSrc(s), () => live && setFailed(true));
+      queueThumb(photo.path, controller.signal).then((s) => live && setSrc(s), () => live && setFailed(true));
     });
     io.observe(el);
     return () => {
       live = false;
+      controller.abort();
       io.disconnect();
     };
-  }, [photo.path, photo.damaged]);
+  }, [photo.path, photo.damaged, disabled, src]);
   return (
     <button
       ref={ref}
@@ -888,9 +908,15 @@ function ScanTile({ photo, on, changed = false, onToggle, onFocus, disabled, dra
 const THUMB_SLOTS = 4;
 let thumbsInFlight = 0;
 const thumbQueue: (() => void)[] = [];
-function queueThumb(path: string): Promise<string> {
+function queueThumb(path: string, signal: AbortSignal): Promise<string> {
   return new Promise((resolve, reject) => {
+    const cancel = () => {
+      const index = thumbQueue.indexOf(go);
+      if (index >= 0) thumbQueue.splice(index, 1);
+      reject(signal.reason);
+    };
     const go = () => {
+      signal.removeEventListener('abort', cancel);
       thumbsInFlight++;
       thumbnail(path)
         .then(resolve, reject)
@@ -899,8 +925,12 @@ function queueThumb(path: string): Promise<string> {
           thumbQueue.shift()?.();
         });
     };
-    if (thumbsInFlight < THUMB_SLOTS) go();
-    else thumbQueue.push(go);
+    if (signal.aborted) cancel();
+    else if (thumbsInFlight < THUMB_SLOTS) go();
+    else {
+      signal.addEventListener('abort', cancel, { once: true });
+      thumbQueue.push(go);
+    }
   });
 }
 
@@ -922,7 +952,7 @@ function DemoImportDialog({ open, autoCull, setAutoCull }: ImportProps) {
           <button className={`source ${source === 'card' ? 'on' : ''}`} onClick={() => setSource('card')} aria-pressed={source === 'card'}>
             <div style={{ fontWeight: 500 }}>Memory card</div>
             <div className="mono" style={{ fontSize: 12, color: source === 'card' ? 'var(--text)' : 'var(--text-2)', marginTop: 4 }}>
-              SONY A7IV · 112 photos
+              SONY A7R V · 112 photos
             </div>
           </button>
           <button className={`source ${source === 'folder' ? 'on' : ''}`} onClick={() => setSource('folder')} aria-pressed={source === 'folder'}>

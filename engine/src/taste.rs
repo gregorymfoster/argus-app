@@ -385,9 +385,9 @@ fn tastes(sheet: &ContactSheet) -> HashMap<usize, f32> {
         .collect()
 }
 
-/// Keepers first: the sheet numbers of `sheet`'s frames, the likeliest keeper first, ranked as
-/// [`rate`] ranks them for stars (taste, then the sharper frame, then capture order). Read with
-/// the person's flags so far, it is the order "Keepers first" reviews the rest of a Shoot in.
+/// Keepers first gives every moment a turn before showing near duplicates.
+/// Prefer the clean expression within a burst, keeping Taste order within
+/// each pass. This changes only review order, never a star or a Verdict.
 pub fn keepers_first(sheet: &ContactSheet) -> Vec<usize> {
     let tasted = tastes(sheet);
     let taste = |n: usize| tasted.get(&n).copied().unwrap_or(NO_FACES);
@@ -398,6 +398,20 @@ pub fn keepers_first(sheet: &ContactSheet) -> Vec<usize> {
             .then(b.sharpness_pct.cmp(&a.sharpness_pct))
             .then(a.n.cmp(&b.n))
     });
+    let mut bursts: HashMap<usize, Vec<_>> = HashMap::new();
+    for &p in &photos {
+        if let Some(id) = p.burst {
+            bursts.entry(id).or_default().push(p);
+        }
+    }
+    let mut pass = HashMap::new();
+    for group in bursts.values_mut() {
+        group.sort_by_key(|p| (p.sharpness.beside < SOFTER, p.shut_eyes, p.cut_off));
+        for (index, p) in group.iter().enumerate() {
+            pass.insert(p.n, index);
+        }
+    }
+    photos.sort_by_key(|p| pass.get(&p.n).copied().unwrap_or(0));
     photos.into_iter().map(|p| p.n).collect()
 }
 

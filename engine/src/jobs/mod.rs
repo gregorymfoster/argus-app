@@ -57,7 +57,8 @@ pub use worker::*;
 //   Keywords for each Photo ([`crate::tagging`]), rejects skipped; Import queues it with the cull
 // - `learn_edits` {}: the Library's own Edit head from the person's exported RAWs
 //   ([`crate::edit_head::learn_library`]), queued after an export
-// - `download_model` {}: the search-by-meaning model into the models folder
+// - `download_model` {model?: "deep"}: the search-by-meaning model (or, with model deep,
+//   Deep mode's SAM) into the models folder
 //   ([`crate::meaning::download`], progress in MB), then an `analyze` of the whole Library
 // - `denoise` {photo_id}: AI Denoise's base for one RAW ([`crate::denoise`]), queued when the
 //   person saves a Denoise Amount, or opens a Photo whose AI edit has one; with `precompute`,
@@ -89,11 +90,16 @@ pub use worker::*;
 // - `download_originals` {photo_ids?, shoot_id?}: bring cloud originals back from Drive,
 //   each checked against the Photo's blake3; progress in MB, ahead of other work when the
 //   person is waiting on it (Edit, Export)
+// - `convert_edits` {done?}: move Photos edited on the old rendering to today's
+//   ([`crate::convert`], ADR 0023); progress in Photos, [`CONVERT_SLICE`] at a time
 // - `resume_run` {run_id}: finish an Export or Import that a quit or crash interrupted
 //   ([`crate::library::Run`]), from the Photo it reached; queued when Argus starts
 
 /// The longest one `backup` job copies before it queues the rest.
 pub const BACKUP_SLICE: Duration = Duration::from_secs(10 * 60);
+
+/// How long one `convert_edits` job runs before it lets a more urgent one in.
+pub(crate) const CONVERT_SLICE: Duration = Duration::from_secs(60);
 
 /// The longest one `send_photos` job uploads before it queues the rest.
 pub const SEND_SLICE: Duration = Duration::from_secs(2 * 60);

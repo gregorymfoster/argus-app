@@ -29,7 +29,7 @@ pub(super) struct RenderPhoto {
 
 pub(super) fn region_schema() -> Value {
     json!({"type":"object","required":["x","y"],"additionalProperties":false,
-        "description":"1:1 detail centered at x,y on the visible image after crop and rotation. edge in pixels, default 512.",
+        "description":"1:1 detail centered at x,y of the visible (cropped) image. edge in pixels, default 512.",
         "properties":{"x":{"type":"number","minimum":0,"maximum":1},
             "y":{"type":"number","minimum":0,"maximum":1},
             "edge":{"type":"integer","minimum":32,"maximum":MAX_PREVIEW_EDGE}}})
@@ -71,15 +71,12 @@ impl Region {
         let face = boxes
             .get(index)
             .ok_or_else(|| Error(format!("No face {index} on Photo {}", photo.id)))?;
-        let [a, b, c, d, tx, ty] = matrix;
-        let u = (face.x + face.w / 2.0) as f64 - tx;
-        let v = (face.y + face.h / 2.0) as f64 - ty;
-        let det = a * d - b * c;
-        Ok(Self {
-            x: (d * u - c * v) / det,
-            y: (a * v - b * u) / det,
-            edge,
-        })
+        let center = (
+            (face.x + face.w / 2.0) as f64,
+            (face.y + face.h / 2.0) as f64,
+        );
+        let (x, y) = crate::geometry::to_visible(matrix, center);
+        Ok(Self { x, y, edge })
     }
 
     fn extract(&self, img: RgbImage) -> (RgbImage, Value) {
@@ -252,12 +249,12 @@ pub(super) fn render_parts(lib: &Library, a: RenderPhoto, max_edge: u32) -> Resu
 pub(super) fn export_spec() -> ToolSpec {
     ToolSpec{
         name:"inspect_export",
-        description:"See the actual JPEG, HEIC (Mac) or TIFF from the last recorded Export. Pass its export settings. Returns a verified preview or native detail. Optionally pin the BLAKE3 digest from export_plan.",
+        description:"See the actual file from the last recorded Export. Pass its export settings. Optionally pin the BLAKE3 digest from export_plan.",
         input_schema:json!({"type":"object","required":["photo_id","export"],"properties":{
             "photo_id":{"type":"integer"},"export":{"type":"object","required":["folder"],"properties":{"folder":{"type":"string"}}},
             "digest":{"type":"string"},"long_edge":{"type":"integer","minimum":64,"maximum":MAX_PREVIEW_EDGE},
             "region":region_schema(),
-            "face":{"type":"integer","minimum":0,"description":"1:1 detail of this face using the framing recorded at Export."}
+            "face":{"type":"integer","minimum":0,"description":"1:1 detail of this face, as framed at Export."}
         }}),
         read_only:true,
     }
@@ -325,7 +322,7 @@ pub(super) fn inspect_export(lib: &Library, args: Value) -> Result<Vec<Part>> {
     if let Some(region) = &region {
         region.validate()?;
     }
-    let img = decode_export(&bytes, receipt["format"] == "heic")?;
+    let img = crate::library::decode_rgb(&bytes, receipt["format"] == "heic")?;
     let edge = a.long_edge.unwrap_or(1024).clamp(64, MAX_PREVIEW_EDGE);
     let mut info = json!({"photo_id":a.photo_id,"source":"export","verified":true,"digest":digest,
         "revision":receipt["revision"],"current_revision":lib.revision(a.photo_id)?,"format":receipt["format"]});
@@ -363,36 +360,4 @@ pub(super) fn inspect_export(lib: &Library, args: Value) -> Result<Vec<Part>> {
         jpeg
     };
     Ok(vec![Part::Json(info), Part::Jpeg(jpeg)])
-}
-
-fn decode_export(bytes: &[u8], heic: bool) -> Result<image::DynamicImage> {
-    if heic && cfg!(target_os = "macos") {
-        // sips is the same system codec used in export::heic. Work on a private
-        // copy of the already verified bytes, never the original file.
-        let convert = || -> std::io::Result<_> {
-            let dir = tempfile::tempdir()?;
-            let input = dir.path().join("verified.heic");
-            let output = dir.path().join("proof.tiff");
-            std::fs::write(&input, bytes)?;
-            let result = std::process::Command::new("/usr/bin/sips")
-                .args([
-                    "-m",
-                    "/System/Library/ColorSync/Profiles/sRGB Profile.icc",
-                    "-s",
-                    "format",
-                    "tiff",
-                ])
-                .arg(input)
-                .arg("--out")
-                .arg(&output)
-                .output()?;
-            if !result.status.success() {
-                return Err(std::io::Error::other("HEIC conversion failed"));
-            }
-            std::fs::read(output)
-        };
-        let tiff = convert().map_err(|e| Error(format!("Read HEIC: {e}")))?;
-        return image::load_from_memory(&tiff).map_err(|e| Error(format!("Read HEIC: {e}")));
-    }
-    image::load_from_memory(bytes).map_err(|e| Error(format!("Read Export: {e}")))
 }

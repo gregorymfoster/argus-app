@@ -16,6 +16,7 @@ import { startAnalytics, trackReady } from './analytics/analytics';
 import { initZoom } from './ui/zoom';
 import { initEditMenu } from './ui/editMenu';
 import { libraryInfo } from './data/libraries';
+import { errorText } from './data/errors';
 import { FirstRun } from './settings/FirstRun';
 import { LibraryProvider } from './store/library';
 import { VariantsProvider } from './store/variants';
@@ -52,7 +53,7 @@ async function start() {
       const any = await loadLive();
       if (!any) location.hash = '#/import';
     } catch (e) {
-      root.render(<pre style={{ color: 'var(--reject)', padding: 24, whiteSpace: 'pre-wrap' }}>Live Library unavailable: {String(e)}</pre>);
+      root.render(<pre style={{ color: 'var(--reject)', padding: 24, whiteSpace: 'pre-wrap' }}>Argus couldn’t open the Library: {errorText(e)}</pre>);
       return;
     }
   }

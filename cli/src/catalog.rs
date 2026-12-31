@@ -5,14 +5,20 @@ use argus_engine::{Error, Result};
 use serde_json::{json, Value};
 
 const CORE: &[&str] = &[
+    "start_here",
     "agent_status",
     "list_shoots",
     "get_contact_sheet",
     "review_selection",
     "cull_batch",
     "render_photo",
-    "propose_edits",
-    "work_shoot",
+    "save_draft",
+    "render_proofs",
+    "inspect_edit",
+    "start_brief",
+    "ask_person",
+    "read_answer",
+    "commit_drafts",
     "export_plan",
     "start_run",
     "run_export",
@@ -64,7 +70,6 @@ pub fn list(compact: bool) -> Vec<ToolSpec> {
         s.description=match s.name {
             "render_photo"=>"Preview saved edit or try set without saving. compare shows both. Add original for three views. Check denoise.state. Use face or region at 100%. Find edit_recipe for slider paths.",
             "start_run"=>"Freeze reviewed Export. Pass photo_ids, expected and export (folder, format, quality, long_edge) in args. Include picks_of for all Picks. Use run_export next.",
-            "work_shoot"=>"Check one Shoot, wait for progress, or advance only its local jobs with next. Use now only with next. Check holds and failures.",
             "undo_batch"=>"Undo an explicit batch using its returned revisions as expected.",
             "review_selection"=>"Review ordered photo_ids or picks_of (Shoot ID). Use returned revisions as expected. Reopen selection to detect conflicts.",
             "cull_batch"=>"Record different Verdicts and stars together. Person choices win. Keep batch_id and revisions for Undo.",

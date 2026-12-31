@@ -1,17 +1,13 @@
-//! The Edit head: a small learned step on top of Auto that moves the Basic sliders toward
-//! how the person finishes their own edits (docs/research/edit-head.md).
+//! The Edit head: Auto on a RAW, learned from how the person finishes their own edits
+//! (docs/research/edit-head.md).
 //!
-//! Auto measures a Photo and sets the sliders any careful editor would. The person, though,
-//! has a style: Greg's finished edits run about +37 Contrast and +19 Temp from Auto. The head
-//! reads cheap facts about the unedited render (brightness percentiles, clipping, colour cast,
-//! skin and blue-sky share) plus Auto's own sliders, and predicts the offset with a ridge
-//! regression fitted by `bench/edit_head.py export` to the person's finished edits. With the
+//! It reads cheap facts about the unedited render (brightness percentiles, clipping, colour
+//! cast, skin and blue-sky share) and predicts the Basic sliders with a ridge regression
+//! fitted by `bench/raw_auto.py fit` to the settings of Greg's finished edits. With the
 //! Photo's Analysis (the Mask models' faces, people and sky) it also reads the scene
 //! ([`scene_features`]): how bright the faces, the people and the sky sit against the frame,
 //! and whether the light is behind the subject (`bench/edit_scene.py`). Each Library learns
 //! its own on top of the shipped one from the RAWs the person exports ([`learn_library`]).
-//! It is off unless a harness variant turns it on (`auto.edit_head`, crate::auto::Params),
-//! so the review page can judge it against Auto first.
 
 use crate::masks::Analysis;
 use crate::recipe::Adjust;
@@ -68,15 +64,16 @@ const SHRINK: f64 = 4.0;
 const ALPHA: f64 = 300.0;
 
 impl Head {
-    /// The head shipped with Argus, fitted by `bench/edit_scene.py export`.
+    /// The head shipped with Argus, fitted by `bench/raw_auto.py fit`.
     pub fn shipped() -> &'static Head {
         static M: OnceLock<Head> = OnceLock::new();
-        M.get_or_init(|| {
-            let m: Head = serde_json::from_str(include_str!("edit_head.json"))
-                .expect("edit_head.json parses");
-            assert_eq!(m.sliders, SLIDERS, "edit_head.json sliders");
-            m
-        })
+        M.get_or_init(|| Head::of_json(include_str!("develop/auto.json")))
+    }
+
+    fn of_json(json: &str) -> Head {
+        let m: Head = serde_json::from_str(json).expect("the shipped Edit head parses");
+        assert_eq!(m.sliders, SLIDERS, "the shipped Edit head's sliders");
+        m
     }
 
     /// The offset from Auto's sliders `auto` that the head predicts for a Photo whose
@@ -258,7 +255,7 @@ fn fact_of(facts: &[(String, f64)], name: &str) -> Option<f64> {
     match facts.iter().find(|(k, _)| k == name) {
         Some((_, v)) => Some(*v),
         None if SCENE.contains(&name) => None,
-        None => panic!("edit_head.json feature {name} unknown"),
+        None => panic!("the Edit head's feature {name} is unknown"),
     }
 }
 
@@ -456,8 +453,9 @@ pub fn scene_features(img: &RgbImage, a: &Analysis) -> Vec<(String, f64)> {
 
 // ---- Learning from the person's own Library ----
 
-/// Where a Library keeps its learned head and the samples it came from.
-const FILE: &str = "edit-head.json";
+/// Where a Library keeps its learned head and the samples it came from. (A Library from
+/// before 2026-12-31 still has an `edit-head.json`, learned on the old rendering and unused.)
+const FILE: &str = "auto-head.json";
 
 #[derive(Default, Deserialize, Serialize)]
 struct Stored {
@@ -489,8 +487,8 @@ impl Head {
     }
 }
 
-/// Learn the Library's own head from every RAW the person has exported: what Auto (without
-/// the head) makes of it, against the Recipe they finished it with. Samples are cached by
+/// Learn the Library's own head from every RAW the person has finished on today's rendering
+/// and exported: what Auto (without the head) makes of it, against their Recipe. Samples are cached by
 /// Recipe, so re-learning after one more export reads one Photo.
 pub fn learn_library(lib: &crate::library::Library) -> crate::Result<Learned> {
     use crate::recipe::Recipe;
@@ -515,7 +513,7 @@ pub fn learn_library(lib: &crate::library::Library) -> crate::Result<Learned> {
         let Ok(p) = lib.find_photo(id) else {
             continue;
         };
-        if p.kind != "raw" {
+        if p.kind != "raw" || !lib.finished_on_todays(&p)? {
             continue;
         }
         let own = lib.current_recipe(id)?;
@@ -640,6 +638,33 @@ mod tests {
         // The other sliders stay where the shipped head put them.
         let other = h.learn(&edits(60)).predict(&probe)[6] - h.predict(&probe)[6];
         assert!(other.abs() < 0.5, "temp moved {other}");
+    }
+
+    /// Fitted by bench/raw_auto.py: the usual look, white balance as shot, and more
+    /// Exposure the darker the Photo.
+    #[test]
+    fn autos_look_on_the_profile() {
+        let h = Head::of_json(include_str!("develop/auto.json"));
+        let grey = |v: u8| RgbImage {
+            width: 60,
+            height: 40,
+            data: (0..2400)
+                .flat_map(|i| [v.saturating_add((i % 60) as u8); 3])
+                .collect(),
+        };
+        let look = |v| h.offset(&grey(v), &Adjust::default(), None);
+        let (dark, usual, bright) = (look(20), look(90), look(190));
+        assert!(
+            dark.exposure > usual.exposure + 0.3 && usual.exposure > bright.exposure + 0.1,
+            "{} {} {}",
+            dark.exposure,
+            usual.exposure,
+            bright.exposure
+        );
+        for a in [&dark, &usual, &bright] {
+            assert_eq!((a.temp, a.tint), (0.0, 0.0));
+            assert!(a.highlights < -50.0 && a.shadows > 35.0, "{a:?}");
+        }
     }
 
     #[test]

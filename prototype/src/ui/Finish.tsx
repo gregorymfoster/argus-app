@@ -60,10 +60,10 @@ export function FinishShoot({
           size="sm"
           variant="ghost"
           disabled={shootId == null}
-          title="Add keywords and back up this Shoot"
+          title="Finish: add Keywords and back up this Shoot"
           data-testid="finish-open"
         >
-          <CheckCheck size={12} /> Keywords &amp; backup
+          <CheckCheck size={12} /> Finish
         </Button>
       </PopoverTrigger>
       <PopoverContent

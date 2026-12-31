@@ -400,12 +400,12 @@ try {
   await js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'e', code: 'KeyE', ctrlKey: true, bubbles: true }))`);
   await waitFor('[data-testid="export-start"]');
   await js(`document.querySelector('[data-testid="export-start"]').click()`);
-  for (const t0 = Date.now(); Date.now() - t0 < 30000; await sleep(200)) {
-    if (/^Done\./.test(await js(`return document.querySelector('[data-testid="export-status"]')?.textContent ?? ''`))) break;
-  }
+  await waitFor('[data-testid="export-status"] [title]', 30000);
   await sleep(300);
   await shot('exported');
   const picks = (await invoke('photos', {})).filter((p) => p.verdict === 'pick').length;
+  const title = await js(`return document.querySelector('[data-sonner-toast]:has([data-testid="export-status"]) [data-title]')?.textContent`);
+  check(title === `${picks} ${picks === 1 ? 'file' : 'files'} saved`, 'Export confirms the number saved');
   const shootDirs = readdirSync(exportDir);
   const exported = shootDirs.length === 1 ? readdirSync(join(exportDir, shootDirs[0])) : [];
   check(picks > 0 && exported.length === picks && exported.every((f) => f.endsWith('.jpg') && !f.includes(' ')),

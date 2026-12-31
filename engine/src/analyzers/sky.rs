@@ -12,7 +12,7 @@ impl Analyzer for Sky {
         "sky"
     }
     fn version(&self) -> u32 {
-        1
+        2
     }
     fn cost(&self) -> Cost {
         Cost::Model

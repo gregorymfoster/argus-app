@@ -120,6 +120,9 @@ export function ApplyBody(props: ApplyProps) {
   }) : tiles;
   const targets = tiles.filter((t) => !t.lock && !off.has(t.id)).map((t) => t.id);
 
+  const shown = new Set(visible.filter(t => !t.lock).map(t => t.id));
+  const hidden = targets.filter(id => !shown.has(id));
+
   // Applying: since when, so a long one counts up instead of sitting silent.
   const [busy, setBusy] = useState<number | null>(null);
   const [now, setNow] = useState(0);
@@ -213,7 +216,11 @@ export function ApplyBody(props: ApplyProps) {
         {!props.reading && !tiles.length && props.empty}
       </div>
       <div className="apply-look-foot">
-        <span className="trunc">{props.foot(targets.length)}</span>
+        {hidden.length ? (
+          <Button size="sm" disabled={busy != null || !!wait} onClick={() => setOff(s => new Set([...s, ...hidden]))} data-testid={`${testId}-only-shown`}>
+            {targets.length > hidden.length ? `Only these ${targets.length - hidden.length}` : 'Deselect hidden'}
+          </Button>
+        ) : <span className="trunc">{props.foot(targets.length)}</span>}
         <span className="grow" />
         {props.footNote}
         {busy != null && busyS >= 3 && <span className="faint mono" data-testid={`${testId}-busy`}>Applying · {busyS} s</span>}
@@ -221,7 +228,7 @@ export function ApplyBody(props: ApplyProps) {
           Cancel <Kbd quiet>esc</Kbd>
         </Button>
         <Button size="sm" onClick={apply} disabled={!targets.length || busy != null || !!wait} data-testid={`${testId}-go`}>
-          Apply to {targets.length} <Kbd>↵</Kbd>
+          Apply to {targets.length}{hidden.length > 0 && `, including ${hidden.length} hidden`} <Kbd>↵</Kbd>
         </Button>
       </div>
     </div>

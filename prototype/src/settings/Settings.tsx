@@ -15,16 +15,17 @@ import { setWhen, WHEN, whenOf } from './whenAi';
 import { Kbd } from '../ui/kit';
 import { Switch } from '@/components/ui/switch';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/menu';
-import { ArrowUpCircle, Check, ChevronDown, ChevronRight, Download, HardDrive, Keyboard, Library, RefreshCw, Settings2, Sparkles, Upload } from 'lucide-react';
+import { ArrowUpCircle, Check, ChevronDown, ChevronRight, Download, HardDrive, Keyboard, Library, Plug, RefreshCw, Settings2, Sparkles, Upload } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ago, checkForUpdates, restartToUpdate, useUpdate } from '../data/updates';
 import { Seg } from '../ui/kit';
+import { AiAppsSection } from './AiAppsSection';
 import { LibrarySection } from './LibrarySection';
 import { StorageSection } from './StorageSection';
 import { Row } from './Row';
 import { openAiGuide } from '../ui/AiGuide';
 import { resetHints } from '../ui/Hint';
-import { MeaningRow } from './MeaningRow';
+import { DeepModelsRow, MeaningRow } from './ModelRow';
 import { GeneralSection } from './GeneralSection';
 import { ImportSection } from './ImportSection';
 import { ExportSection } from './ExportSection';
@@ -289,6 +290,9 @@ function AiSection() {
 
       <h3>Search</h3>
       <MeaningRow />
+
+      <h3>Deep mode</h3>
+      <DeepModelsRow />
     </div>
   );
 }
@@ -302,6 +306,7 @@ const KEYS: [string, [string, string][]][] = [
     ['⌘K', 'Search or jump'],
     ['⌘Z  ⇧⌘Z', 'Undo, Redo'],
     ['⇧⌘I', 'Import'],
+    ['⌘O  ⇧⌘O', 'Open photos or a folder in Edit'],
     ['⌘E', 'Export mode, on the selection or the Picks'],
     ['⌥⇧⌘E', 'Export with previous settings'],
     ['⇧⌘R', 'Run it all: every waiting job now, at Full'],
@@ -440,6 +445,7 @@ const SECTIONS: SettingsSection[] = [
   { id: 'library', title: 'Library', icon: <Library size={14} />, render: () => <LibrarySection /> },
   { id: 'storage', title: 'Storage and backup', icon: <HardDrive size={14} />, render: () => <StorageSection /> },
   { id: 'ai', title: 'AI and Compute', icon: <Sparkles size={14} />, render: () => <AiSection /> },
+  { id: 'ai-apps', title: 'AI apps', icon: <Plug size={14} />, render: () => <AiAppsSection /> },
   { id: 'import', title: 'Import', icon: <Download size={14} />, render: () => <ImportSection /> },
   { id: 'export', title: 'Export', icon: <Upload size={14} />, render: () => <ExportSection /> },
   { id: 'keys', title: 'Shortcuts', icon: <Keyboard size={14} />, render: () => <KeysSection /> },

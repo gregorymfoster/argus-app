@@ -9,7 +9,7 @@ The set of photos Argus manages together, with all their edits and judgments. On
 _Avoid_: Catalog, collection, project
 
 **Photo**:
-One original image file (RAW or JPEG/HEIC) imported into a Library. Argus never modifies it.
+One original image file (RAW, JPEG, HEIC, PNG or TIFF) imported into a Library. Argus never modifies it.
 _Avoid_: Image, asset, picture
 
 **Shoot**:
@@ -39,6 +39,9 @@ _Avoid_: Collection, smart collection, folder
 **Caption**:
 One or two plain sentences on a Photo saying who, what and where, written to XMP as IPTC Description. The AI suggests one and the person keeps or rewrites it.
 _Avoid_: Description (in the UI), alt text
+
+**Open Photos**:
+Choose individual files or a folder to go straight to Edit. The Library remembers each Photo and its Versions. Open Photos keeps the chosen set together for Edit and Export, even across Shoots, without changing Verdicts.
 
 **Import**:
 Bringing photos from a folder or memory card into a Library. One Import is one Run, then the work that follows it queued (previews, Analyzers, Auto, Backup places, the cull, Suggestions, Keywords, Prepare), the same from the app, the Queue and `argus import` (`tools::import::import_files`, 2026-11-08).
@@ -129,7 +132,7 @@ The JPEG Argus shows for a Photo in the grid and loupe, kept in the Library's `p
 _Avoid_: Thumbnail (except the Import dialog's quick look at files not imported yet), proxy, cache
 
 **Drag preview**:
-What the Edit screen shows while a slider (or a Mask handle, a crop, a wheel) is still moving: the Recipe rendered at 768 px from the image already in memory, about four times cheaper than the full 1536 px render, which replaces it 120 ms after the change rests. Lightroom does the same (Greg, 2026-11-09: "make the photo react in more realtime, even if only a proxy"). It is a render of the real Recipe, not an approximation (`DRAG_PREVIEW_EDGE` in `data/liveEdit.ts`).
+What the Edit screen shows while a slider (or a Mask handle, a crop, a wheel) is still moving: the Recipe rendered at 768 px from the image already in memory, about four times cheaper than the full 1536 px render, which replaces it 120 ms after the change rests. Lightroom does the same (Greg, 2026-11-09: "make the photo react in more realtime, even if only a proxy"). It is a render of the real Recipe, not an approximation (`DRAG_PREVIEW_EDGE` in `data/liveEdit.ts`). At rest on a Retina screen a sharper render, up to 3072 px, follows the 1536 px one (`domain/frameEdge.ts`).
 _Avoid_: proxy, draft (in UI copy and docs)
 
 **Export**:
@@ -187,7 +190,7 @@ A model of which of two versions of the same photo the person prefers, learned f
 _Avoid_: Greg judge, reward model, critic
 
 **Keepers first**:
-A review order: the unflagged frames ahead of the person re-order as they flag, the likeliest keeper first by Taste (the Taste head learning from those flags), while what they have passed and the frame they are on stay put and Stacks stay together. A Sort choice beside Lightroom's (`rerate_shoot` returns the `order`).
+A review order: the unflagged frames ahead of the person re-order as they flag, the likeliest keeper first by Taste (the Taste head learning from those flags), while what they have passed and the frame they are on stay put. The first pass offers one frame from each Stack before the rest. A Sort choice beside Lightroom's (`rerate_shoot` returns the `order`).
 _Avoid_: Smart sort, AI order
 
 **Signals**:
@@ -263,6 +266,34 @@ _Avoid_: Proposal, auto edit, preset, take or AI take (in UI copy; Greg, 2026-11
 One Suggestion as the Edit strip shows it (Take 1, 2, 3), named by its character (Natural, Punchy, Bright, Moody; `suggest.rs` CHARACTERS). The take the person accepts is the kept take, which the Usage log and the Style profile learn from.
 _Avoid_: Option, variant, attempt
 
+**AI app**:
+The person's own Claude or ChatGPT (or another MCP client) editing in Argus through its connector, on the plan they already have. Argus calls no model for it. In the UI, use the app's name when it's known: "Claude suggests this" (`engine/src/ai_apps.rs`).
+_Avoid_: Assistant, agent, AI editor, bot
+
+**Rule**:
+Something the person requires of every AI app in this Library, which Argus enforces instead of leaving it to a prompt: no added blur, a smallest export size, a close look before saving, the person choosing the style. Set in Settings or with `argus rules`; it never limits the person (`engine/src/library/rules.rs`).
+_Avoid_: Policy, permission, guardrail, preference
+
+**Brief**:
+A job an AI app has in hand: these Photos of one Shoot, the kind of edit and the person's note. The person hands it over from Argus (**Hand to AI** in the UI) or the app starts it once they've agreed in a chat. One is open at a time; while it is, Argus shows the app's progress and can pause it or undo it all (`engine/src/library/briefs.rs`).
+_Avoid_: Task, session, request, job (a job is the Queue's)
+
+**Ask**:
+Edits an AI app puts in front of the person in Argus, full size, for one answer: a few styles to choose between, or finished Photos to check. It keeps each edit as it was shown, and a new one takes the place of one still waiting (`engine/src/library/briefs.rs`).
+_Avoid_: Question, approval, prompt, Pick (a Pick is the flag; the person chooses a style)
+
+**Draft**:
+A named edit an AI app keeps beside a Photo's saved edit while it works ("Natural", "Editorial"): a complete Recipe, from the saved edit, the original, Auto or another Draft. It lasts across sessions and shows nowhere in the Photo until it becomes a Suggestion or the saved edit, and it can't replace an edit the person made after the Draft began (`engine/src/library/drafts.rs`).
+_Avoid_: Virtual copy, snapshot, branch, Take (a Take is a Suggestion the person is shown)
+
+**Proofs**:
+One labelled image that sets edits side by side, a row per Photo and a column per edit, so whoever is choosing (the person or an AI app) compares them at the same size and framing (`engine/src/board.rs`).
+_Avoid_: Contact sheet (that shows a Shoot before editing), collage
+
+**Finding**:
+A place in an edit worth a second look, with where it is and what probably caused it: a seam or halo at a Mask's edge, skin smoothed over, noise lifted out of the shadows, highlights newly blown. It is measured, not a judgment of taste (`engine/src/edit_check.rs`).
+_Avoid_: Error, defect, issue, warning
+
 **Adaptive layer**:
 What every fresh Suggestion starts from on top of Auto, like Lightroom's Adaptive presets: a little presence (Clarity, Texture, Dehaze) and, through the AI Masks for what the Photo has, the people lifted, the background let down a touch and a bright sky held.
 _Avoid_: Base edit, auto masks
@@ -276,7 +307,7 @@ How the person usually finishes a take they kept, learned from the Usage log: th
 _Avoid_: Preset, taste model, personal Look
 
 **Edit head**:
-How the person finishes their own edits, as a step on top of Auto: a small regression from cheap facts about the unedited Photo (brightness, clipping, colour cast) and its scene (how bright the faces, people and sky sit, and whether the light is behind them, from the Mask models), plus Auto's own sliders, to the offset their finished edits have from Auto. Shipped trained on Greg's finished bench edits (`bench/edit_scene.py`); each Library then learns its own on top of it from the RAWs the person exports (`learn_edit_head`). It moves the Basic sliders of a RAW only, and is part of Auto by default since 2026-10-22 (a variant can turn it off with `auto.edit_head`; `engine::edit_head`). The Style profile is its constant cousin, learned from kept takes.
+How the person finishes their own edits, as a step on top of Auto: a small regression from cheap facts about the unedited Photo (brightness, clipping, colour cast) and its scene (how bright the faces, people and sky sit, and whether the light is behind them, from the Mask models), plus Auto's own sliders, to the offset their finished edits have from Auto. Shipped trained on Greg's finished bench edits (`bench/raw_auto.py`); each Library then learns its own on top of it from the RAWs the person exports, counting only edits finished on today's rendering (`learn_edit_head`). It moves the Basic sliders of a RAW only, and is part of Auto by default since 2026-10-22 (a variant can turn it off with `auto.edit_head`; `engine::edit_head`). The Style profile is its constant cousin, learned from kept takes.
 _Avoid_: Edit model, style model, auto style
 
 **Review round**:
@@ -289,7 +320,7 @@ Argus can suggest which Photos to make the heroes (tool `suggest_heroes`): the S
 _Avoid_: Reference image, master, source
 
 **Shoot match**:
-The first matched Suggestion of "apply to the rest" on a RAW, worked out without a model call: the style of the Hero Photo and the Shoot's other hand-edited Photos (the most alike counting most), moved for this Photo's own light and scene the way the person's edits move from frame to frame inside a Shoot (`engine::shoot_match`, fitted by `bench/shoot_style.py export`). It sits under the hero's Look as the Photo's own Basic sliders; the model's matched take follows it. Once the person has edited a RAW of a Shoot by hand, every Pick and likely keeper they haven't edited gets one on its own in the background (a pre-edit, edit as you cull: `engine::pre_edit`), with the hero's other settings brought along as Sync brings them.
+The first matched Suggestion of "apply to the rest" on a RAW, worked out without a model call: the style of the Hero Photo and the Shoot's other hand-edited Photos (the most alike counting most), moved for this Photo's own light and scene the way the person's edits move from frame to frame inside a Shoot (`engine::shoot_match`, fitted by `bench/raw_auto.py`). White balance goes by the light: a Photo shot in the same light as an edited one is drawn to the colour the person chose there, whatever the camera read. It sits under the hero's Look as the Photo's own Basic sliders; the model's matched take follows it. Once the person has edited a RAW of a Shoot by hand, every Pick and likely keeper they haven't edited gets one on its own in the background (a pre-edit, edit as you cull: `engine::pre_edit`), with the hero's other settings brought along as Sync brings them.
 _Avoid_: Smart sync, auto sync, style transfer
 
 **Queue**:
@@ -301,7 +332,7 @@ An Export or Import recorded in the Library as it goes, Photo by Photo, so closi
 _Avoid_: Session, task, transfer
 
 **Prepare**:
-The heavy work for a new Shoot done up front, so the person can walk away and come back to a Shoot where nothing waits (Greg, 2026-11-02): previews, the Analyzers, the cull, then model Suggestions and a denoised base for every likely keeper. Import starts it by itself. Its jobs go first in the Queue, skip the idle and overnight holds and run at Full while the Mac is kept awake; "Cull now" drops it to the Compute level. Keywords and the backup wait for Finish (`engine::prepare`, `prepare_shoot`, `prepare_status`).
+The heavy work for a new Shoot done up front, so the person can walk away and come back to a Shoot where nothing waits (Greg, 2026-11-02): previews, the Analyzers, the cull, then a denoised base for each noisy likely keeper. On Import, model Suggestions wait until the person Picks a Photo. They can still request Suggestions for any selection. Import starts it by itself. Its jobs go first in the Queue, skip the idle and overnight holds and run at Full while the Mac is kept awake; "Cull now" drops it to the Compute level. Keywords and the backup wait for Finish (`engine::prepare`, `prepare_shoot`, `prepare_status`).
 _Avoid_: Processing, baking, ingest
 
 **Run it all**:
@@ -318,7 +349,21 @@ _Avoid_: Queue screen, activity, jobs view
 
 **Mask**:
 A region of a Photo (subject, face, skin, hair, sky, background, chosen parts of one person, or one drawn by the person as a brush, linear or radial shape) that a local adjustment applies to. A Recipe stores how a Mask is made, never its pixels. A People Mask is Lightroom's Select People: any of face skin, body skin, eyes, teeth, hair or the whole person, for one person or everyone. A Mask can also be a range: the tones (Luminance range) or colours (Color range) of the Photo as it renders. Like Lightroom's, a Mask combines more Masks into itself as components, each one added, subtracted or intersected, and has an Amount (0 to 200%) that scales its whole local adjustment.
-_Avoid_: Selection, layer
+_Avoid_: Selection (in Deep mode each one is a Layer)
+
+**Deep mode**:
+Photoshop-level work on one Photo, entered on purpose (D, or the AI's `open_deep`) and left with Esc: the Layers panel, selection tools and retouching layers over the same Recipe Edit uses. A screen, not a different kind of edit.
+_Avoid_: Advanced mode, Pro mode, Photoshop mode
+
+**Layer**:
+One entry in a Recipe's local list as Deep mode shows it: a Mask, an adjustment, and how it sits on what's under it (Blend mode, Opacity, hidden, group). Edit's Masking panel shows the same entries as Masks.
+_Avoid_: Adjustment layer, local (in UI copy)
+
+**Blend mode**:
+How a Layer's result combines with what's under it: Normal, Multiply, Screen, Overlay, Soft light, Luminosity (its tones only) or Color (its colour only), as in Photoshop.
+
+**Opacity**:
+How much of a finished Layer shows, 0 to 100%. Different from Amount, which scales the adjustment itself (Lightroom's Mask Amount) and can go to 200%.
 
 **Local adjustment**:
 Slider changes that apply only inside one Mask, on top of the global sliders.
@@ -352,8 +397,16 @@ _Avoid_: Auto-enhance, magic fix
 One of the groups Copy, Paste and Sync settings move between Photos, as in Lightroom's Copy Settings dialog: White balance, Light, Color, Effects, Detail, Optics, Calibration, Retouch, Lens Blur, Masks, Spot removal and Crop (`engine/src/paste.rs`). Pasting a group replaces those settings on the target and leaves the rest of its Recipe alone.
 _Avoid_: Category, section
 
+**Profile**:
+How Argus turns a RAW's light into a picture before any slider moves, and what each Light and Color slider then does: camera colour, contrast curve and colours, fitted to Greg's own Lightroom edits (`engine/src/develop/profile.json`, ADR 0023). One for every Photo; it isn't something a person picks. Off until Greg has judged it.
+_Avoid_: Look (that's a creative style), camera profile
+
+**Process**:
+Which rendering a Recipe's values were made for (`global.process`). None means today's; 1 is the one before the Profile (until 2026-12-31), so a Version saved on it looks exactly as it did for as long as that rendering stays in Argus (ADR 0023). Never a setting a person picks.
+_Avoid_: Process version, engine version
+
 **Lens corrections**:
-Distortion, vignetting and chromatic aberration fixes taken from the lens data the camera writes into each RAW (Sony ARWs today; `engine/src/lens.rs`), in place of Lightroom's lens profiles. The Recipe's `lensCorrections` is As camera (the default: what the camera did to its own JPEG), On or Off.
+Distortion, vignetting and chromatic aberration fixes taken from the lens data the camera writes into each RAW (Sony ARWs today; `engine/src/lens.rs`), in place of Lightroom's lens profiles. The Recipe's `lensCorrections` is Off (the default, as in Greg's Lightroom), As camera (what the camera did to its own JPEG) or On.
 _Avoid_: Lens profile (we have no profile database)
 
 **Preset**:

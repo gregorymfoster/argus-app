@@ -41,7 +41,7 @@ function area(bins: number[], max: number): string {
   return `0,${H} ${pts.join(' ')} ${W},${H}`;
 }
 
-export function Histogram({ src, exif }: { src: string | null | undefined; exif?: string }) {
+export function Histogram({ src }: { src: string | null | undefined }) {
   const [h, setH] = useState<Hist | null>(null);
   useEffect(() => {
     setH(null);
@@ -58,7 +58,6 @@ export function Histogram({ src, exif }: { src: string | null | undefined; exif?
   if (!h) return null;
   // Square roots tame a spike (a clipped sky) so the rest still reads.
   const max = Math.max(1, ...h.r, ...h.g, ...h.b, ...h.l);
-  const [shutter, aperture, iso, focal] = (exif ?? '').split(' · ');
   return (
     <div className="histogram" data-testid="histogram">
       <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" aria-label="Histogram">
@@ -67,14 +66,6 @@ export function Histogram({ src, exif }: { src: string | null | undefined; exif?
         <polygon points={area(h.b, max)} fill="rgb(122 166 231 / 0.24)" />
         <polygon points={area(h.l, max)} fill="rgb(240 239 236 / 0.16)" />
       </svg>
-      {exif && (
-        <div className="histogram-exif mono">
-          <span>{iso}</span>
-          <span>{focal}</span>
-          <span>{aperture}</span>
-          <span>{shutter}</span>
-        </div>
-      )}
     </div>
   );
 }

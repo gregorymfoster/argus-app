@@ -2,12 +2,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { call } from './backend';
-import { LIVE, liveShootId } from './live';
+import { LIVE, liveShootId, isOpenedSet } from './live';
 import { review } from './review';
 import { exportArgs, learn, shootFolder, type Settings } from './export';
 import type { Photo } from '../domain/types';
 import { useJobs } from './jobs';
 import { refreshPolls } from './poll';
+import { errorText } from './errors';
 
 export type ExportScope = 'selected' | 'allPicks' | 'somePicks';
 export type ExportReview = {
@@ -25,7 +26,7 @@ async function reviewExport(ids: string[], scope: ExportScope, shoot: number): P
     picks_of: scope === 'allPicks' && shoot ? shoot : undefined };
 }
 type FileResult = { path: string; bytes?: number; width?: number; height?: number };
-type Outcome = {
+export type Outcome = {
   files: FileResult[];
   failed: { photo_id: number; error: string; disk_full?: boolean }[];
   stopped: boolean;
@@ -42,7 +43,7 @@ export function useExportReview(photos: Photo[], scope: ExportScope) {
     let active = true;
     void reviewExport(ids.split(','), scope, shoot).then(
       (result) => { if (active) setSaved({ key, review: result }); },
-      (e) => { if (active) toast.error(String(e)); },
+      (e) => { if (active) toast.error(errorText(e)); },
     );
     return () => { active = false; };
   }, [key, ids, scope, shoot]);
@@ -88,7 +89,7 @@ export function useExportPlan(photos: Photo[], s: Settings, expected: ExportRevi
     } catch (e) {
       if (current === generation.current) {
         setState({ key, plan: { ...plan, verified: false } });
-        toast.error(String(e));
+        toast.error(errorText(e));
       }
     }
   }
@@ -111,14 +112,27 @@ export async function reconcileDelivery(job: PendingDelivery, accepted: string[]
     await call('reconcile_delivery', { job_id: job.id, uncertain: job.args.uncertain, accepted });
     toast('Delivery updated');
   } catch (e) {
-    toast.error(String(e));
+    toast.error(errorText(e));
   } finally {
     refreshPolls('list_jobs');
   }
 }
 
+// Share the jobs_rev subscription with the local result. As a job finishes the
+// queued line disappears and its own delivery notification takes over.
+const useDeliveryJobs = () => useJobs<Delivery[]>(LIVE, { kind: 'send_photos', limit: 20 });
+
+export function useSending(sending: Outcome['sending']) {
+  const jobs = useDeliveryJobs();
+  return sending.flatMap(({ to, job_id }) => {
+    const status = jobs?.find((job) => job.id === job_id)?.status;
+    if (status && status !== 'queued' && status !== 'running') return [];
+    return [`${status === 'running' ? 'Sending to' : 'Queued for'} ${deliveryApp(to)}`];
+  });
+}
+
 export function useDeliveries() {
-  const deliveries = useJobs<Delivery[]>(LIVE, { kind: 'send_photos', limit: 20 });
+  const deliveries = useDeliveryJobs();
   const previous = useRef<Map<number, string> | undefined>(undefined);
   useEffect(() => {
     if (!deliveries) return;
@@ -146,7 +160,7 @@ export async function writeExport(photos: Photo[], s: Settings, expected: Export
     return { files, failed: [], stopped: stopping(), sending: [] };
   }
   const ids = photos.map((p) => p.id);
-  const approved = expected ?? await reviewExport(ids, 'allPicks', liveShootId());
+  const approved = expected ?? await reviewExport(ids, isOpenedSet() ? 'selected' : 'allPicks', liveShootId());
   const settings = outputSettings(s, ids.length);
   const send = s.format === 'original' ? [] : [...(s.addToPhotos ? ['apple_photos'] : []), ...(s.toGoogle ? ['google_photos'] : [])];
   const { run_id } = await call<{ run_id: number }>('start_run', {
@@ -162,7 +176,7 @@ export async function writeExport(photos: Photo[], s: Settings, expected: Export
       const { done } = await call<{ done?: number }>('run_export', { run_id, action: stopping() ? 'stop' : 'status' });
       if (!finished && done != null) progress(done);
     } catch (e) {
-      if (stopping()) toast.error(String(e), { id: 'export-stop' });
+      if (stopping()) toast.error(errorText(e), { id: 'export-stop' });
     } finally { polling = false; }
   };
   if (stopping()) await tick();
@@ -170,7 +184,6 @@ export async function writeExport(photos: Photo[], s: Settings, expected: Export
   try {
     const out = await call<Outcome>('run_export', { run_id });
     for (const x of out.files) if (x.bytes && x.width && x.height) learn(s, x.bytes, x.width * x.height);
-    for (const { to, job_id } of out.sending) toast('Queued for ' + deliveryApp(to), { id: 'send-' + job_id, description: 'See Work (⌘5) for delivery progress.' });
     if (out.sending.length) refreshPolls('list_jobs');
     return out;
   } finally {

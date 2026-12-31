@@ -25,7 +25,7 @@
 //! earlier Auto) stays at its Amount: Auto takes fixes off before measuring
 //! ([`strip`]) and puts them back after ([`add`]), so a re-run never double-counts.
 
-use crate::edit_head::{features, scene_features};
+use crate::edit_head::{features, lab};
 use crate::masks::Analysis;
 use crate::presets;
 use crate::recipe::{Adjust, Recipe};
@@ -70,6 +70,10 @@ const SKIN_FACE: f64 = 0.02;
 /// The fixes this Photo clearly needs, gentlest first in panel order. `auto` is what Auto
 /// set, so Lift shadows doesn't pile onto shadows Auto already opened.
 pub fn choose(f: &Facts, auto: &Adjust) -> Vec<Pick> {
+    choose_in(f, auto, false)
+}
+
+pub(crate) fn choose_in(f: &Facts, auto: &Adjust, noisy: bool) -> Vec<Pick> {
     let mut out = Vec::new();
     let lerp = |x: f64, x0: f64, x1: f64, y0: f64, y1: f64| {
         let t = ((x - x0) / (x1 - x0)).clamp(0.0, 1.0);
@@ -77,6 +81,18 @@ pub fn choose(f: &Facts, auto: &Adjust) -> Vec<Pick> {
     };
     let has_faces = f.faces > 0 && f.face_area >= FACE_AREA;
     let face = f.mean + f.face_l;
+    // With a dark background even an underlit face can be brighter than the
+    // room. Keep the adjustment local and avoid stacking smoothing on Denoise.
+    if noisy && f.p50 <= 32. {
+        if has_faces && (FACE_FLOOR..42.).contains(&face) {
+            out.push(Pick {
+                id: "fix-faces",
+                amount: round2(lerp(face, 42., 22., 0., 0.55).max(0.01)),
+                why: "dim faces in low light",
+            });
+        }
+        return out;
+    }
     if has_faces && face < FACE_START && f.face_l < -3.0 && face >= FACE_FLOOR {
         out.push(Pick {
             id: "fix-faces",
@@ -107,6 +123,14 @@ fn round2(x: f64) -> f64 {
 
 /// [`Facts`] about a render (Auto's measuring size is plenty) and the Photo's Analysis.
 pub fn facts(img: &RgbImage, analysis: Option<&Analysis>) -> Facts {
+    meter(img, analysis, [1., 0., 0., 1., 0., 0.])
+}
+
+pub(crate) fn meter(
+    img: &RgbImage,
+    analysis: Option<&Analysis>,
+    [a, b, c, d, x, y]: [f64; 6],
+) -> Facts {
     let get = |v: &[(String, f64)], k: &str| {
         v.iter()
             .find(|(n, _)| n == k)
@@ -120,16 +144,37 @@ pub fn facts(img: &RgbImage, analysis: Option<&Analysis>) -> Facts {
         p50: get(&tones, "l_p50"),
         ..Default::default()
     };
-    if let Some(a) = analysis {
-        let scene = scene_features(img, a);
-        f.faces = a.faces.len();
-        f.face_area = get(&scene, "face_area");
-        f.face_max = a
-            .faces
-            .iter()
-            .map(|x| (x.w * x.h) as f64)
-            .fold(0.0, f64::max);
-        f.face_l = get(&scene, "face_l");
+    // Analysis boxes are on the original. Invert the crop at each sample, so a
+    // cropped-out face never meters the wall where the face used to be.
+    if let Some(scene) = analysis {
+        let det = a * d - b * c;
+        let mut sum = 0.;
+        for face in &scene.faces {
+            let mut visible = 0.;
+            let weight = f64::from(face.w * face.h) / (25. * det.abs());
+            for i in 0..5 {
+                for j in 0..5 {
+                    let u = f64::from(face.x + face.w * (0.2 + 0.15 * i as f32)) - x;
+                    let v = f64::from(face.y + face.h * (0.2 + 0.15 * j as f32)) - y;
+                    let (r, t) = ((d * u - c * v) / det, (a * v - b * u) / det);
+                    if (0.0..1.0).contains(&r) && (0.0..1.0).contains(&t) {
+                        let pos = (t * img.height as f64) as usize * img.width
+                            + (r * img.width as f64) as usize;
+                        let rgb = img.data.as_chunks::<3>().0[pos];
+                        sum += weight * f64::from(lab(rgb.map(f32::from))[0]);
+                        visible += weight;
+                    }
+                }
+            }
+            if visible > 0. {
+                f.faces += 1;
+                f.face_area += visible;
+                f.face_max = f.face_max.max(visible);
+            }
+        }
+        if f.face_area > 0. {
+            f.face_l = sum / f.face_area - f.mean;
+        }
     }
     f
 }
@@ -178,6 +223,35 @@ pub fn add(auto: Recipe, kept: &[(String, f64)], picks: &[Pick]) -> Result<Recip
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn night_recovers_dim_faces_without_smoothing_or_lifting_the_room() {
+        let mut f = Facts {
+            mean: 18.,
+            p50: 15.,
+            p05: 2.,
+            faces: 1,
+            face_max: 0.08,
+            face_area: 0.08,
+            face_l: 12.,
+        };
+        let picks = choose_in(&f, &Adjust::default(), true);
+        assert_eq!(picks.len(), 1);
+        assert_eq!(picks[0].id, "fix-faces");
+        assert!((0.2..0.5).contains(&picks[0].amount));
+        assert_eq!(choose(&f, &Adjust::default())[0].id, "fix-skin");
+        for face in [12., 44., 64.] {
+            f.face_l = face - f.mean;
+            assert!(choose_in(&f, &Adjust::default(), true).is_empty());
+        }
+        f.face_l = 12.;
+        f.face_area = 0.0005;
+        assert!(choose_in(&f, &Adjust::default(), true).is_empty());
+        assert_eq!(
+            choose_in(&daylight(), &Adjust::default(), true),
+            choose(&daylight(), &Adjust::default())
+        );
+    }
 
     fn daylight() -> Facts {
         Facts {

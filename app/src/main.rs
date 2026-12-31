@@ -53,6 +53,34 @@ fn app_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             menu.append(&settings)?;
         }
     }
+    let file = menu
+        .items()?
+        .into_iter()
+        .filter_map(|i| i.as_submenu().cloned())
+        .find(|m| m.text().is_ok_and(|t| t == "File"));
+    let file = match file {
+        Some(file) => file,
+        None => {
+            let file = Submenu::new(app, "File", true)?;
+            menu.insert(&file, 1)?;
+            file
+        }
+    };
+    file.insert(
+        &MenuItem::with_id(app, "open:files", "Open Photos…", true, Some("CmdOrCtrl+O"))?,
+        0,
+    )?;
+    file.insert(
+        &MenuItem::with_id(
+            app,
+            "open:folder",
+            "Open Folder…",
+            true,
+            Some("CmdOrCtrl+Shift+O"),
+        )?,
+        1,
+    )?;
+    file.insert(&PredefinedMenuItem::separator(app)?, 2)?;
     let zoom = [
         MenuItem::with_id(app, "zoom:in", "Zoom In", true, Some("CmdOrCtrl+="))?,
         MenuItem::with_id(app, "zoom:out", "Zoom Out", true, Some("CmdOrCtrl+-"))?,
@@ -148,25 +176,6 @@ fn app_menu(app: &tauri::AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 
 struct Queue(#[allow(dead_code)] Option<Worker>);
 
-/// Where the app remembers the open Library and recent ones.
-fn config_file() -> PathBuf {
-    if let Some(p) = std::env::var_os("ARGUS_CONFIG") {
-        return PathBuf::from(p);
-    }
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_default();
-    let dir = if cfg!(target_os = "macos") {
-        home.join("Library/Application Support/Argus")
-    } else {
-        std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".config"))
-            .join("argus")
-    };
-    dir.join("libraries.json")
-}
-
 /// Run one engine command (see `argus_engine::libraries` and `argus_engine::commands`).
 /// The tool layer opens the Library per call (cheap; SQLite WAL), so a long import or cull
 /// never blocks flagging, and it runs off the UI thread.
@@ -234,7 +243,7 @@ fn main() {
         }
     }
     let libs = Arc::new(Libraries::load(
-        Some(config_file()),
+        Some(argus_engine::libraries::config_file()),
         std::env::var_os("ARGUS_LIBRARY").map(PathBuf::from),
         default_library(),
     ));
@@ -253,7 +262,9 @@ fn main() {
                 tauri::async_runtime::spawn(updates::check(app.clone()));
             }
             id => {
-                if let Some(step) = id.strip_prefix("zoom:") {
+                if let Some(source) = id.strip_prefix("open:") {
+                    let _ = app.emit("open-photos", source);
+                } else if let Some(step) = id.strip_prefix("zoom:") {
                     let _ = app.emit("zoom", step);
                 } else if let Some(action) = id.strip_prefix("edit:") {
                     let _ = app.emit("edit-menu", action);

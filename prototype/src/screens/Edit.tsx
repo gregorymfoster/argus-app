@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState, useMemo } from 'react';
 import { useHotkeys } from '@/ui/hotkeys';
-import { Bandage, Copy, Crop as CropIcon, History, Layers, SlidersHorizontal, SquareDashedMousePointer } from 'lucide-react';
+import { Bandage, Copy, Crop as CropIcon, History, Layers, Layers2, SlidersHorizontal, SquareDashedMousePointer } from 'lucide-react';
 import { PHOTOS, PHOTO_BY_ID } from '../data/shoot';
 import type { Crop, LocalAdjust, NumKey, Recipe, Spot, Verdict, Version } from '../domain/types';
 import { emptyRecipe } from '../domain/render';
 import { isSaving, fmt, recipeOf, useLibrary, verdictOf } from '../store/library';
 import { go, routeNow } from '../router';
 import { SidePanel } from '../ui/SidePanel';
-import { LIVE, focusPhoto } from '../data/live';
+import { LIVE, focusPhoto, isOpenedSet } from '../data/live';
 import { usePhotoFacts } from '../data/facts';
 import { useDenoiseStatus } from '../ui/EditSections';
 import { baseChanged, conflicts, readSaved, savedRevisions, pickSpotSource, useDetailRender, useEngineMasks, useLiveRender } from '../data/liveEdit';
@@ -29,12 +29,14 @@ import { autoAction, fixesLine } from '../data/auto';
 import { PresetsPanel } from '../ui/Presets';
 import { EditPanel, GLOBAL, LIGHT, PRESENCE, WB } from '../ui/EditPanel';
 import { MaskingPanel, maskPart, withPart } from '../ui/MaskingPanel';
+import { LayersPanel } from '../ui/LayersPanel';
 import { MaskHandles, toFrame } from '../ui/MaskHandles';
 import { COLOR_NOISE, DEFRINGE, DENOISE, EFFECTS, GRAIN, LENS, NOISE, PickOverlay, SHARPEN, VIGNETTE, type Picked } from '../ui/EditSections';
 import { CropOverlay, CropPanel, FULL, rulerOut, setRuler } from '../ui/CropPanel';
 import { HEAL_BRUSH, HealOverlay, HealPanel, SPOT_R, newSpotId, spotsOf, type HealBrush } from '../ui/HealPanel';
 import { Button } from '@/components/ui/button';
-import { longEdge, useNeed, useZoomPan } from '../ui/zoomPan';
+import { longEdge, useCovers, useZoomPan, useZoomed } from '../ui/zoomPan';
+import { frameEdge } from '../domain/frameEdge';
 import { Navigator, ZoomReadout } from '../ui/Navigator';
 import { useSettingsKeys } from '../ui/PasteSettings';
 import { sideways, useRotateKeys } from '../ui/rotate';
@@ -54,7 +56,7 @@ const labelOf = (k: string) => {
 /** What a take changes against the current Recipe, for the panel: [label, was, now]. */
 function takeDiff(cur: Recipe, take: Recipe): [string, string, string][] {
   const rows: [string, string, string][] = [];
-  const keys = new Set([...Object.keys(cur.global), ...Object.keys(take.global)].filter((k) => k !== 'hsl') as NumKey[]);
+  const keys = new Set([...Object.keys(cur.global), ...Object.keys(take.global)].filter((k) => k !== 'hsl' && k !== 'process') as NumKey[]);
   for (const k of keys) {
     const a = cur.global[k] as unknown;
     const b = take.global[k] as unknown;
@@ -112,13 +114,15 @@ function useVersions(photoId: string, tab: string, local: Version[]): Version[] 
   return LIVE ? live : local;
 }
 
+let deepStays = false;
+
 export function EditScreen({ id }: { id: string }) {
   const { state, dispatch } = useLibrary();
   const p = PHOTO_BY_ID[id];
   // Edit mode works on the Picks (Greg, 2026-11-01): on a Pick, ⌘← ⌘→ and the filmstrip
   // follow the Picks and the rail lists them; any other Photo edits as before, in Shoot order.
   const picks = picksOf(state).map((x) => x.id);
-  const onPick = picks.includes(p.id);
+  const onPick = !isOpenedSet() && picks.includes(p.id);
   const order = onPick ? picks : PHOTOS.slice(0, state.imported).map((x) => x.id);
   const pos = order.indexOf(p.id);
   const nextKey = order.slice(pos + 1, pos + 4).join(',');
@@ -171,8 +175,19 @@ export function EditScreen({ id }: { id: string }) {
   const recipe = recipeOf(state, p.id);
   // A cloud original downloads from Google Drive first; renders wait for it.
   const dl = useDownload(p.id);
+  const [source, setSource] = useState<'Preview' | 'Original' | null>(null);
+  useEffect(() => {
+    if (dl.state !== 'none') setSource('Preview');
+  }, [dl.state]);
   // Which tool the strip has open: Edit, Crop, Masking, Presets, History (design pass v2).
-  const [tab, setTab] = useState('edit');
+  // Deep mode: the Layers panel takes the filmstrip's place (D again from Edit, Esc leaves).
+  // It stays on while moving between Photos, which remounts this screen.
+  const [deep, setDeepNow] = useState(deepStays);
+  const setDeep = (on: boolean) => setDeepNow((deepStays = on));
+  const [tab, setTab] = useState(deepStays ? 'masking' : 'edit');
+  // Deep mode's Select tool (W, as Photoshop's Object Selection): click on a thing, Alt-click
+  // to leave something out, drag a box around it.
+  const [picker, setPicker] = useState(false);
   const versions = useVersions(p.id, tab, state.versions[p.id] ?? []);
   const [selected, setSelected] = useState<Version | null>(null);
   const [ownCrop, setOwnCrop] = useState(false);
@@ -216,7 +231,7 @@ export function EditScreen({ id }: { id: string }) {
         }
         setLoadedId(p.id);
       } catch (e) {
-        if (initial && on) dispatch({ type: 'toast', text: String(e) });
+        if (initial && on) dispatch({ type: 'toast', text: errorText(e) });
       }
     };
     void refresh(true);
@@ -275,6 +290,11 @@ export function EditScreen({ id }: { id: string }) {
   };
 
   const back = () => go({ name: 'cull' });
+  useEffect(() => {
+    const release = () => setBefore(false);
+    window.addEventListener('blur', release);
+    return () => window.removeEventListener('blur', release);
+  }, []);
   useHotkeys('backslash', (e) => setBefore(e.type === 'keydown'), { keydown: true, keyup: true });
   useHotkeys('o', () => setMasks((m) => !m));
   // Lightroom desktop's keys: E the Edit panel, M Masking, ⇧A Auto, V black and white.
@@ -284,6 +304,12 @@ export function EditScreen({ id }: { id: string }) {
   useHotkeys('h', () => setTab((t) => (t === 'heal' ? 'edit' : 'heal')));
   useHotkeys('shift+p', () => setTab((t) => (t === 'presets' ? 'edit' : 'presets')));
   useHotkeys('b', () => setBrush((b) => !b));
+  const toggleDeep = () => {
+    if (!deep) setTab('masking');
+    setDeep(!deep);
+  };
+  useHotkeys('d', toggleDeep, [deep]);
+  useHotkeys('w', () => deep && (setPicker((v) => !v), setBrush(false)), [deep]);
   // Heal (H): the next Spot's settings, the selected Spot, and the newest Recipe for picks
   // that finish after it changed.
   const [healBrush, setHealBrush] = useState<HealBrush>(HEAL_BRUSH);
@@ -358,7 +384,7 @@ export function EditScreen({ id }: { id: string }) {
   useEffect(() => setFramingOpen(false), [p.id]);
   useHotkeys('mod+alt+r', (e) => (e.preventDefault(), setFramingOpen(true)), [p.id]);
   useHotkeys('g', back);
-  useHotkeys('escape', () => (dl.waiting && dl.state === 'downloading' ? dl.stop() : rulerOut() ? setRuler(false) : brush ? setBrush(false) : refine !== 'off' ? setRefine('off') : depthView ? setDepthView(false) : tab === 'heal' && selSpot ? setSelSpot(null) : back()), ESC_OUTSIDE_DIALOGS, [brush, state.look, tab, selSpot, refine, depthView, dl.waiting, dl.state]);
+  useHotkeys('escape', () => (dl.waiting && dl.state === 'downloading' ? dl.stop() : rulerOut() ? setRuler(false) : picker ? setPicker(false) : brush ? setBrush(false) : refine !== 'off' ? setRefine('off') : depthView ? setDepthView(false) : tab === 'heal' && selSpot ? setSelSpot(null) : deep ? setDeep(false) : back()), ESC_OUTSIDE_DIALOGS, [brush, picker, state.look, tab, selSpot, refine, depthView, dl.waiting, dl.state, deep]);
   // Saved by the store as one batch (live: one engine batch), so ⌘Z undoes it.
   const restore = (v: Version) => dispatch({ type: 'recipe/set', id: p.id, recipe: v.recipe, label: `Restored v${v.n}`, by: 'you' });
   useSettingsKeys(p.id, []);
@@ -440,10 +466,12 @@ export function EditScreen({ id }: { id: string }) {
 
   // Lightroom's zoom and pan; a click zooms unless it paints a Mask or moves the crop.
   const painting = lensOn && refine !== 'off';
-  const zp = useZoomPan({ photoKey: p.id, natural: longEdge(p), click: !brush && !painting && tab !== 'crop' && tab !== 'heal' });
-  const need = useNeed(zp.z);
+  const zp = useZoomPan({ photoKey: p.id, natural: longEdge(p), click: !brush && !picker && !painting && tab !== 'crop' && tab !== 'heal' });
+  const covers = useCovers(zp.z);
+  const zoomed = useZoomed(zp.z);
   const denoise = useDenoiseStatus(p, Boolean(live.global.denoise) && !dl.waiting);
-  const quality = denoise?.full ? 2 : denoise?.ready ? 1 : 0;
+  const quality = denoise?.full ? 3 : denoise?.half ? 2 : denoise?.ready ? 1 : 0;
+  const need = frameEdge({ covers, zoomed, crop: live.crop, aspect: frame, viewBaseOnly: Boolean(live.global.denoise) && quality < 2 });
   const previous = useRef({ id: p.id, quality });
   useEffect(() => {
     if (quality > previous.current.quality && previous.current.id === p.id) baseChanged();
@@ -456,7 +484,7 @@ export function EditScreen({ id }: { id: string }) {
     return facts.faces.map((f) => visible.transformPoint({ x: f.x + f.w / 2, y: f.y + f.h / 2 }))
       .filter(({ x, y }) => x >= 0 && x <= 1 && y >= 0 && y <= 1);
   }, [p.id, facts, render.matrix, before, take, tab]);
-  const detail = useDetailRender(p.id, live, need, 1536, longEdge(p), LIVE && loaded && !take && !before && !dl.waiting);
+  const detail = useDetailRender(p.id, live, need, 1536, longEdge(p), LIVE && loaded && !take && !before && !dl.waiting, zoomed ? zp.z : undefined);
 
   const at = (e: React.PointerEvent) => {
     const b = (e.currentTarget as HTMLElement).getBoundingClientRect();
@@ -465,6 +493,36 @@ export function EditScreen({ id }: { id: string }) {
     const norm = Math.max(frame, 1);
     const scale = Math.max(Math.hypot(a * frame, c), Math.hypot(d * frame, f)) / norm;
     return { ...pt, r: 0.06 * scale };
+  };
+  // A click adds to the selected Selection Layer, or starts one; a drag sets its box.
+  const [boxFrom, setBoxFrom] = useState<{ x: number; y: number } | null>(null);
+  const addSelect = (change: { point?: { x: number; y: number; keep?: boolean }; box?: { x0: number; y0: number; x1: number; y1: number } }) => {
+    const cur = recipe.local.find((l) => l.id === selMask);
+    if (cur && cur.mask.kind === 'select') {
+      const m = cur.mask;
+      const mask = { ...m, ...(change.point ? { points: [...(m.points ?? []), change.point] } : {}), ...(change.box ? { box: change.box } : {}) };
+      dispatch({ type: 'recipe/local-upsert', id: p.id, local: { ...cur, mask }, label: `${cur.name}: ${change.box ? 'box' : change.point?.keep === false ? 'left out a part' : 'added a part'}` });
+      return;
+    }
+    const n = recipe.local.filter((l) => l.mask.kind === 'select').length + 1;
+    const local: LocalAdjust = { id: `select${Date.now()}${seq++}`, name: n > 1 ? `Selection ${n}` : 'Selection', mask: { kind: 'select', ...(change.point ? { points: [{ ...change.point, keep: undefined }] } : {}), ...(change.box ? { box: change.box } : {}) }, adjust: {}, source: 'you' };
+    dispatch({ type: 'recipe/local-upsert', id: p.id, local, label: `Selected with a ${change.box ? 'box' : 'click'}` });
+    setSelMask(local.id);
+    setMasks(true);
+  };
+  const pickerHandlers = {
+    onPointerDown: (e: React.PointerEvent<HTMLDivElement>) => {
+      if (zp.z.hand || e.button !== 0) return;
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      setBoxFrom(at(e));
+    },
+    onPointerUp: (e: React.PointerEvent<HTMLDivElement>) => {
+      if (!boxFrom) return;
+      const to = at(e);
+      setBoxFrom(null);
+      if (Math.hypot(to.x - boxFrom.x, to.y - boxFrom.y) > 0.03) addSelect({ box: { x0: Math.min(boxFrom.x, to.x), y0: Math.min(boxFrom.y, to.y), x1: Math.max(boxFrom.x, to.x), y1: Math.max(boxFrom.y, to.y) } });
+      else addSelect({ point: { x: to.x, y: to.y, ...(e.altKey ? { keep: false } : {}) } });
+    },
   };
   const brushHandlers = brush
     ? {
@@ -481,6 +539,14 @@ export function EditScreen({ id }: { id: string }) {
         },
         onPointerUp: () => {
           if (!stroke) return;
+          // In Deep mode a stroke paints into the selected brush Layer and the brush stays up,
+          // as painting on a Photoshop layer does (Dodge, Burn).
+          const into = deep ? recipe.local.find((l) => l.id === selMask && l.mask.kind === 'brush') : undefined;
+          if (into && into.mask.kind === 'brush') {
+            dispatch({ type: 'recipe/local-upsert', id: p.id, local: { ...into, mask: { ...into.mask, dots: [...into.mask.dots, ...stroke] } }, label: `Painted on ${into.name}` });
+            setStroke(null);
+            return;
+          }
           const local: LocalAdjust = { id: `brush${Date.now()}${seq++}`, name: `Brush ${recipe.local.filter((l) => l.mask.kind === 'brush').length + 1}`, mask: { kind: 'brush', dots: stroke }, adjust: { exposure: 0.5 }, source: 'you' };
           dispatch({ type: 'recipe/local-upsert', id: p.id, local, label: `Drew ${local.name}` });
           setStroke(null);
@@ -617,7 +683,7 @@ export function EditScreen({ id }: { id: string }) {
       {tab === 'edit' && <EditPanel key={p.id} photo={p} recipe={recipe} look={state.look} versions={versions.length} shown={shown} onShown={setShown} onHover={setHover} onAuto={auto} onPick={(label, then) => setPicking({ label, then })} helpers={helpers} onHelpers={setHelpers} showingTake={pick >= 0 || !!coming} takes={takesPanel} lensBlur={{ visualize: depthView, onVisualize: setDepthView, refine, onRefine: setRefine, size: refineSize, onSize: setRefineSize, depth }} />}
       {tab === 'crop' && <CropPanel photoId={p.id} recipe={recipe} frame={sideways(recipe) ? 1 / frame : frame} />}
       {tab === 'heal' && <HealPanel photoId={p.id} recipe={recipe} sel={selSpot} onSel={setSelSpot} brush={healBrush} onBrush={setHealBrush} onRepick={(id) => void repick(id)} />}
-      {tab === 'masking' && <MaskingPanel photo={p} recipe={recipe} overlay={masks} onOverlay={setMasks} sel={selMask} onSel={(id) => (setSelMask(id), setSelPart(null))} brush={brush} onBrush={setBrush} part={selPart} onPart={setSelPart} onPick={(label, then) => setPicking({ label, then })} />}
+      {tab === 'masking' && <MaskingPanel photo={p} recipe={recipe} overlay={masks} onOverlay={setMasks} sel={selMask} onSel={(id) => (setSelMask(id), setSelPart(null))} brush={brush} onBrush={setBrush} part={selPart} onPart={setSelPart} onPick={(label, then) => setPicking({ label, then })} deep={deep} />}
       {tab === 'presets' && <PresetsPanel photo={p} recipe={recipe} look={state.look} onHover={setHover} onSet={setFromPreset} onAuto={auto} />}
       {tab === 'history' && historyPanel}
     </div>
@@ -641,21 +707,23 @@ export function EditScreen({ id }: { id: string }) {
 
   return (
     <>
-      {onPick && <PicksRail open={p.id} onFlag={flag} onRemove={remove} />}
-      <main className={'panel main' + (onPick && new URLSearchParams(location.search).get('strip') !== 'both' ? ' picks-main' : '')} style={{ flexDirection: 'column' }}>
+      {deep && <LayersPanel photoId={p.id} recipe={recipe} sel={selMask} onSel={(id) => (setSelMask(id), setSelPart(null), setTab('masking'))} onOpen={setTab} onBrush={() => (setBrush(true), setMasks(true))} others={order.filter((x) => x !== p.id)} selecting={picker} onSelecting={(on) => (setPicker(on), on && setBrush(false))} />}
+      <main className="panel main" style={{ flexDirection: 'column' }} data-deep={deep || undefined}>
         <header className="panel-head toolbar" data-testid="edit-head">
-          {/* Stands in for the Picks rail when it's hidden (a narrow window, or a Photo that isn't a Pick). */}
-          <HeadLead className={onPick ? 'edit-lead' : ''}>
-            <span className="view-file">{picks.length} Picks</span>
+          <HeadLead>
+            <span className="mono trunc" title={p.file}>{p.file}</span>
           </HeadLead>
           <ModeSwitch mode="edit" current={p.id} />
           <span className="vsep" />
-          {/* The name gives way first in a narrow window: the four-word switch and the Shoot-wide actions never clip. */}
-          <span className="mono trunc" style={{ fontSize: 12, flex: '0 1 auto', minWidth: 0 }} title={p.file}>{p.file}</span>
-          <span className="faint mono head-meta" title={p.exif}>{p.exif}</span>
+          {before && !view && !preview ? <span className="compare-label">Before</span> : source && <span className="faint" data-testid="edit-source">{source}</span>}
           <span className="grow" />
+          <Tip label={deep ? 'Leave Deep mode' : 'Deep mode: Layers, blend modes, Remove'} keys="D">
+            <Button variant={deep ? 'default' : 'ghost'} size="sm" aria-pressed={deep} onClick={toggleDeep} data-testid="deep-toggle">
+              <Layers2 size={12} /> <span className="btn-label">Deep</span>
+            </Button>
+          </Tip>
           <Tip label={`Hold \\ for ${take ? 'your edit' : 'before'}`} keys={'\\'}>
-            <span className="faint head-hint" style={{ fontSize: 11 }}>
+            <span className="faint head-hint" hidden={before} style={{ fontSize: 11 }}>
               <Kbd quiet>{'\\'}</Kbd> {take ? 'your edit' : 'before'}
             </span>
           </Tip>
@@ -678,11 +746,16 @@ export function EditScreen({ id }: { id: string }) {
           <Button size="sm" onClick={() => resolveConflict(true)}>Save draft as new Version</Button>
         </div>}
         <FlagMenu v={verdictOf(state, p.id)} onSet={(v) => flag(p.id, v)} onRemove={() => remove(p.id)}>
-        <div className="stage" data-testid="edit-stage" {...zp.stageProps}>
+        <div className="stage" data-testid="edit-stage" data-mark={state.overrides[p.id]} {...zp.stageProps}>
           <DriveDownloadBar dl={dl} file={p.file} />
-          <div className="stage-fit"><PhotoView photo={p} size="full" recipe={view && !before ? view.recipe : live} look={state.look} original={before && !view && !preview} rendered={view ? (before ? render.url : viewUrl) : (detail.url ?? render.url)} engineMasks={view ? undefined : engineMasks} showMasks={(masks || brush || tab === 'masking') && !before && !view} maskFocus={tab === 'masking' && selMask && !masks ? selMask : null} className={brush || painting ? 'brushing' : ''} {...(brush ? brushHandlers : refineHandlers)}>
+          <div className="stage-fit"><PhotoView photo={p} size="full" recipe={view && !before ? view.recipe : live} look={state.look} original={before && !view && !preview}
+            originalFrame={tab === 'crop' ? undefined : render.matrix}
+            onRendered={source === 'Preview' && !dl.waiting && !view && !preview && render.url ? () => {
+              zp.z.originalReady(render.matrix);
+              setSource('Original');
+            } : undefined}
+            rendered={view ? (before ? render.url : viewUrl) : (detail.url ?? render.url)} tile={view ? null : detail.tile} matrix={render.matrix} engineMasks={view ? undefined : engineMasks} showMasks={(masks || brush || tab === 'masking') && !before && !view} maskFocus={tab === 'masking' && selMask && !masks ? selMask : null} className={brush || painting || picker ? 'brushing' : ''} {...(brush ? brushHandlers : picker ? pickerHandlers : refineHandlers)}>
             {preview && <span className="compare-flag" data-testid="version-preview">{before ? 'Current edit' : 'Preview · v' + preview.n}</span>}
-            {before && !view && !preview && <span className="compare-flag">Before</span>}
             {view && <span className="compare-flag" data-testid="previewing">{before ? 'Your edit' : `Previewing · ${view.title}`}</span>}
             {!LIVE && view?.recipe.crop && !before && (
               <span className="crop-box" style={{ left: `${view.recipe.crop.x * 100}%`, top: `${view.recipe.crop.y * 100}%`, width: `${view.recipe.crop.w * 100}%`, height: `${view.recipe.crop.h * 100}%`, transform: `rotate(${view.recipe.crop.angle}deg)` }} />
@@ -742,10 +815,11 @@ export function EditScreen({ id }: { id: string }) {
               />
             )}
           </PhotoView></div>
-          <ZoomReadout z={zp.z} loading={detail.loading} faces={visibleFaces} draft={Boolean(live.global.denoise) && quality < 2 && need > longEdge(p) / 2} />
+          <ZoomReadout z={zp.z} loading={zoomed && detail.loading} faces={visibleFaces} draft={detail.failed || (Boolean(live.global.denoise) && !before && !view && need > longEdge(p) / 2 && detail.state !== 'full' && detail.state !== 'unsupported')} />
         </div>
         </FlagMenu>
-        <Filmstrip order={order} pos={pos} open={(n) => go({ name: 'edit', id: n })} onFlag={flag} onRemove={remove} />
+        {deep ? null : onPick ? <PicksRail open={p.id} onFlag={flag} onRemove={remove} /> :
+          <Filmstrip order={order} pos={pos} open={(n) => go({ name: 'edit', id: n })} onFlag={flag} onRemove={remove} />}
       </main>
       <SidePanel label="Edit" strip={strip}>
         {controls}

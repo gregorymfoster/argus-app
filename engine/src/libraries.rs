@@ -46,12 +46,50 @@ pub struct Libraries {
     state: RwLock<State>,
 }
 
+pub fn home() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default()
+}
+
 /// The default Library folder: `~/Pictures/Argus/library`.
 pub fn default_library() -> PathBuf {
-    let home = std::env::var_os("HOME")
+    home().join("Pictures/Argus/library")
+}
+
+/// Where the app remembers the open Library and recent ones (`ARGUS_CONFIG` moves it).
+pub fn config_file() -> PathBuf {
+    if let Some(p) = std::env::var_os("ARGUS_CONFIG") {
+        return PathBuf::from(p);
+    }
+    let dir = if cfg!(target_os = "macos") {
+        home().join("Library/Application Support/Argus")
+    } else {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home().join(".config"))
+            .join("argus")
+    };
+    dir.join("libraries.json")
+}
+
+/// The Library the app has open, read from outside the app (`argus mcp`, which follows it).
+/// Changes nothing. The error says what the person should do.
+pub fn open_in_app() -> Result<PathBuf> {
+    let state = std::fs::read(config_file())
+        .ok()
+        .and_then(|b| serde_json::from_slice::<State>(&b).ok());
+    let current = std::env::var_os("ARGUS_LIBRARY")
         .map(PathBuf::from)
-        .unwrap_or_default();
-    home.join("Pictures/Argus/library")
+        .or(state.and_then(|s| s.current))
+        .unwrap_or_else(default_library);
+    if Library::is_library(&current) {
+        return Ok(current.canonicalize().unwrap_or(current));
+    }
+    Err(Error(format!(
+        "There's no Library at {}. Open Argus and create one, or connect its disk.",
+        current.display()
+    )))
 }
 
 impl Libraries {

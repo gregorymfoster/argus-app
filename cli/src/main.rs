@@ -1,3 +1,4 @@
+use argus_engine::ai_apps::{self, AiApp, Places};
 use argus_engine::compute::Compute;
 use argus_engine::library::{Library, PhotoFilter, Verdict};
 use argus_engine::recipe::Recipe;
@@ -21,7 +22,7 @@ use std::{
 #[derive(Parser)]
 #[command(
     name = "argus",
-    version = argus_engine::tools::agent::VERSION,
+    version = argus_engine::VERSION,
     about = "Argus engine CLI: render RAWs and drive a Library headlessly"
 )]
 struct Cli {
@@ -134,6 +135,14 @@ enum Cmd {
         job: PathBuf,
         #[arg(long)]
         out: PathBuf,
+    },
+    /// Dev tool for bench/raw_profile.py: each RAW's small linear copy, upright, as the engine
+    /// develops it, one JSON line per file ("rgb" is base64 of little-endian f32).
+    RawThumb {
+        files: Vec<PathBuf>,
+        /// Lens corrections, as a Recipe's `lensCorrections`: camera, on or off.
+        #[arg(long, default_value = "camera")]
+        lens: String,
     },
     /// Dev tool: fit the default Look to the camera's embedded JPEGs (see cli/src/fit.rs).
     FitLook {
@@ -309,13 +318,36 @@ enum Cmd {
         port: u16,
     },
     /// Serve the Library's tools over MCP on stdio, for Claude Desktop, Claude Code and other
-    /// MCP clients (see docs/mcp.md).
+    /// MCP clients (see docs/mcp.md). Without --library, serves whichever one Argus has open.
     Mcp {
         /// Advertise a small working set with on-demand tool discovery.
         #[arg(long)]
         compact: bool,
         #[arg(long)]
+        library: Option<PathBuf>,
+    },
+    /// Set Argus up in the Claude or ChatGPT app on this Mac, as Settings › AI apps does.
+    /// Without an app, show which are set up.
+    Connect {
+        #[arg(value_parser = ["claude", "chatgpt"])]
+        app: Option<String>,
+    },
+    /// Show or change the Rules AI apps must keep to in this Library, as in Settings › AI apps.
+    Rules {
+        #[arg(long)]
         library: PathBuf,
+        /// Refuse added background blur (Lens Blur).
+        #[arg(long, value_parser = on_off, action = clap::ArgAction::Set)]
+        no_added_blur: Option<bool>,
+        /// Smallest long edge of an exported file, in pixels; 0 for no limit.
+        #[arg(long)]
+        min_long_edge: Option<usize>,
+        /// Save a Draft only after inspect_edit has looked at it.
+        #[arg(long, value_parser = on_off, action = clap::ArgAction::Set)]
+        inspect_first: Option<bool>,
+        /// In a job handed to an AI app, save nothing until you've chosen a style.
+        #[arg(long, value_parser = on_off, action = clap::ArgAction::Set)]
+        ask_style: Option<bool>,
     },
     /// Set a Verdict (pick, reject, unflagged) on Photos by id, as the AI (or --person).
     Flag {
@@ -381,7 +413,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 std::fs::create_dir_all(dir)?;
             }
             let t0 = Instant::now();
-            let raw = decode(&file)?;
+            let raw = decode(&file)?.made_for(&r);
             let decode_ms = ms(t0);
             let t1 = Instant::now();
             let post = r.render_adjust();
@@ -431,6 +463,24 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let job: edit_fit::Job = serde_json::from_str(&std::fs::read_to_string(job)?)?;
             let rows = edit_fit::run(job);
             std::fs::write(&out, serde_json::to_string(&rows)?)?;
+        }
+        Cmd::RawThumb { files, lens } => {
+            use base64::Engine as _;
+            let mut recipe = Recipe::default();
+            recipe.set_value("lensCorrections", &lens.into(), false)?;
+            for file in files {
+                let raw = argus_engine::decode(&file)?;
+                let thumb = argus_engine::lens::Lens::new(raw.lens.clone())
+                    .corrected_thumb(&argus_engine::develop::thumb_of_raw(&raw), &recipe.global)
+                    .oriented(raw.orientation);
+                let bytes: Vec<u8> = thumb.rgb.iter().flat_map(|v| v.to_le_bytes()).collect();
+                let line = serde_json::json!({
+                    "file": file, "camera": raw.model, "wb": raw.wb, "xyz_to_cam": raw.xyz_to_cam,
+                    "width": thumb.width, "height": thumb.height,
+                    "rgb": base64::engine::general_purpose::STANDARD.encode(bytes),
+                });
+                println!("{line}");
+            }
         }
         Cmd::FitLook {
             raw_dir,
@@ -612,7 +662,36 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 Path::new(""),
             )?;
         }
-        Cmd::Mcp { library, compact } => mcp::run(&library, compact)?,
+        Cmd::Mcp { library, compact } => mcp::run(library.as_deref(), compact)?,
+        Cmd::Connect { app } => {
+            let out = match app.as_deref() {
+                None => Places::of_this_mac().status(),
+                Some("claude") => ai_apps::connect(AiApp::Claude)?,
+                Some(_) => ai_apps::connect(AiApp::Chatgpt)?,
+            };
+            println!("{out}");
+        }
+        Cmd::Rules {
+            library,
+            no_added_blur,
+            min_long_edge,
+            inspect_first,
+            ask_style,
+        } => {
+            if !Library::is_library(&library) {
+                return Err(format!("No existing Argus Library at {}", library.display()).into());
+            }
+            let lib = Library::open(&library)?;
+            let mut rules = lib.rules()?;
+            rules.no_added_blur = no_added_blur.unwrap_or(rules.no_added_blur);
+            rules.inspect_first = inspect_first.unwrap_or(rules.inspect_first);
+            rules.ask_style = ask_style.unwrap_or(rules.ask_style);
+            if let Some(edge) = min_long_edge {
+                rules.min_long_edge = (edge > 0).then_some(edge);
+            }
+            lib.set_rules(&rules)?;
+            println!("{}", serde_json::to_string(&rules)?);
+        }
         Cmd::Edit {
             library,
             args,
@@ -795,6 +874,14 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// `key=value` with a numeric value.
+fn on_off(v: &str) -> Result<bool, String> {
+    match v {
+        "on" => Ok(true),
+        "off" => Ok(false),
+        _ => Err("on or off".into()),
+    }
+}
+
 fn parse_setting(kv: &str) -> Result<(&str, f64), Box<dyn std::error::Error>> {
     let (k, v) = kv
         .split_once('=')
@@ -1050,7 +1137,9 @@ fn denoise_time(
             width: cw,
             height: ch,
             rgb,
-            camera_to_srgb: pipeline::camera_to_srgb_matrix(raw.xyz_to_cam),
+            camera: raw.camera(),
+            thumb: Default::default(),
+            window: argus_engine::develop::WHOLE,
             orientation: raw.orientation,
             scale: 1.0,
             lens: Default::default(),

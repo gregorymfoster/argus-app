@@ -366,6 +366,45 @@ fn short_edge_megapixels_and_output_sharpening() {
     );
 }
 
+/// Lightroom's Long Edge is the delivered file's, so a cropped, straightened or rotated
+/// Photo exported at 200 px comes out 200 px on its long edge, not shrunk by the crop.
+#[test]
+fn a_cropped_photo_exports_at_the_size_asked() {
+    let l = library("Cropped");
+    let id = l.ids[0];
+    let out = l.tmp.path().join("Exports");
+    for (i, set) in [
+        json!({ "crop.w": 0.5, "crop.x": 0.25 }),
+        json!({ "crop.h": 0.4, "crop.y": 0.3 }),
+        json!({ "crop.w": 0.6, "crop.h": 0.7, "crop.angle": 8.0 }),
+        json!({ "crop.w": 0.5, "crop.turns": 1 }),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        // Every crop field each time, so one case doesn't carry into the next.
+        let mut all = json!({ "crop.x": 0.0, "crop.y": 0.0, "crop.w": 1.0, "crop.h": 1.0,
+            "crop.angle": 0.0, "crop.turns": 0 });
+        all.as_object_mut()
+            .unwrap()
+            .extend(set.as_object().unwrap().clone());
+        json1(
+            &l.tools,
+            "edit_recipe",
+            json!({ "photo_ids": [id], "set": all }),
+        );
+        let r = json1(
+            &l.tools,
+            "export_photos",
+            json!({ "photo_ids": [id], "folder": out.join(i.to_string()), "long_edge": 100 }),
+        );
+        assert_eq!(r["failed"], json!([]), "{r}");
+        let e = &r["exported"][0];
+        let (w, h) = (e["width"].as_u64().unwrap(), e["height"].as_u64().unwrap());
+        assert_eq!(w.max(h), 100, "crop {set}: exported {w}x{h}");
+    }
+}
+
 #[test]
 fn heic_is_named_heic_or_says_it_needs_a_mac() {
     let l = library("Heic");

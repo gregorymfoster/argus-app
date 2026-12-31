@@ -454,7 +454,7 @@ fn prune(v: &mut Value) {
 pub const YOURS: &str = "Yours";
 const YOURS_PREFIX: &str = "yours-";
 /// Where they live: the Library's settings table, so they move with the Library.
-const YOURS_KEY: &str = "presets.yours";
+pub(crate) const YOURS_KEY: &str = "presets.yours";
 
 /// Settings groups a Preset can hold. Spots and crop belong to one frame, so, as in
 /// Lightroom, a Preset leaves them out.
@@ -668,7 +668,7 @@ mod tests {
         let p = find("warm-film").unwrap();
         let full = apply(&base, p, 1.0).unwrap();
         assert_eq!(full.global.shadows, 42.0);
-        assert_eq!(full.global.temp, 14.0);
+        assert_eq!(full.global.temp, 8.0);
         let half = apply(&full, p, 0.5).unwrap();
         assert_eq!(half.global.shadows, 36.0);
         assert_eq!(half.global.curve.rgb[0], [0.0, 7.0]);

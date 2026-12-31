@@ -141,6 +141,10 @@ pub struct Adjust {
     /// Whiter teeth, 0..100 (found by the face detector).
     #[serde(skip_serializing_if = "is_zero")]
     pub teeth: f64,
+    /// The rendering these values were made for ([`crate::develop::Process`]): 1 for the one
+    /// before 2026-12-31, none for today's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub process: Option<u8>,
     /// Effects, Detail and Optics sliders ([`MORE_SLIDERS`], read with [`Adjust::more`]),
     /// and settings the renderer doesn't apply yet, kept verbatim.
     #[serde(flatten)]
@@ -561,6 +565,7 @@ impl Adjust {
         ] {
             *v += o;
         }
+        a.process = other.process.or(a.process);
         let mut bands = a.hsl.bands();
         for (b, o) in bands.iter_mut().zip(other.hsl.bands()) {
             b.hue += o.hue;
@@ -666,8 +671,179 @@ pub struct Local {
     /// Who made it: "ai" or "you" (the prototype's Actor).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// Photoshop's layer Opacity, 0..100: how much of the finished layer shows over what's
+    /// under it. Absent is 100. Amount scales the adjustment; Opacity fades the result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f64>,
+    /// How the layer's result combines with what's under it (GLOSSARY "Blend mode").
+    #[serde(default, skip_serializing_if = "Blend::is_normal")]
+    pub blend: Blend,
+    /// Turned off in Deep mode's Layers panel: kept in the Recipe, not rendered.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hidden: bool,
+    /// The name of the layer group it folds into in the Layers panel (GLOSSARY "Layer").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
     #[serde(flatten)]
     pub other: Map<String, Value>,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// Photoshop's blend modes for a layer, worked on the display-encoded image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Blend {
+    #[default]
+    Normal,
+    Multiply,
+    Screen,
+    Overlay,
+    SoftLight,
+    /// The layer's tones on the colours underneath (no colour shift from a curve).
+    Luminosity,
+    /// The layer's colour on the tones underneath.
+    Color,
+}
+
+impl Blend {
+    pub fn is_normal(&self) -> bool {
+        *self == Blend::Normal
+    }
+
+    pub const ALL: [Blend; 7] = [
+        Blend::Normal,
+        Blend::Multiply,
+        Blend::Screen,
+        Blend::Overlay,
+        Blend::SoftLight,
+        Blend::Luminosity,
+        Blend::Color,
+    ];
+
+    /// `top` (the layer's result) over `base` (what's under it), per pixel.
+    pub fn mix(self, base: [f32; 3], top: [f32; 3]) -> [f32; 3] {
+        fn each(b: [f32; 3], t: [f32; 3], f: impl Fn(f32, f32) -> f32) -> [f32; 3] {
+            [f(b[0], t[0]), f(b[1], t[1]), f(b[2], t[2])]
+        }
+        match self {
+            Blend::Normal => top,
+            Blend::Multiply => each(base, top, |b, t| b * t),
+            Blend::Screen => each(base, top, |b, t| 1.0 - (1.0 - b) * (1.0 - t)),
+            Blend::Overlay => each(base, top, |b, t| {
+                if b <= 0.5 {
+                    2.0 * b * t
+                } else {
+                    1.0 - 2.0 * (1.0 - b) * (1.0 - t)
+                }
+            }),
+            // The W3C compositing spec's soft light (Photoshop's, without its kinks).
+            Blend::SoftLight => each(base, top, |b, t| {
+                let b = b.clamp(0.0, 1.0);
+                if t <= 0.5 {
+                    b - (1.0 - 2.0 * t) * b * (1.0 - b)
+                } else {
+                    let d = if b <= 0.25 {
+                        ((16.0 * b - 12.0) * b + 4.0) * b
+                    } else {
+                        b.sqrt()
+                    };
+                    b + (2.0 * t - 1.0) * (d - b)
+                }
+            }),
+            Blend::Luminosity => set_lum(base, lum(top)),
+            Blend::Color => set_lum(top, lum(base)),
+        }
+    }
+}
+
+fn lum(c: [f32; 3]) -> f32 {
+    0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2]
+}
+
+/// The W3C compositing spec's SetLum with ClipColor: `c`'s hue and saturation at luma `l`.
+fn set_lum(c: [f32; 3], l: f32) -> [f32; 3] {
+    let d = l - lum(c);
+    let c = [c[0] + d, c[1] + d, c[2] + d];
+    let l = lum(c);
+    let (n, x) = (c[0].min(c[1]).min(c[2]), c[0].max(c[1]).max(c[2]));
+    c.map(|v| {
+        let mut v = v;
+        if n < 0.0 && l - n > 1e-6 {
+            v = l + (v - l) * l / (l - n);
+        }
+        if x > 1.0 && x - l > 1e-6 {
+            v = l + (v - l) * (1.0 - l) / (x - l);
+        }
+        v
+    })
+}
+
+impl Local {
+    /// Set one of this adjustment's settings: a slider by its global path (`exposure`,
+    /// `hsl.blue.sat`, `curve.rgb`), `amount` (0..200), `name`, or how it layers: `opacity`
+    /// (0..100), `blend`, `hidden` and `group` (empty ungroups).
+    pub fn set(&mut self, path: &str, value: &Value, relative: bool) -> Result<()> {
+        match (path, value) {
+            ("name", Value::String(n)) => self.name = n.clone(),
+            ("amount", Value::Number(n)) => {
+                let base = if relative {
+                    self.amount.unwrap_or(100.0)
+                } else {
+                    0.0
+                };
+                self.set_amount(base + n.as_f64().unwrap_or(0.0));
+            }
+            ("opacity", Value::Number(n)) => {
+                let base = if relative {
+                    self.opacity.unwrap_or(100.0)
+                } else {
+                    0.0
+                };
+                let o = base + n.as_f64().unwrap_or(f64::NAN);
+                if !(0.0..=100.0).contains(&o) {
+                    return Err(Error(format!("opacity {o} is outside 0..100")));
+                }
+                self.opacity = (o != 100.0).then_some(o);
+            }
+            ("blend", v) => {
+                self.blend = serde_json::from_value(v.clone())
+                    .map_err(|e| Error(format!("bad blend: {e}")))?;
+            }
+            ("hidden", Value::Bool(h)) => self.hidden = *h,
+            ("group", Value::String(g)) => {
+                self.group = Some(g.trim()).filter(|g| !g.is_empty()).map(Into::into);
+            }
+            ("name" | "amount" | "opacity" | "hidden" | "group", v) => {
+                return Err(Error(format!("{path} can't be {v}")));
+            }
+            _ => {
+                let mut tmp = Recipe {
+                    global: self.adjust.clone(),
+                    ..Default::default()
+                };
+                tmp.set_value(path, value, relative)?;
+                let adjust = std::mem::take(&mut tmp.global);
+                if path.starts_with("correction.") || tmp != Recipe::default() {
+                    return Err(Error(format!(
+                        "{path}: a local adjustment has sliders only, not the Correction, crop or Lens Blur"
+                    )));
+                }
+                self.adjust = adjust;
+            }
+        }
+        Ok(())
+    }
+
+    /// The Mask Amount as stored: clamped to 0..200, and absent at the default 100.
+    pub fn set_amount(&mut self, amount: f64) {
+        self.amount = Some(amount)
+            .filter(|v| v.is_finite())
+            .map(|v| v.clamp(0.0, 200.0))
+            .filter(|v| (v - 100.0).abs() > 1e-9);
+    }
 }
 
 /// Per-Photo baseline under the Look (prototype: `Correction`).
@@ -750,7 +926,7 @@ impl Recipe {
     /// or retouching.
     pub fn needs_masks(&self) -> bool {
         let g = &self.global;
-        !self.local.is_empty()
+        self.local.iter().any(|l| !l.hidden)
             || self.lens_blur.active()
             || self.correction.face != 0.0
             || g.skin > 0.0
@@ -766,6 +942,23 @@ impl Recipe {
                 "no local adjustment {id:?}; this Recipe has {ids:?}"
             ))
         })
+    }
+
+    /// The Spot with this id.
+    pub fn spot_mut(&mut self, id: &str) -> Result<&mut Spot> {
+        let ids: Vec<String> = self.spots.iter().map(|s| s.id.clone()).collect();
+        self.spots
+            .iter_mut()
+            .find(|s| s.id == id)
+            .ok_or_else(|| Error(format!("no Spot {id:?}; this Recipe has {ids:?}")))
+    }
+
+    /// Split a path that names one entry of a list by its id: `local.sky.exposure` is
+    /// `("local", "sky", "exposure")`. The one place that knows how entries are addressed.
+    fn entry(path: &str) -> Option<(&str, &str, &str)> {
+        let (kind, rest) = path.split_once('.')?;
+        let (id, field) = rest.split_once('.')?;
+        matches!(kind, "local" | "spots").then_some((kind, id, field))
     }
 
     /// Set one global slider by path, e.g. `exposure`, `temp` or `hsl.blue.sat`. Paths
@@ -869,8 +1062,15 @@ impl Recipe {
     /// Like [`Recipe::set`], but also takes the settings that aren't one number: a point
     /// curve (`curve.rgb`, `curve.red`, `curve.green`, `curve.blue` as `[[x, y], ...]` on
     /// 0..255, `[]` for straight) and the Point Color list (`pointColor`, see
-    /// [`PointColor`]). Those always replace.
+    /// [`PointColor`]). Those always replace. `local.<id>.<setting>` and
+    /// `spots.<id>.<field>` reach one entry of those lists ([`Recipe::entry`]).
     pub fn set_value(&mut self, path: &str, value: &Value, relative: bool) -> Result<()> {
+        if let Some((kind, id, field)) = Recipe::entry(path) {
+            return match kind {
+                "local" => self.local_mut(id)?.set(field, value, relative),
+                _ => self.spot_mut(id)?.set(field, value, relative),
+            };
+        }
         if let Some(v) = value.as_f64() {
             return self.set(path, v, relative);
         }
@@ -907,12 +1107,9 @@ impl Recipe {
             "pointColor" => {
                 g.point_color = serde_json::from_value(value.clone()).map_err(bad)?;
             }
-            // Lens corrections from the camera's data (crate::lens); "camera" is the default.
+            // Lens corrections from the camera's data (crate::lens); "off" is the default.
             "lensCorrections" => match value.as_str() {
-                Some("camera") => {
-                    g.other.remove(path);
-                }
-                Some(v @ ("on" | "off")) => {
+                Some(v @ ("camera" | "on" | "off")) => {
                     g.other.insert(path.into(), v.into());
                 }
                 _ => return Err(Error(format!("{path}: one of \"camera\", \"on\", \"off\""))),
@@ -1070,6 +1267,34 @@ pub const KNOWN_SLIDERS: &[&str] = &[
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn blend_modes_match_their_definitions() {
+        use super::Blend::*;
+        let (b, t) = ([0.2f32, 0.5, 0.8], [0.6f32, 0.6, 0.6]);
+        assert_eq!(Normal.mix(b, t), t);
+        let m = Multiply.mix(b, t);
+        assert!((m[0] - 0.12).abs() < 1e-6 && m.iter().zip(b).all(|(m, b)| *m <= b));
+        assert!(Screen.mix(b, t).iter().zip(b).all(|(s, b)| *s >= b));
+        // Gray at 0.5 is neutral for overlay's and soft light's top.
+        let g = [0.5f32; 3];
+        for mode in [Overlay, SoftLight] {
+            let out = mode.mix(b, g);
+            assert!(
+                out.iter().zip(b).all(|(o, b)| (o - b).abs() < 1e-6),
+                "{mode:?}"
+            );
+        }
+        // Luminosity keeps the base's hue order and takes the top's luma.
+        let l = Luminosity.mix(b, t);
+        assert!((super::lum(l) - 0.6).abs() < 1e-4 && l[0] < l[1] && l[1] < l[2]);
+        let c = Color.mix(t, b);
+        assert!((super::lum(c) - 0.6).abs() < 1e-4 && c[0] < c[2]);
+        for mode in Blend::ALL {
+            let v = serde_json::to_value(mode).unwrap();
+            assert_eq!(serde_json::from_value::<Blend>(v).unwrap(), mode);
+        }
+    }
+
     use super::*;
     use serde_json::json;
 

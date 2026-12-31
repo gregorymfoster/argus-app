@@ -27,9 +27,11 @@ sha2 = "0.11"
 # Drive v3 reports md5Checksum, so a Google Drive backup checks each upload against it (ADR 0020).
 md5 = { package = "md-5", version = "0.11" }
 base64 = "0.23"
+# Adds Argus to ~/.codex/config.toml without losing the person's comments and layout.
+toml_edit = "0.22"
 libc = "0.2"
 jpeg-encoder = { version = "0.7.1", features = ["simd"] }
-image = { version = "0.25.10", default-features = false, features = ["jpeg", "tiff"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "tiff", "png"] }
 tract-onnx = "0.23"
 ab_glyph = "0.2"
 

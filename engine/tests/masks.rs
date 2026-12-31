@@ -15,6 +15,8 @@ const PEOPLE: &str = "../fixtures/bench/cull/2024-08-10/photos/DSC05579.jpg";
 const PORTRAIT: &str = "../fixtures/bench/cull/2023-05-20/photos/DSC01103.jpg";
 /// A couple on a lawn under a big sky.
 const FIELD: &str = "../fixtures/bench/cull/2024-08-10/photos/DSC05617.jpg";
+/// Three people on a porch, the sky behind them blown out to white.
+const PORCH: &str = "../fixtures/bench/edit/greg/2024-04-21_DSC04114.jpg";
 
 fn load(p: &str) -> RgbImage {
     let img = image::open(Path::new(env!("CARGO_MANIFEST_DIR")).join(p))
@@ -96,6 +98,87 @@ fn a_masks_amount_scales_its_whole_adjustment() {
     );
 }
 
+/// Mean RGB over a box given as fractions of the image.
+fn rgb(img: &RgbImage, x0: f32, y0: f32, x1: f32, y1: f32) -> [f64; 3] {
+    let (w, h) = (img.width as f32, img.height as f32);
+    let (mut s, mut n) = ([0f64; 3], 0f64);
+    for y in (y0 * h) as usize..(y1 * h) as usize {
+        for x in (x0 * w) as usize..(x1 * w) as usize {
+            let p = &img.data[(y * img.width + x) * 3..];
+            for c in 0..3 {
+                s[c] += p[c] as f64;
+            }
+            n += 1.0;
+        }
+    }
+    s.map(|v| v / n)
+}
+
+#[test]
+fn layers_hide_fade_and_blend_like_photoshop() {
+    let img = ramp();
+    let base = develop_rgb8_with(&img, &Recipe::default(), None);
+    // Two masks, so the full-plane path runs as well as the simple-radial one.
+    let masks = [
+        json!({ "kind": "radial", "x": 0.5, "y": 0.5, "rx": 0.3, "ry": 0.3 }),
+        json!({ "kind": "radial", "x": 0.5, "y": 0.5, "rx": 0.3, "ry": 0.3, "invert": true,
+            "components": [{ "op": "add", "kind": "linear", "from": { "x": 0.0, "y": 0.0 }, "to": { "x": 0.01, "y": 0.0 } }] }),
+    ];
+    for mask in masks {
+        let with = |extra: Value| {
+            let mut l = json!({ "id": "l", "mask": mask.clone(), "adjust": { "exposure": 0.7, "saturation": 90 } });
+            for (k, v) in extra.as_object().unwrap() {
+                l[k] = v.clone();
+            }
+            develop_rgb8_with(&img, &recipe(json!({ "local": [l] })), None)
+        };
+        let inside = |m: &Value| {
+            if m.get("invert").is_some() {
+                (0.02, 0.02, 0.12, 0.12)
+            } else {
+                (0.45, 0.45, 0.55, 0.55)
+            }
+        };
+        let (x0, y0, x1, y1) = inside(&mask);
+        let b = luma(&base, x0, y0, x1, y1);
+        let full = luma(&with(json!({})), x0, y0, x1, y1);
+        let hidden = with(json!({ "hidden": true }));
+        assert_eq!(hidden.data, base.data, "a hidden layer renders nothing");
+        let half = luma(&with(json!({ "opacity": 50 })), x0, y0, x1, y1);
+        assert!(b < half && half < full, "opacity fades: {b} {half} {full}");
+        assert!(
+            ((half - b) - (full - half)).abs() < 3.0,
+            "50% is about halfway"
+        );
+        // Luminosity: the layer's brightness, the colours underneath.
+        let lum = with(json!({ "blend": "luminosity" }));
+        assert!(
+            (luma(&lum, x0, y0, x1, y1) - full).abs() < 6.0,
+            "keeps the tone move"
+        );
+        let sat = |c: [f64; 3]| {
+            let (mx, mn) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
+            (mx - mn) / mx.max(1.0)
+        };
+        let (s_base, s_full, s_lum) = (
+            sat(rgb(&base, x0, y0, x1, y1)),
+            sat(rgb(&with(json!({})), x0, y0, x1, y1)),
+            sat(rgb(&lum, x0, y0, x1, y1)),
+        );
+        assert!(
+            s_full > s_base + 0.02,
+            "the layer adds saturation: {s_base} {s_full}"
+        );
+        assert!(
+            (s_lum - s_base).abs() < (s_full - s_base) / 2.0,
+            "luminosity drops it: {s_lum}"
+        );
+        // Multiply only darkens, screen only lightens.
+        assert!(luma(&with(json!({ "blend": "multiply" })), x0, y0, x1, y1) <= b + 0.5);
+        assert!(luma(&with(json!({ "blend": "screen" })), x0, y0, x1, y1) >= full - 0.5);
+    }
+}
+
 #[test]
 fn range_masks_combine_with_others_in_a_render() {
     let img = ramp();
@@ -158,6 +241,12 @@ fn analysis_finds_the_faces_and_the_sky() {
         "sky on top, lawn below"
     );
     assert!(field.faces.len() >= 2);
+
+    // The model alone finds 0.03 of it, in tatters (2026-12-31).
+    let porch = Analysis::of(&load(PORCH)).unwrap();
+    let torn = porch.sky.iter().filter(|v| **v > 0.1 && **v < 0.9).count();
+    assert!(mean(&porch.sky) > 0.18, "sky {}", mean(&porch.sky));
+    assert!(torn * 50 < porch.sky.len(), "{torn} cells in doubt");
 }
 
 #[test]
@@ -416,4 +505,425 @@ fn simple_radials_match_full_plane_for_overlaps_and_edges() {
         l["mask"]["components"] = json!([copy]);
     }
     assert_eq!(fast, render(&layers));
+}
+
+#[test]
+fn layer_stats_measures_each_layer_under_its_mask() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("card");
+    std::fs::create_dir_all(&src).unwrap();
+    image::RgbImage::from_fn(300, 200, |x, _| {
+        let v = (60 + x / 3) as u8;
+        image::Rgb([v, v, v])
+    })
+    .save(src.join("DSC00001.jpg"))
+    .unwrap();
+    let tools = Tools::new(tmp.path().join("Argus.library"));
+    tools
+        .call("import_folder", json!({ "folder": src }))
+        .unwrap();
+    let call = |name: &str, a: Value| {
+        part_json(
+            &tools
+                .call(name, a)
+                .unwrap_or_else(|e| panic!("{name}: {e}"))[0],
+        )
+        .clone()
+    };
+    let radial =
+        json!({ "kind": "radial", "x": 0.5, "y": 0.5, "rx": 0.2, "ry": 0.2, "feather": 0.2 });
+    call(
+        "add_mask",
+        json!({ "photo_ids": [1], "mask": radial, "adjust": { "exposure": 1.0, "temp": 30 } }),
+    );
+    call(
+        "add_mask",
+        json!({ "photo_ids": [1], "mask": { "kind": "linear", "from": { "x": 0, "y": 0 }, "to": { "x": 0, "y": 0.3 } }, "adjust": { "exposure": -1.0 } }),
+    );
+    let recipe = call("read_recipe", json!({ "photo_id": 1 }));
+    let top = recipe["recipe"]["local"][1]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    call(
+        "edit_mask",
+        json!({ "photo_id": 1, "local_id": top, "hidden": true }),
+    );
+
+    let s = call("layer_stats", json!({ "photo_id": 1 }));
+    let layers = s["layers"].as_array().unwrap();
+    assert_eq!(layers.len(), 2);
+    assert_eq!(
+        layers[0]["hidden"], true,
+        "top of the stack first, hidden not measured"
+    );
+    let l = &layers[1];
+    let cover = l["covers_pct"].as_f64().unwrap();
+    assert!(cover > 3.0 && cover < 30.0, "the radial covers {cover}%");
+    let (b, a) = (&l["before"], &l["after"]);
+    assert!(
+        a["lightness"].as_f64().unwrap() > b["lightness"].as_f64().unwrap() + 10.0,
+        "brighter under its Mask: {l}"
+    );
+    assert!(
+        a["warmth"].as_f64().unwrap() > b["warmth"].as_f64().unwrap(),
+        "warmer under its Mask: {l}"
+    );
+    let f = &s["frame"];
+    assert!(
+        f["after"]["lightness"].as_f64().unwrap() - f["before"]["lightness"].as_f64().unwrap()
+            < a["lightness"].as_f64().unwrap() - b["lightness"].as_f64().unwrap(),
+        "the whole frame moves less than the Layer"
+    );
+}
+
+#[test]
+fn match_layer_carries_a_layer_so_it_lands_the_same() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("card");
+    std::fs::create_dir_all(&src).unwrap();
+    // The same scene, the second frame darker and cooler, as light changes through a Shoot.
+    for (name, v, blue) in [("DSC00001.jpg", 150u8, 0u8), ("DSC00002.jpg", 90, 10)] {
+        image::RgbImage::from_fn(300, 200, |x, _| {
+            let g = v.saturating_add((x / 20) as u8);
+            image::Rgb([g, g, g.saturating_add(blue)])
+        })
+        .save(src.join(name))
+        .unwrap();
+    }
+    let tools = Tools::new(tmp.path().join("Argus.library"));
+    tools
+        .call("import_folder", json!({ "folder": src }))
+        .unwrap();
+    let call = |name: &str, a: Value| {
+        part_json(
+            &tools
+                .call(name, a)
+                .unwrap_or_else(|e| panic!("{name}: {e}"))[0],
+        )
+        .clone()
+    };
+    // Import order isn't file order: the Layer starts on the brighter frame.
+    let light = |id: u64| {
+        call("layer_stats", json!({ "photo_id": id }))["frame"]["before"]["lightness"]
+            .as_f64()
+            .unwrap()
+    };
+    let (bright, dark) = if light(1) > light(2) { (1, 2) } else { (2, 1) };
+    let added = call(
+        "add_mask",
+        json!({ "photo_ids": [bright], "mask": { "kind": "radial", "x": 0.5, "y": 0.5, "rx": 0.25, "ry": 0.25 }, "adjust": { "exposure": 0.5, "temp": 10 } }),
+    );
+    let local = added["photos"][bright.to_string()]["local_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let after = |id: u64| {
+        let s = call("layer_stats", json!({ "photo_id": id, "long_edge": 256 }));
+        s["layers"][0]["after"].clone()
+    };
+    let goal = after(bright);
+
+    let dry = call(
+        "match_layer",
+        json!({ "from_photo": bright, "local_id": local, "photo_ids": [dark], "dry_run": true }),
+    );
+    assert!(
+        dry["recipes"][dark.to_string()]["local"][0]["adjust"]["exposure"]
+            .as_f64()
+            .unwrap()
+            > 1.0
+    );
+    assert!(
+        call("layer_stats", json!({ "photo_id": dark }))["layers"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "a dry run saves nothing"
+    );
+    let m = call(
+        "match_layer",
+        json!({ "from_photo": bright, "local_id": local, "photo_ids": [dark] }),
+    );
+    let set = &m["photos"][dark.to_string()];
+    assert!(
+        set["exposure"].as_f64().unwrap() > 1.0,
+        "the darker frame needs more Exposure: {m}"
+    );
+    assert!(
+        set["temp"].as_f64().unwrap() > 10.0,
+        "the cooler frame needs more warmth: {m}"
+    );
+    let got = after(dark);
+    for k in ["lightness", "warmth"] {
+        let (g, w) = (got[k].as_f64().unwrap(), goal[k].as_f64().unwrap());
+        assert!(
+            (g - w).abs() < 2.0,
+            "{k} lands within 2 of the source: {g} vs {w}"
+        );
+    }
+}
+
+/// A grey backdrop with a red disc on the left and a blue square on the right.
+fn objects() -> (Vec<f32>, Vec<f32>, usize, usize) {
+    let (w, h) = (320usize, 200usize);
+    let mut rgb = vec![0f32; w * h * 3];
+    for y in 0..h {
+        for x in 0..w {
+            let n = (((x * 7919 + y * 104_729) % 7) as f32 - 3.0) * 0.004;
+            let disc = (x as f32 - 90.0).hypot(y as f32 - 100.0) < 45.0;
+            let square = (200..280).contains(&x) && (60..140).contains(&y);
+            let c = if disc {
+                [0.8, 0.15, 0.1]
+            } else if square {
+                [0.1, 0.2, 0.8]
+            } else {
+                [0.5, 0.5, 0.5]
+            };
+            for k in 0..3 {
+                rgb[(y * w + x) * 3 + k] = c[k] + n;
+            }
+        }
+    }
+    let guide = rgb
+        .chunks(3)
+        .map(|p| 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2])
+        .collect();
+    (rgb, guide, w, h)
+}
+
+fn mean_in(p: &[f32], w: usize, x0: usize, y0: usize, x1: usize, y1: usize) -> f32 {
+    let mut s = 0.0;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            s += p[y * w + x];
+        }
+    }
+    s / ((x1 - x0) * (y1 - y0)) as f32
+}
+
+#[test]
+fn select_finds_what_was_clicked_or_boxed() {
+    use argus_engine::masks::{Canvas, Mask};
+    let (rgb, guide, w, h) = objects();
+    let canvas = Canvas {
+        width: w,
+        height: h,
+        guide: &guide,
+        rgb: Some(&rgb),
+        analysis: None,
+    };
+    let plane = |m: Value| {
+        canvas
+            .plane(&serde_json::from_value::<Mask>(m).unwrap())
+            .unwrap()
+    };
+    let disc = (75, 85, 105, 115);
+    let square = (215, 75, 265, 125);
+    let back = (5, 5, 40, 40);
+    let at = |p: &[f32], r: (usize, usize, usize, usize)| mean_in(p, w, r.0, r.1, r.2, r.3);
+
+    let click = plane(json!({ "kind": "select", "points": [{ "x": 90.0 / 320.0, "y": 0.5 }] }));
+    assert!(
+        at(&click, disc) > 0.9,
+        "the clicked disc: {}",
+        at(&click, disc)
+    );
+    assert!(
+        at(&click, square) < 0.1 && at(&click, back) < 0.1,
+        "nothing else"
+    );
+
+    let boxed = plane(
+        json!({ "kind": "select", "box": { "x0": 0.58, "y0": 0.22, "x1": 0.92, "y1": 0.78 } }),
+    );
+    assert!(
+        at(&boxed, square) > 0.9,
+        "the boxed square: {}",
+        at(&boxed, square)
+    );
+    assert!(at(&boxed, disc) < 0.05, "outside the box is never selected");
+
+    // Both objects, then the square taken back out with a minus click.
+    let both = plane(
+        json!({ "kind": "select", "points": [{ "x": 0.28, "y": 0.5 }, { "x": 0.75, "y": 0.5 }] }),
+    );
+    assert!(at(&both, disc) > 0.9 && at(&both, square) > 0.9);
+    let less = plane(
+        json!({ "kind": "select", "points": [{ "x": 0.28, "y": 0.5 }, { "x": 0.75, "y": 0.5, "keep": false }] }),
+    );
+    assert!(at(&less, disc) > 0.9 && at(&less, square) < 0.1);
+
+    assert!(argus_engine::masks::select::from_words("the bride").is_ok());
+    let err = argus_engine::masks::select::from_words("the red bicycle").unwrap_err();
+    assert!(err.0.contains("sharper selection"), "{}", err.0);
+}
+
+#[test]
+fn a_select_layer_changes_the_render_under_what_was_clicked() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("card");
+    std::fs::create_dir_all(&src).unwrap();
+    let (rgb, _, w, h) = objects();
+    image::RgbImage::from_fn(w as u32, h as u32, |x, y| {
+        let i = (y as usize * w + x as usize) * 3;
+        image::Rgb([0, 1, 2].map(|k| (rgb[i + k].clamp(0.0, 1.0) * 255.0) as u8))
+    })
+    .save(src.join("DSC00001.jpg"))
+    .unwrap();
+    let tools = Tools::new(tmp.path().join("Argus.library"));
+    tools
+        .call("import_folder", json!({ "folder": src }))
+        .unwrap();
+    let render = || {
+        let out = tools
+            .call("render_photo", json!({ "photo_id": 1, "long_edge": 320 }))
+            .unwrap();
+        let jpeg = out
+            .iter()
+            .find_map(|p| match p {
+                Part::Jpeg(b) => Some(b.clone()),
+                _ => None,
+            })
+            .unwrap();
+        let img = image::load_from_memory(&jpeg).unwrap().to_rgb8();
+        let luma: Vec<f32> = img
+            .pixels()
+            .map(|p| (p[0] as f32 + p[1] as f32 + p[2] as f32) / 3.0)
+            .collect();
+        (luma, img.width() as usize)
+    };
+    let (before, bw) = render();
+    tools
+        .call(
+            "add_mask",
+            json!({ "photo_ids": [1], "mask": { "kind": "select", "points": [{ "x": 90.0 / 320.0, "y": 0.5 }] }, "adjust": { "exposure": 1.0 } }),
+        )
+        .unwrap();
+    let (after, _) = render();
+    let disc = mean_in(&after, bw, 75, 85, 105, 115) - mean_in(&before, bw, 75, 85, 105, 115);
+    let square = mean_in(&after, bw, 215, 75, 265, 125) - mean_in(&before, bw, 215, 75, 265, 125);
+    assert!(disc > 20.0, "the clicked disc got brighter: {disc}");
+    assert!(square.abs() < 4.0, "the square stayed: {square}");
+}
+
+/// SAM, when it is in the models folder (ARGUS_MODELS): a click on the front person's face
+/// takes that person and not the one behind, a box around him does the same, and a second
+/// click on the stand-in's weak spot (his shirt) is inside too.
+#[test]
+fn sam_selects_the_person_clicked_on_a_real_photo() {
+    use argus_engine::masks::{sam, Canvas, Mask};
+    if !sam::available() {
+        eprintln!("skipped: needs SAM 2.1 in ARGUS_MODELS");
+        return;
+    }
+    let img = image::open(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../fixtures/bench/cull/2024-08-10/photos/DSC05579.jpg"
+    ))
+    .unwrap()
+    .resize(768, 768, image::imageops::FilterType::Triangle)
+    .to_rgb8();
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    let rgb: Vec<f32> = img.into_raw().iter().map(|&v| v as f32 / 255.0).collect();
+    let guide: Vec<f32> = rgb
+        .chunks(3)
+        .map(|p| 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2])
+        .collect();
+    let canvas = Canvas {
+        width: w,
+        height: h,
+        guide: &guide,
+        rgb: Some(&rgb),
+        analysis: None,
+    };
+    let mean = |p: &[f32], x0: f64, y0: f64, x1: f64, y1: f64| {
+        let (x0, x1) = ((x0 * w as f64) as usize, (x1 * w as f64) as usize);
+        let (y0, y1) = ((y0 * h as f64) as usize, (y1 * h as f64) as usize);
+        mean_in(p, w, x0, y0, x1, y1)
+    };
+    let front_face = (0.5, 0.3, 0.65, 0.6);
+    let back_face = (0.2, 0.35, 0.3, 0.55);
+    for m in [
+        json!({"kind":"select","points":[{"x":0.56,"y":0.6}]}),
+        json!({"kind":"select","box":{"x0":0.36,"y0":0.05,"x1":0.85,"y1":1.0}}),
+    ] {
+        let p = canvas
+            .plane(&serde_json::from_value::<Mask>(m.clone()).unwrap())
+            .unwrap();
+        let (a, b, c, d) = front_face;
+        let (e, f, g, i) = back_face;
+        let (front, back) = (mean(&p, a, b, c, d), mean(&p, e, f, g, i));
+        assert!(
+            front > 0.85 && back < 0.1,
+            "{m}: front {front:.2}, back {back:.2}"
+        );
+    }
+}
+
+/// OWLv2 and SAM, when both are in the models folder: CLIP's tokens match the reference
+/// tokenizer, "glasses" finds the man in the back's glasses and not the front man's face,
+/// and words for something absent give an empty Mask.
+#[test]
+fn words_find_what_was_named_on_a_real_photo() {
+    use argus_engine::masks::{owl, sam, Canvas, Mask};
+    if !(owl::available() && sam::available()) {
+        eprintln!("skipped: needs OWLv2 and SAM 2.1 in ARGUS_MODELS");
+        return;
+    }
+    let d = argus_engine::meaning::dir();
+    let bpe = owl::Bpe::new(
+        &std::fs::read_to_string(d.join(owl::VOCAB_FILE)).unwrap(),
+        &std::fs::read_to_string(d.join(owl::MERGES_FILE)).unwrap(),
+    )
+    .unwrap();
+    // From the reference (Python port of CLIP's tokenizer, 2026-12-31).
+    let (ids, mask) = bpe.encode("a photo of a cat");
+    assert_eq!(
+        ids,
+        [49406, 320, 1125, 539, 320, 2368, 49407, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    );
+    assert_eq!(mask.iter().sum::<i64>(), 7);
+
+    let img = image::open(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../fixtures/bench/cull/2024-08-10/photos/DSC05579.jpg"
+    ))
+    .unwrap()
+    .resize(768, 768, image::imageops::FilterType::Triangle)
+    .to_rgb8();
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    let rgb: Vec<f32> = img.into_raw().iter().map(|&v| v as f32 / 255.0).collect();
+    let guide: Vec<f32> = rgb
+        .chunks(3)
+        .map(|p| 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2])
+        .collect();
+    let canvas = Canvas {
+        width: w,
+        height: h,
+        guide: &guide,
+        rgb: Some(&rgb),
+        analysis: None,
+    };
+    let at = |p: &[f32], x0: f64, y0: f64, x1: f64, y1: f64| {
+        let (x0, x1) = ((x0 * w as f64) as usize, (x1 * w as f64) as usize);
+        let (y0, y1) = ((y0 * h as f64) as usize, (y1 * h as f64) as usize);
+        mean_in(p, w, x0, y0, x1, y1)
+    };
+    let plane = |text: &str| {
+        canvas
+            .plane(&serde_json::from_value::<Mask>(json!({"kind":"words","text":text})).unwrap())
+            .unwrap()
+    };
+    let glasses = plane("glasses");
+    let (on, off) = (
+        at(&glasses, 0.22, 0.58, 0.36, 0.66),
+        at(&glasses, 0.5, 0.3, 0.65, 0.6),
+    );
+    assert!(
+        on > 0.3 && off < 0.05,
+        "glasses: on {on:.2}, front face {off:.2}"
+    );
+    let dog = plane("a dog");
+    assert!(dog.iter().all(|&v| v < 0.01), "nothing for a dog");
 }

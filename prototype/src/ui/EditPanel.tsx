@@ -102,7 +102,8 @@ export function EditPanel({ photo: p, recipe, look, versions, shown, onShown, on
   // Keep the controls steady while the person edits. Collapse on return
   // to a saved frame. Tab and R still reveal the active Suggestions.
   const [startOpen] = useState(() => !p.edit && !versions && !edited);
-  const showHelpers = showingTake || (helpers ?? startOpen);
+  // A fresh frame always shows them, with no fold row; only an edited frame folds them (Greg, 2026-12-30).
+  const showHelpers = showingTake || startOpen || (helpers ?? false);
   const fixes = FIXES.filter(f => hasFix(recipe,f)).length;
   const toggleFix = (f: Preset) => (hasFix(recipe, f) ? set(removePreset(recipe, f), `Removed ${f.name}`) : set(applyPreset(recipe, f), f.name));
 
@@ -194,12 +195,12 @@ export function EditPanel({ photo: p, recipe, look, versions, shown, onShown, on
         <span className="grow" />
         <span className="mono dev-note">{edited ? `edited${versions ? ` · v${versions}` : ''}` : 'as shot'}</span>
       </div>
-      {!showingTake && (
+      {!showingTake && !startOpen && (
         <button type="button" className="dev-section-toggle edit-helpers" aria-expanded={showHelpers}
           onClick={() => onHelpers(!showHelpers)} data-testid="edit-helpers">
           <ChevronDown size={12} className={showHelpers ? '' : '-rotate-90'} />
-          Suggestions and quick fixes
-          {fixes > 0 && <span className="mono dev-note">{fixes} applied</span>}
+          <span className="grow trunc">Suggestions and quick fixes</span>
+          {fixes > 0 && <span className="mono dev-note nowrap">{fixes} applied</span>}
         </button>
       )}
       {showHelpers && <>

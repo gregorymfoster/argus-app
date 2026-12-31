@@ -27,15 +27,17 @@ import { sortToString } from '../domain/sort';
 import { go } from '../router';
 import { PhotoView } from '../ui/PhotoView';
 import { eta } from '../ui/Progress';
-import { FlagButtons, VerdictChip } from '../ui/Flags';
+import { FlagButtons, useTileStamp, VerdictChip } from '../ui/Flags';
 import { Tick } from '../ui/motion';
 import { EmptyState } from '../ui/Empty';
 import { STAR_KEYS, Stars } from '../ui/Stars';
 import { ModeSwitch } from '../ui/ViewBar';
 import { SortMenu, toggleKeepers, toggleStars, useSort } from '../ui/Sort';
-import { sortPhotos } from '../domain/sort';
+import { sortBy, sortPhotos } from '../domain/sort';
 import { aiName } from '../data/live';
 import { ESC_OUTSIDE_DIALOGS, Kbd, MenuKeys, Seg, Tip, VERDICT_KEYS, VERDICT_HOTKEYS } from '../ui/kit';
+import { HandToAi } from '../ui/HandToAi';
+import { picksOf } from '../data/modes';
 import { askSettings, hasCopiedSettings, lastGroups, pasteClip, pasteSettings, useSettingsKeys } from '../ui/PasteSettings';
 import { rotatePhotos, useRotateKeys } from '../ui/rotate';
 import { askAuto, openApply } from '../ui/ApplyEdit';
@@ -61,6 +63,7 @@ interface TileProps {
   p: Photo;
   /** Arrived with the latest batch of an Import: its place in that batch, for a staggered pop-in. */
   arrive?: number;
+  multi: boolean;
   v: Verdict | null;
   you: boolean;
   stars: { stars: number; you: boolean };
@@ -174,40 +177,46 @@ function GridEmpty({ library, shoot, hidden, filter, stars, showAll }: { library
     );
   const what = { all: 'Photos', pick: 'Picks', reject: 'Rejects', unflagged: 'Unflagged Photos', best: 'Best Photos' }[filter];
   return (
-    <EmptyState art="tray" title={stars ? `No ${what} with ${stars}★ or more` : `No ${what} yet`} testId="grid-empty">
-      {/* Say the Shoot isn't empty: a filter left on reads as "nothing imported" (Greg, 2026-11-27). */}
-      <span data-testid="empty-hidden">
-        {hidden.toLocaleString()} {hidden === 1 ? 'Photo is' : 'Photos are'} hidden by the filter.{filter === 'pick' && !stars ? ' Z picks the Photo under the cursor.' : ''}
-      </span>
+    <EmptyState
+      title={<span data-testid="empty-hidden">{hidden.toLocaleString()} {hidden === 1 ? 'Photo is' : 'Photos are'} hidden by the filter</span>}
+      testId="grid-empty"
+    >
+      {stars ? `No ${what} with ${stars}★ or more.` : filter === 'pick' ? 'No Picks yet. Z picks the Photo under the cursor.' : `No ${what} yet.`}
       {all}
     </EmptyState>
   );
 }
 
-/**
- * The Photos the latest Import batch just added, in order (docs/design.md: imported Photos pop into
- * the grid). Only while an Import fills the open Shoot, so switching Shoots never animates.
- */
+/** Stagger only the first visible batch. Drop the map once it settles so scrolling
+ * or changing the grid size can't replay an entrance. */
 function useArrivals(imported: number, importing: boolean) {
-  const last = useRef({ n: imported, importing });
-  const map = useMemo(() => {
-    const prev = last.current;
-    if (!(importing || prev.importing) || imported <= prev.n) return null;
-    return new Map(PHOTOS.slice(prev.n, imported).map((p, i) => [p.id, i]));
+  const last = useRef(imported);
+  const started = useRef(false);
+  const [arrivals, setArrivals] = useState<Map<string, number> | null>(null);
+  useEffect(() => {
+    if (!importing) started.current = false;
+    else if (!started.current && imported > last.current) {
+      started.current = true;
+      setArrivals(new Map(PHOTOS.slice(last.current, Math.min(imported, last.current + 40)).map((p, i) => [p.id, i])));
+    }
+    last.current = imported;
   }, [imported, importing]);
   useEffect(() => {
-    last.current = { n: imported, importing };
-  }, [imported, importing]);
-  return map;
+    if (!arrivals) return;
+    const timeout = window.setTimeout(() => setArrivals(null), 220);
+    return () => clearTimeout(timeout);
+  }, [arrivals]);
+  return arrivals;
 }
 
-const Tile = memo(function Tile({ p, arrive, v, you, stars, best, round, hero, takes, ai, eyes, damaged, inDrive, onStars, selected, current, stackSize, expanded, stackPos, stackFirst, stackLast, stackCover, culling, onToggleStack, onClick, onSet, menu, small }: TileProps) {
+const Tile = memo(function Tile({ p, arrive, multi, v, you, stars, best, round, hero, takes, ai, eyes, damaged, inDrive, onStars, selected, current, stackSize, expanded, stackPos, stackFirst, stackLast, stackCover, culling, onToggleStack, onClick, onSet, menu, small }: TileProps) {
   const stk = stackSize > 1 ? ['stk', expanded ? 'stk-open' : 'stk-shut', stackCover && 'stk-cover', stackFirst && 'stk-first', stackLast && 'stk-last'] : [];
+  const tile = useTileStamp(v, !!you && !multi);
   const cls = ['tile', arrive != null && 'arrive', hero && 'hero', selected && 'sel', current && 'cur', v === 'reject' && 'faded', ...stk].filter(Boolean).join(' ');
   return (
     <ContextMenu>
       <ContextMenuTrigger asChild>
-        <figure className={cls} style={arrive != null ? ({ '--i': Math.min(arrive, 24) } as CSSProperties) : undefined} onClick={onClick} onDoubleClick={() => go({ name: 'loupe', id: p.id })} data-testid={`tile-${p.id}`} data-verdict={v ?? ''}>
+        <figure ref={tile} className={cls} style={arrive != null ? ({ '--i': Math.min(arrive, 24) } as CSSProperties) : undefined} onClick={onClick} onDoubleClick={() => go({ name: 'loupe', id: p.id })} data-testid={`tile-${p.id}`} data-verdict={v ?? ''} data-mark={you && !multi ? v : undefined}>
           <div className="ph">
             <PhotoView photo={p} size={small ? 'tile' : 'thumb'} edits style={{ width: '100%', height: '100%', borderRadius: 0 }} />
             <VerdictChip v={v} you={you} />
@@ -336,7 +345,7 @@ function TileMenuItems({ p, stars, onStars, onSet, menu: menuOf }: Pick<TileProp
         <span style={{ width: 13 }} /> Sync settings to {menu.others ? `${menu.others} selected` : 'selection'}… <MenuKeys keys={['⌘', '⇧', 'S']} />
       </ContextMenuItem>
       <ContextMenuItem onSelect={menu.onCompare} disabled={menu.others === 0 && !p.stackId}>
-        <Columns2 size={13} /> {menu.others === 0 && p.stackId ? 'Compare the Stack' : 'Compare with selection'} <MenuKeys keys={['C']} />
+        <Columns2 size={13} /> {menu.others === 0 && p.stackId ? 'Stack side by side' : 'Side by side with selection'} <MenuKeys keys={['C']} />
       </ContextMenuItem>
       {menu.stack.any && (
         <>
@@ -479,7 +488,7 @@ export function CullScreen({ onExport, onCull }: { onExport: (ids?: string[]) =>
       return filter === 'all' || (verdictOf(state, p.id) ?? 'unflagged') === filter;
     });
     // The star filter shows every frame of a Stack, so they sort one by one then.
-    return sortPhotos(shown, sort, facts, !minStars && !minRound);
+    return sortPhotos(shown, sort, facts, sort.key !== 'keepers' && !minStars && !minRound);
   }, [all, bestPhotos, cover, expanded, filter, minStars, minRound, state, aiFilter, takes, aiStatus, sort, keepers.version]);
   // Rounds reached so far, from 2 up, with how many Photos got at least that far.
   const rounds = useMemo(() => {
@@ -833,7 +842,7 @@ export function CullScreen({ onExport, onCull }: { onExport: (ids?: string[]) =>
           <span className="vsep" />
           <h1 title={SHOOT.name}>{SHOOT.name}</h1>
           <FoundLine />
-          {draft.length > 0 && <Button variant="outline" size="sm" data-testid="review-assistant" onClick={() => reviewEdits(draft)}>Review {draft.length} assistant edit{draft.length === 1 ? '' : 's'}</Button>}
+          {draft.length > 0 && <Button variant="outline" size="sm" data-testid="review-assistant" title="Review the latest assistant edits without changing your selection" onClick={() => reviewEdits(draft)}>Review {draft.length} changed {draft.length === 1 ? 'Photo' : 'Photos'}</Button>}
           {state.importing && <ImportProgress />}
           <span className="grow" />
           <Seg
@@ -946,13 +955,21 @@ export function CullScreen({ onExport, onCull }: { onExport: (ids?: string[]) =>
             </Button>
           </Tip>
           )}
+          {!inCollection() && <HandToAi picks={picksOf(state).map((p) => p.id)} all={all.map((p) => p.id)} selected={sel.size > 1 ? [...sel] : []} />}
         </header>
         {!culled && !state.culling && all.length > 0 && !inCollection() && <CullHint onCull={onCull} />}
         {culled && !state.culling && counts.pick === 0 && !inCollection() && (
           <NextStep
             shootId={String(SHOOT.id)}
             rejects={counts.reject}
-            fourUp={all.filter((p) => starsOf(state, p.id).stars >= 4 && verdictOf(state, p.id) !== 'reject').map((p) => p.id)}
+            onKeepers={() => {
+              setFilter('all');
+              setMinStars(0);
+              setMinRound(0);
+              setAiFilter('any');
+              setExpanded(new Set(Object.keys(cover)));
+              changeSort(sortBy('keepers'));
+            }}
             best={bestPhotos.map((p) => p.id)}
             onPick={(ids) => setVerdict(ids, 'pick')}
             onReview={() => {
@@ -993,6 +1010,7 @@ export function CullScreen({ onExport, onCull }: { onExport: (ids?: string[]) =>
                 key={p.id}
                 p={p}
                 arrive={arrived?.get(p.id)}
+                multi={sel.size > 1}
                 v={verdictOf(state, p.id)}
                 you={p.id in state.overrides}
                 stars={starsOf(state, p.id)}
@@ -1018,7 +1036,7 @@ export function CullScreen({ onExport, onCull }: { onExport: (ids?: string[]) =>
             )}
           />
         )}
-        <div ref={gridRef} className={`scroll grid-v ${dense ? 'dense' : ''} tiles-${tileInfo}`} hidden={filter === 'best'}>
+        <div ref={gridRef} className={`scroll grid-v ${state.importing ? 'importing' : ''} ${dense ? 'dense' : ''} tiles-${tileInfo}`} hidden={filter === 'best'}>
           <div style={{ height: virt.getTotalSize(), position: 'relative' }}>
             {virt.getVirtualItems().map((row) => (
               <div
@@ -1044,6 +1062,7 @@ export function CullScreen({ onExport, onCull }: { onExport: (ids?: string[]) =>
                 key={p.id}
                 p={p}
                 arrive={arrived?.get(p.id)}
+                multi={sel.size > 1}
                 v={verdictOf(state, p.id)}
                 you={p.id in state.overrides}
                 stars={starsOf(state, p.id)}
@@ -1107,7 +1126,7 @@ export function CullScreen({ onExport, onCull }: { onExport: (ids?: string[]) =>
             <span><Kbd quiet>X</Kbd> Reject</span>
             <span><Kbd quiet>U</Kbd> Clear</span>
             <span><Kbd quiet>1-5</Kbd> Stars</span>
-            <span><Kbd quiet>C</Kbd> Compare</span>
+            <span><Kbd quiet>C</Kbd> Side by side</span>
             <span><Kbd quiet>N</Kbd> Cull</span>
             <span><Kbd quiet>D</Kbd> Edit</span>
             <span><Kbd quiet>⌘</Kbd><Kbd quiet>Z</Kbd> Undo</span>
@@ -1134,7 +1153,7 @@ function BestPhotos({ photos, total, render }: { photos: Photo[]; total: number;
   );
 }
 
-/** The views of this Shoot, as icons with their Lightroom keys: Grid, Loupe, Compare, Edit. */
+/** The views of this Shoot, as icons with their Lightroom keys: Grid, Loupe, Side by side, Edit. */
 /** An Import filling this Shoot, in the header: count, size, time left and Cancel. */
 function ImportProgress() {
   const { state } = useLibrary();
@@ -1193,9 +1212,9 @@ function CullHint({ onCull }: { onCull: () => void }) {
 }
 
 /** After a cull, which never Picks (it only sets aside broken frames), the next step in one line:
- * Pick 4★ and up, Pick the Best Photos (each one Undo step), or review in the Loupe. It goes away with
+ * Cull moment by moment, with Pick the Best Photos (one Undo step), Keepers first and the Loupe under More. It goes away with
  * the first Pick, or with ✕ for this Shoot (Greg, 2026-10-22). */
-function NextStep({ shootId, rejects, fourUp, best, onPick, onReview }: { shootId: string; rejects: number; fourUp: string[]; best: string[]; onPick: (ids: string[]) => void; onReview: () => void }) {
+function NextStep({ shootId, rejects, onKeepers, best, onPick, onReview }: { shootId: string; rejects: number; onKeepers: () => void; best: string[]; onPick: (ids: string[]) => void; onReview: () => void }) {
   const key = `argus-next-step-closed-${shootId}`;
   const [closed, setClosed] = useState(() => {
     try {
@@ -1204,7 +1223,7 @@ function NextStep({ shootId, rejects, fourUp, best, onPick, onReview }: { shootI
       return false;
     }
   });
-  if (closed || (!fourUp.length && !best.length)) return null;
+  if (closed) return null;
   const close = () => {
     setClosed(true);
     try {
@@ -1220,25 +1239,33 @@ function NextStep({ shootId, rejects, fourUp, best, onPick, onReview }: { shootI
         <span className="faint">Nothing is Picked yet. Dim stars are its guess.</span>
       </span>
       <span className="grow" />
-      {fourUp.length > 0 && (
-        <Button variant="ghost" size="sm" onClick={() => onPick(fourUp)} data-testid="next-pick-four">
-          Pick 4★ and up · {fourUp.length}
-        </Button>
-      )}
-      {best.length > 0 && (
-        <Button variant="ghost" size="sm" onClick={() => onPick(best)} data-testid="next-pick-best">
-          <Award size={12} /> Pick Best Photos · {best.length}
-        </Button>
-      )}
-      <Button variant="ghost" size="sm" onClick={() => go({ name: 'moments' })} data-testid="next-cull-mode">
+      {/* One next step; the other ways in wait in More (Greg, 2026-12-30: four actions read as a wall). */}
+      <Button variant="outline" size="sm" onClick={() => go({ name: 'moments' })} data-testid="next-cull-mode">
         Cull moment by moment <Kbd quiet>⌘2</Kbd>
       </Button>
-      <Button variant="ghost" size="sm" onClick={onReview} data-testid="next-review">
-        Review one by one
-      </Button>
-      <Button variant="ghost" size="sm" onClick={openAiGuide} data-testid="next-ai-guide" title="How the AI helps">
-        <CircleHelp size={12} />
-      </Button>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button variant="ghost" size="sm" data-testid="next-more">
+            More <ChevronDown size={12} />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          {best.length > 0 && (
+            <DropdownMenuItem onSelect={() => onPick(best)} data-testid="next-pick-best">
+              <Award size={13} /> Pick Best Photos · {best.length}
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuItem onSelect={onKeepers} data-testid="next-keepers" title="Review all Photos, including every frame in each Stack. Your flags refine the order.">
+            <Layers size={13} /> Keepers first
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={onReview} data-testid="next-review">
+            <Square size={13} /> Review one by one
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={openAiGuide} data-testid="next-ai-guide">
+            <CircleHelp size={13} /> How the AI helps
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
       <button className="next-close" onClick={close} aria-label="Hide for this Shoot" title="Hide for this Shoot">
         <X size={12} />
       </button>

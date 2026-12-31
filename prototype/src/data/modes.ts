@@ -3,7 +3,7 @@
 // 2026-11-01: "Picks only").
 
 import { PHOTOS } from './shoot';
-import { onShootChange } from './live';
+import { onShootChange, isOpenedSet } from './live';
 import { moments, type Moment } from '../domain/moments';
 import { verdictOf, type State } from '../store/library';
 import type { Photo } from '../domain/types';
@@ -12,6 +12,9 @@ export type Mode = 'library' | 'cull' | 'edit' | 'export' | 'work';
 
 /** The open Shoot's Picks, in capture order. */
 export const picksOf = (state: State): Photo[] => PHOTOS.slice(0, state.imported).filter((p) => verdictOf(state, p.id) === 'pick');
+
+/** The camera workflow follows Picks. Open Photos is itself an explicit selection. */
+export const editPhotos = (state: State) => isOpenedSet() ? PHOTOS.slice(0, state.imported) : picksOf(state);
 
 /** Edited at all: the person's or the AI's Recipe (live: the engine's edit stamp). */
 export const isEdited = (state: State, p: Photo) => !!state.recipes[p.id] || !!p.edit;
@@ -42,7 +45,7 @@ export function cullProgress(state: State): { done: number; total: number } {
 
 /** Where ⌘3 opens: the current Photo if it is a Pick, else the first Pick not edited yet, else the first Pick. */
 export function editTarget(state: State, current?: string): string | null {
-  const picks = picksOf(state);
+  const picks = editPhotos(state);
   if (current && picks.some((p) => p.id === current)) return current;
   return (picks.find((p) => !isEdited(state, p)) ?? picks[0])?.id ?? null;
 }

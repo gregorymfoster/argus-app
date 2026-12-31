@@ -8,7 +8,7 @@
 //! moves shrink toward zero while the evidence is thin, so a handful of edits changes
 //! little and an empty log changes nothing.
 
-use crate::library::Library;
+use crate::library::{Library, UsageEvent};
 use crate::usage::{history, History};
 use crate::Result;
 use serde::{Deserialize, Serialize};
@@ -92,7 +92,9 @@ impl Profile {
     /// The Library's profile, from its usage log.
     pub fn of_library(lib: &Library) -> Result<Profile> {
         let mut events: BTreeMap<_, Vec<_>> = BTreeMap::new();
-        for e in lib.usage_events(None)? {
+        // What was logged on the old rendering (ADR 0023) says nothing about today's sliders.
+        let old = |e: &UsageEvent| e.data.pointer("/recipe/global/process").is_some();
+        for e in lib.usage_events(None)?.into_iter().filter(|e| !old(e)) {
             events.entry(e.photo_id).or_insert_with(Vec::new).push(e);
         }
         // Oldest export first, so RECENT keeps the newest.

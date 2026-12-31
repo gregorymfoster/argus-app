@@ -15,7 +15,9 @@ export type Route =
   // Work mode (⌘5): Prepare, Run it all and the Queue in full.
   | { name: 'work' }
   | { name: 'edit'; id: string }
-  | { name: 'people'; id?: string };
+  | { name: 'people'; id?: string }
+  // What the AI app is asking (screens/Ask.tsx).
+  | { name: 'ask' };
 
 function parse(hash: string): Route {
   const [, name, arg, more] = hash.replace(/^#/, '').split('/');
@@ -30,7 +32,7 @@ function parse(hash: string): Route {
   // The Look screen was retired (Greg, 2026-11-29: Apply look is the one way); an old link opens the grid.
   if (name === 'library' || name === 'look') return { name: 'cull' };
   if (name === 'export' && arg === 'sel') return { name, ids: (more ?? '').split(',') };
-  if (name === 'cull' || name === 'import' || name === 'export' || name === 'work') return { name };
+  if (name === 'cull' || name === 'import' || name === 'export' || name === 'work' || name === 'ask') return { name };
   return { name: 'import' };
 }
 
@@ -62,12 +64,12 @@ export function useRoute(): Route {
   const [route, setRoute] = useState(() => parse(location.hash));
   useEffect(() => {
     // Screen to screen goes through routeSwap, so the photo can fly between grid and Loupe.
-    let cur = parse(location.hash).name;
+    let cur = parse(location.hash);
     const on = () => {
       const next = parse(location.hash);
       const from = cur;
-      cur = next.name;
-      routeSwap(from, next.name, () => setRoute(next));
+      cur = next;
+      routeSwap(from, next, () => setRoute(next));
     };
     window.addEventListener('hashchange', on);
     return () => window.removeEventListener('hashchange', on);

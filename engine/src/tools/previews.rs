@@ -205,5 +205,5 @@ fn denoise_status(lib: &Library, a: PhotoArg) -> Result<Vec<Part>> {
         None => Value::Null,
     };
     one(json!({"raw":crate::denoise::base_file(&photo).is_some(),
-        "ready":crate::denoise::ready(&photo).is_some(),"full":crate::denoise::full_ready(&photo).is_some(),"job":job}))
+        "ready":crate::denoise::ready(&photo).is_some(),"half":crate::denoise::half_file(&photo).is_some_and(|f| f.is_file()),"full":crate::denoise::full_ready(&photo).is_some(),"job":job}))
 }

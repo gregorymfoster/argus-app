@@ -78,12 +78,8 @@ pub struct Options {
     /// in Subfolder"; docs/naming.md).
     pub shoot_folder: bool,
     pub format: Format,
-    /// Long edge in pixels; None is full size. Ignored for Original.
-    pub long_edge: Option<usize>,
-    /// Short edge in pixels, in place of `long_edge` (Instagram's 1080).
-    pub short_edge: Option<usize>,
-    /// Megapixels, in place of `long_edge`.
-    pub megapixels: Option<f64>,
+    /// Ignored for Original.
+    pub size: Size,
     /// Output sharpening for screen; None is off.
     pub sharpen: Option<Sharpen>,
     /// JPEG quality, 50..100.
@@ -99,6 +95,28 @@ pub struct Options {
     /// The number of the first Photo in a `sequence` (callers exporting one Photo per call
     /// pass its position).
     pub sequence_start: usize,
+}
+
+/// Image Sizing: how big the delivered file is, of the cropped Photo. All None: full size.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Size {
+    pub long_edge: Option<usize>,
+    /// Short edge in pixels, in place of `long_edge` (Instagram's 1080).
+    pub short_edge: Option<usize>,
+    /// Megapixels, in place of `long_edge`.
+    pub megapixels: Option<f64>,
+    /// The file is at least this long on its long edge, whatever the others say, and a Photo
+    /// without the pixels is enlarged to it. Nothing else ever enlarges.
+    pub min_long_edge: Option<usize>,
+}
+
+impl Size {
+    pub fn long_edge(edge: usize) -> Self {
+        Self {
+            long_edge: Some(edge),
+            ..Default::default()
+        }
+    }
 }
 
 /// One Photo to export, with what Export needs to know about it.
@@ -131,6 +149,9 @@ pub struct Exported {
     pub digest: Option<String>,
     #[serde(skip)]
     pub(crate) proof: Option<Vec<u8>>,
+    /// The Photo had fewer pixels than [`Size::min_long_edge`].
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub enlarged: bool,
     /// Written before, by the run this export resumes.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub resumed: bool,
@@ -388,7 +409,9 @@ pub fn export_to(
             (slot.claimed)(&paths[0])?;
             let (copy, xmp) = (&paths[0], &paths[1]);
             if same_file(copy, original) {
-                return Err(Error("refusing to write over an original".into()));
+                return Err(Error(
+                    "Argus won't write over an original; choose another folder".into(),
+                ));
             }
             let bytes = put(copy, |f| {
                 std::io::copy(&mut File::open(original)?, f).map(|_| ())
@@ -403,6 +426,7 @@ pub fn export_to(
                 width: item.photo.width,
                 height: item.photo.height,
                 bytes,
+                enlarged: false,
                 resumed: false,
             })
         }
@@ -411,10 +435,11 @@ pub fn export_to(
             // A base made only for this export stays in memory and is never written: an
             // exported party Shoot of noisy RAWs would otherwise leave ~330 MB per frame in the
             // cache, and the write and read-back cost ~6.5 s a frame (2026-12-05).
+            let (out_edge, develop) = edges(item.photo, item.recipe, opts.size);
             let held = if crate::denoise::amount(item.recipe) > 0.0
                 && crate::denoise::base_file(item.photo).is_some()
             {
-                match crate::denoise::for_export(item.photo)? {
+                match crate::denoise::for_export(item.photo, develop)? {
                     crate::denoise::ForExport::Held(h) => Some(h),
                     crate::denoise::ForExport::File(_) => None,
                 }
@@ -428,16 +453,24 @@ pub fn export_to(
             let rendered = render::render_photo_held(
                 item.photo,
                 item.recipe,
-                long_edge(item, opts),
+                develop,
                 item.masks.clone(),
                 primaries,
                 held,
             );
-            let mut img = rendered?;
+            let mut img = match out_edge {
+                Some(e) => fit_long_edge(rendered?, e),
+                None => rendered?,
+            };
+            let least = opts.size.min_long_edge.unwrap_or(0);
+            let enlarged = img.width.max(img.height) < least;
+            if enlarged {
+                img = resized(img, least);
+            }
             // Keep a small sRGB copy before delivery-only effects. A Display P3
             // render must never be shown as though it had sRGB primaries.
             let proof = match primaries {
-                crate::pipeline::Primaries::Srgb => preview(&img, long_edge(item, opts).is_none()),
+                crate::pipeline::Primaries::Srgb => preview(&img, out_edge.is_none()),
                 crate::pipeline::Primaries::DisplayP3 => None,
             };
             if let Some(s) = opts.sharpen {
@@ -454,7 +487,9 @@ pub fn export_to(
             let path = claim_again(folder, &stem_of(ext), &[ext], slot)?.remove(0);
             (slot.claimed)(&path)?;
             if same_file(&path, original) {
-                return Err(Error("refusing to write over an original".into()));
+                return Err(Error(
+                    "Argus won't write over an original; choose another folder".into(),
+                ));
             }
             let data = match opts.format {
                 Format::Tiff => encode_tiff(&img)?,
@@ -484,6 +519,7 @@ pub fn export_to(
                 width: img.width as u32,
                 height: img.height as u32,
                 bytes,
+                enlarged,
                 resumed: false,
             })
         }
@@ -492,7 +528,7 @@ pub fn export_to(
 
 pub(crate) const PROOF_EDGE: usize = 800;
 // Bump when the same Recipe and source can render differently.
-pub(crate) const RENDER_VERSION: u32 = 1;
+pub(crate) const RENDER_VERSION: u32 = 2;
 
 fn preview(img: &crate::RgbImage, full: bool) -> Option<Vec<u8>> {
     let edge = img.width.max(img.height);
@@ -522,25 +558,87 @@ fn preview(img: &crate::RgbImage, full: bool) -> Option<Vec<u8>> {
     .ok()
 }
 
-/// The long edge to render at for the chosen size, from the cropped Photo's shape.
-pub fn long_edge(item: &Item, opts: &Options) -> Option<usize> {
-    let (w, h) = (item.photo.width as f64, item.photo.height as f64);
-    if w <= 0.0 || h <= 0.0 {
-        return opts.long_edge;
-    }
-    let c = &item.recipe.crop;
-    // A Rotate by a quarter swaps the frame the crop is measured on.
-    let (w, h) = if c.turns % 2 == 1 { (h, w) } else { (w, h) };
-    let (w, h) = (w * c.w.clamp(0.01, 1.0), h * c.h.clamp(0.01, 1.0));
+/// The delivered file's long edge for `size` (None: the cropped Photo's own), and the long
+/// edge to develop the whole frame at to get it ([`develop_edge`]). Never more than the
+/// Photo has: enlarging to [`Size::min_long_edge`] happens after the render.
+pub fn edges(photo: &Photo, recipe: &Recipe, size: Size) -> (Option<usize>, Option<usize>) {
+    let least = size.min_long_edge.unwrap_or(0);
+    let Some((w, h)) = cropped(photo, recipe) else {
+        let edge = size.long_edge.map(|e| e.max(least));
+        return (edge, edge);
+    };
     let ratio = w.max(h) / w.min(h);
     let full = w.max(h);
-    let want = match (opts.short_edge, opts.megapixels) {
+    let want = match (size.short_edge, size.megapixels) {
         (Some(s), _) => s as f64 * ratio,
         (None, Some(mp)) if mp > 0.0 => (mp * 1e6 * ratio).sqrt(),
-        _ => opts.long_edge? as f64,
+        _ => match size.long_edge {
+            Some(e) => e as f64,
+            None => return (None, None),
+        },
     };
+    let want = want.max(least as f64);
     // Never upscale: a size past the Photo's own is full size.
-    (want < full).then(|| want.round().max(64.0) as usize)
+    if want >= full {
+        return (None, None);
+    }
+    let out = want.round().max(64.0) as usize;
+    (Some(out), develop_edge(photo, (w, h), out))
+}
+
+/// The cropped Photo's size in original pixels (turned, straightened, cropped), or None
+/// while the Photo's size is unknown.
+fn cropped(photo: &Photo, recipe: &Recipe) -> Option<(f64, f64)> {
+    let (w, h) = (photo.width as f64, photo.height as f64);
+    if w <= 0.0 || h <= 0.0 {
+        return None;
+    }
+    let c = recipe.crop.clamped();
+    // A Rotate by a quarter swaps the frame the crop is measured on.
+    let (w, h) = if c.turns % 2 == 1 { (h, w) } else { (w, h) };
+    let k = crate::geometry::inscribed_scale(w, h, c.angle);
+    Some((w * c.w * k, h * c.h * k))
+}
+
+/// The long edge to develop the whole frame at so that, once cropped to `cropped`, the file
+/// is `out` px on its long edge (None: full size). Lightroom's Long Edge is the delivered
+/// file's: a half-width crop exported at 2048 px used to come out about 1,365 px (fixed
+/// 2026-12-21). A cropped frame develops a pixel over, so rounding never leaves the file
+/// short; [`fit_long_edge`] trims the rest. An uncropped one develops at `out` exactly.
+fn develop_edge(photo: &Photo, (cw, ch): (f64, f64), out: usize) -> Option<usize> {
+    let frame = photo.width.max(photo.height) as usize;
+    let crop = cw.max(ch);
+    let over = usize::from(crop < frame as f64 - 0.5);
+    let edge = (out as f64 * frame as f64 / crop).ceil() as usize + over;
+    (edge < frame).then_some(edge)
+}
+
+/// Bring `img` to exactly `out` px on its long edge when the develop rounded it a pixel or
+/// two over ([`develop_edge`]); a smaller image is left alone (never upscale).
+fn fit_long_edge(img: crate::RgbImage, out: usize) -> crate::RgbImage {
+    if img.width.max(img.height) <= out {
+        return img;
+    }
+    resized(img, out)
+}
+
+fn resized(img: crate::RgbImage, out: usize) -> crate::RgbImage {
+    let edge = img.width.max(img.height);
+    let scale = |n: usize| ((n * out + edge / 2) / edge).max(1) as u32;
+    let (w, h) = (scale(img.width), scale(img.height));
+    let Some(src) = image::ImageBuffer::<image::Rgb<u8>, _>::from_raw(
+        img.width as u32,
+        img.height as u32,
+        img.data,
+    ) else {
+        unreachable!("an RgbImage holds width x height x 3 bytes")
+    };
+    let out = image::imageops::resize(&src, w, h, image::imageops::FilterType::CatmullRom);
+    crate::RgbImage {
+        width: w as usize,
+        height: h as usize,
+        data: out.into_raw(),
+    }
 }
 
 /// Unsharp mask on luminance (a 3x3 blur, so a fine radius at output size), the way
@@ -763,7 +861,7 @@ pub fn sidecar(item: &Item) -> String {
     ] {
         crs.push((name.into(), signed(v.round(), 0)));
     }
-    if item.photo.kind == "jpeg" && (a.temp != 0.0 || a.tint != 0.0) {
+    if item.photo.kind != "raw" && (a.temp != 0.0 || a.tint != 0.0) {
         crs.push(("WhiteBalance".into(), "Custom".into()));
         crs.push(("IncrementalTemperature".into(), signed(a.temp.round(), 0)));
         crs.push(("IncrementalTint".into(), signed(a.tint.round(), 0)));

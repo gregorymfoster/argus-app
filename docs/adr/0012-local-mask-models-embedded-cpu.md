@@ -12,7 +12,7 @@ Three small open models run through tract (pure Rust ONNX inference) on the CPU,
 
 - MediaPipe's multiclass selfie segmenter (Apache 2.0, 16 MB): background, hair, body skin, face skin, clothes, other. It gives `subject`, `background`, `skin`, `hair` and `faces`.
 - OpenCV Zoo's YuNet face detector (MIT, 0.2 MB): face boxes plus eye and mouth landmarks, for one-face Masks, eyes and teeth.
-- TensorFlow's DeepLab v3 MobileNetV2 trained on ADE20K (Apache 2.0, 9 MB): the `sky` Mask. A colour-and-texture heuristic was tried first and took white walls for overcast sky.
+- TensorFlow's DeepLab v3 MobileNetV2 trained on ADE20K (Apache 2.0, 9 MB): the `sky` Mask. A colour-and-texture heuristic was tried first and took white walls for overcast sky. The model in turn calls blank white sky a wall and thick cloud a hill, so `masks::sky` finishes its answer: it grows the sky from the cells the model is sure of into the white and cloud they touch (2026-12-31).
 
 `scripts/models/fetch.sh` rebuilds the files from upstream (two are converted from TFLite and a frozen TF graph with tf2onnx). A Photo is analysed once from its preview and cached next to it as `<preview>.mask`; renders refine the coarse model output against the render's own edges with a guided filter.
 

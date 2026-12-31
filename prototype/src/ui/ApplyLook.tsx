@@ -71,7 +71,7 @@ function Body({ hero, recipe, before, onClose, onApplied }: { hero: Photo; recip
     const done = (n: number, skipped: { photo_id: number; why: string }[] = []) => {
       const left = skipped.filter((s) => !/edited by hand/.test(s.why));
       const leftNote = left.length ? `. ${left.length} left as they were (${fileOf(String(left[0].photo_id))}: ${left[0].why})` : '';
-      dispatch({ type: 'toast', text: `Look applied to ${n} Photo${n === 1 ? '' : 's'}${leftNote}${checks ? `. ${checks} flagged for review` : ''}. ⌘Z undoes it.` });
+      dispatch({ type: 'toast', success: n > 0 && !left.length, text: `Look applied to ${n} Photo${n === 1 ? '' : 's'}${leftNote}${checks ? `. ${checks} flagged for review` : ''}. ⌘Z undoes it.` });
       onApplied();
       onClose();
     };

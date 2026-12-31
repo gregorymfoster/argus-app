@@ -19,7 +19,7 @@ const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 
 /** What the cull changed, in one line. */
 function cullSummary(r: Pick<CullReport, 'picks' | 'rejects' | 'unflagged' | 'stacks' | 'best' | 'kept_person_verdicts' | 'kept_person_ratings'>): string {
-  const parts = [r.picks ? plural(r.picks, 'Pick') : null, plural(r.rejects, 'Reject'), `${r.unflagged} left unflagged`, plural(r.stacks, 'Stack'), r.best?.length ? plural(r.best.length, 'Best Photo') : null];
+  const parts = [r.picks ? plural(r.picks, 'Pick') : null, plural(r.rejects, 'Reject'), `${r.unflagged} left unflagged`, r.stacks ? plural(r.stacks, 'Stack') : null, r.best?.length ? plural(r.best.length, 'Best Photo') : null];
   const kept = r.kept_person_verdicts || r.kept_person_ratings ? ' Your own flags and stars stayed.' : '';
   return `${parts.filter(Boolean).join(', ')}.${kept}`;
 }
@@ -45,8 +45,9 @@ export async function runLiveCull() {
       duration: 12000,
       action: {
         label: 'Undo',
-        // The cull writes one AI batch; undo_batch with no id reverts the newest one.
-        onClick: () => void call('undo_batch', {}).then(() => openShoot(SHOOT.id, location.hash)),
+        // The cull writes one AI batch. Undo names it: with no id undo_batch reverts the newest AI
+        // batch, which is an Auto or Queue job's if one landed after the cull.
+        onClick: () => void call('undo_batch', r.batch_id != null ? { batch_id: r.batch_id } : {}).then(() => openShoot(SHOOT.id, location.hash)),
       },
     });
   } catch (e) {

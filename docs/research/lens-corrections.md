@@ -33,7 +33,7 @@ Distortion zooms in just far enough that no empty edge shows, as the camera does
 
 ## In the Recipe and the pipeline
 
-`global.lensCorrections` takes "camera", "on" or "off". "camera" is the default and is also what an absent key means: it does what the camera did to its own JPEG. "on" applies everything the file carries, which is Lightroom's Enable Profile Corrections. "off" applies nothing. The Edit panel shows this as a three-way choice at the top of Optics, and it pastes with the Optics Settings group.
+`global.lensCorrections` takes "camera", "on" or "off". An absent key means "off" since 2026-12-31 (ADR 0023: Greg's Lightroom leaves them off in 1,937 of 1,942 edits, and they lift the corners by about 5 L*); on an edit made before that it means "camera". "camera" does what the camera did to its own JPEG. "on" applies everything the file carries, which is Lightroom's Enable Profile Corrections. "off" applies nothing. The Edit panel shows this as a three-way choice at the top of Optics, and it pastes with the Optics Settings group.
 
 The corrections run on linear demosaiced camera RGB before colour and tone. Masks, crop, spots and effects all see the corrected frame. At preview sizes the corrected pixels are cached on the `Demosaiced` image, so slider drags don't warp again (edit_slider_ms unchanged at ~31 ms). At full size the image is demosaiced whole and corrected rows stream into colour and tone. A 61 MP export's develop goes from ~0.36 s to ~1.2 s on the 4-core cloud box.
 

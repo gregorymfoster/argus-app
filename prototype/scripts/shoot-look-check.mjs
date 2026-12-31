@@ -82,7 +82,11 @@ try {
     const total = await p.getByTestId('apply-look-go').innerText();
     await review.click();
     check((await tiles.count()) % 2 === 0 && (await tiles.count()) > 0, 'exception review pairs each frame with a reference');
-    check(total === await p.getByTestId('apply-look-go').innerText(), 'viewing exceptions keeps the full checked selection');
+    // The button keeps its count and says how many of those the review hides (2026-12-16).
+    const during = await p.getByTestId('apply-look-go').innerText();
+    const count = (t) => /Apply to (\d+)/.exec(t)?.[1];
+    check(count(total) !== undefined && count(total) === count(during) && /including \d+ hidden/.test(during),
+      `viewing exceptions keeps the full checked selection (${JSON.stringify(total)} then ${JSON.stringify(during)})`);
     await p.screenshot({ path: out + 'shoot-look-review.png' });
     await review.click();
   }

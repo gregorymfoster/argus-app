@@ -334,6 +334,7 @@ export function demoFace(face: Face): { url: string; x: number; y: number; r: nu
 export interface ShootPhotos {
   id: string;
   name: string;
+  taken?: string | null;
   photos: { id: string; url: string }[];
 }
 
@@ -341,15 +342,16 @@ export interface ShootPhotos {
 export async function personShoots(personId: string, photoIds: string[]): Promise<ShootPhotos[]> {
   if (!LIVE) {
     const photos = photoIds.map((p) => PHOTO_BY_ID[p]).filter(Boolean);
-    return photos.length ? [{ id: 'demo', name: 'Tahoe, Oct 12', photos: photos.map((p) => ({ id: p.id, url: previewUrl(p, 'thumb') })) }] : [];
+    return photos.length ? [{ id: 'demo', name: '2026-10-12_Tahoe', photos: photos.map((p) => ({ id: p.id, url: previewUrl(p, 'thumb') })) }] : [];
   }
   const [all, list] = await Promise.all([
     call<{ id: number; shoot_id: number; preview: string }[]>('photos', { person_id: Number(personId) }),
-    call<{ id: number; name: string }[]>('list_shoots'),
+    call<{ id: number; name: string; taken?: string | null }[]>('list_shoots'),
   ]);
   const by = new Map<number, ShootPhotos>();
   for (const p of all) {
-    const s = by.get(p.shoot_id) ?? { id: String(p.shoot_id), name: list.find((x) => x.id === p.shoot_id)?.name ?? '', photos: [] };
+    const row = list.find((x) => x.id === p.shoot_id);
+    const s = by.get(p.shoot_id) ?? { id: String(p.shoot_id), name: row?.name ?? '', taken: row?.taken, photos: [] };
     s.photos.push({ id: String(p.id), url: libraryUrl(p.preview) });
     by.set(p.shoot_id, s);
   }

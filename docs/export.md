@@ -12,6 +12,12 @@ Argus needs a recorded Export from this version or later to skip a file. Clearin
 
 An sRGB Export saves a small JPEG before sharpening and watermarking. The grid and Contact sheet can reuse it after the RAW leaves the Mac or the Denoise cache turns over. It follows the source and resolved Recipe. A new edit invalidates it. Small resized outputs under 800 px and Display P3 exports skip this step. Clear cache removes these previews.
 
+## Size and Denoise (2026-12-21)
+
+Long edge, Short edge and Megapixels measure the delivered file, after Crop, Straighten and Rotate, as in Lightroom: the engine develops the whole frame big enough that the crop comes out at the size asked (`export::edges`). Before this a half-width crop asked for at 2048 px came out about 1,365 px.
+
+A sized export of a Photo with Denoise runs the model only on the image it renders (`denoise::for_export`): about 54 tiles for a 2048 px export of a 61 MP frame instead of the full base's 1,080. It uses a cached base instead when one covers that size (the full one, the half one, or the view one up to 1,536 px). Full-size exports still make or read the full base. Shrunk this far, mild noise needs little Denoise and heavy noise cleans up about as well as the full base shrunk (`view_size_base_quality` in `engine/tests/denoise.rs`, 2026-12-14).
+
 ## Recommended preset (Greg's A7R V, 2026-11-02)
 
 **JPEG, quality 85, full size, sRGB, no output sharpening.** It's the first preset and the default for new Libraries.

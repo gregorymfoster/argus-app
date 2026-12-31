@@ -31,7 +31,7 @@ export function GeneralSection() {
         <span className="mono faint set-num">{size} px</span>
       </Row>
       <h3>Keyboard</h3>
-      <Row title="Shortcuts" note="Every view is a key: G grid, E Loupe, C Compare, D Edit. ⌘K finds anything else.">
+      <Row title="Shortcuts" note="Every view is a key: G grid, E Loupe, C side by side, D Edit. ⌘K finds anything else.">
         <button className="import-pick" onClick={() => openSettings('keys')}>
           Show all
         </button>

@@ -61,7 +61,7 @@ function levelNow(q: Queue): string {
 }
 
 // The demo has no engine: a queue partway through a Shoot's Suggestions.
-const DEMO_QUEUE: Queue = { running: { id: 2, kind: 'suggest_shoot', label: 'Suggestions · Tahoe, Oct 12', done: 38, total: 100, priority: 20, started_at: null, finished_at: null }, queued: 2, failed: 0, done_today: 2, eta_s: 660, compute: 'gentle', paused: false, boost: null };
+const DEMO_QUEUE: Queue = { running: { id: 2, kind: 'suggest_shoot', label: 'Suggestions · 2026-10-12_Tahoe', done: 38, total: 100, priority: 20, started_at: null, finished_at: null }, queued: 2, failed: 0, done_today: 2, eta_s: 660, compute: 'gentle', paused: false, boost: null };
 
 // `?queue=needs-model` shows the demo with Keywords waiting for a model that isn't installed.
 // `?queue=two-lanes`: a Denoise in the side lane beside the main lane's job, stepping aside for the model.

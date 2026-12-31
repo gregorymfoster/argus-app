@@ -1,0 +1,17 @@
+# Each mutation swaps a piece of Convert.tla for a plausible bug in the code it models and
+# names the rule that must break on it. `scripts/formal --mutations` must print DETECTED.
+
+mutation the save checks that the Photo is still on the old rendering, not that no Version is newer
+detects PersonsEditKept on two
+-        /\ IF Newest(p) = read
++        /\ IF Old(p)
+
+mutation the save adds its Version whatever happened since
+detects MovedOnce on two
+-        /\ IF Newest(p) = read
++        /\ IF TRUE
+
+mutation a Photo that moved before is not taken again, so an old Version put back stays behind
+detects NoneLeftBehind on two
+-     /\ Old(p) /\ open # p
++     /\ Old(p) /\ open # p /\ \A v \in 1..Newest(p) : versions[p][v] # "moved"

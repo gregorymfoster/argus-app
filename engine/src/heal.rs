@@ -8,9 +8,10 @@
 //! in order, so a later Spot can copy from an earlier one's result. [`find_source`] picks a
 //! source when the person or the Agent doesn't give one, as Lightroom does.
 
-use crate::RgbImage;
+use crate::{Error, Result, RgbImage};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -20,6 +21,9 @@ pub enum SpotMode {
     Heal,
     /// The source's pixels as they are.
     Clone,
+    /// Filled from the Photo's own pixels around it (Photoshop's Content-Aware Fill without
+    /// generation, [`crate::fill`]); `from` is not used.
+    Remove,
 }
 
 /// A point as 0..1 of the upright image's width and height.
@@ -51,6 +55,10 @@ pub struct Spot {
     /// Who made it: "ai" or "you", as on a local adjustment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// A brushed stroke: when present, the Spot covers these dots (each `x`, `y`, `r` as a
+    /// brush Mask's) instead of the circle, and `x`, `y` are the stroke's centre.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dots: Vec<crate::masks::Dot>,
 }
 
 pub const DEFAULT_FEATHER: f64 = 50.0;
@@ -67,6 +75,10 @@ fn default_opacity() -> f64 {
 /// out about here; anything bigger is object removal, which Argus leaves out.
 pub const MAX_R: f64 = 0.15;
 pub const MIN_R: f64 = 0.002;
+/// Largest Remove circle: a passer-by or a sign is bigger than a blemish.
+pub const MAX_REMOVE_R: f64 = 0.35;
+/// Most dots one brushed stroke keeps.
+pub const MAX_DOTS: usize = 4000;
 
 impl Spot {
     /// Clamp into range: centres inside the frame, radius, feather and opacity in bounds.
@@ -76,10 +88,50 @@ impl Spot {
         self.y = f(self.y, 0.5, 0.0, 1.0);
         self.from.x = f(self.from.x, self.x, 0.0, 1.0);
         self.from.y = f(self.from.y, self.y, 0.0, 1.0);
-        self.r = f(self.r, 0.02, MIN_R, MAX_R);
+        let max_r = if self.mode == SpotMode::Remove {
+            MAX_REMOVE_R
+        } else {
+            MAX_R
+        };
+        self.r = f(self.r, 0.02, MIN_R, max_r);
+        self.dots.truncate(MAX_DOTS);
+        for d in &mut self.dots {
+            d.x = f(d.x, 0.5, 0.0, 1.0);
+            d.y = f(d.y, 0.5, 0.0, 1.0);
+            d.r = f(d.r, 0.01, MIN_R, MAX_R);
+        }
         self.feather = f(self.feather, DEFAULT_FEATHER, 0.0, 100.0);
         self.opacity = f(self.opacity, 100.0, 0.0, 100.0);
         self
+    }
+
+    /// Set one field by name, as `spots.<id>.<field>` does in a Recipe edit.
+    pub fn set(&mut self, field: &str, value: &Value, relative: bool) -> Result<()> {
+        if !["x", "y", "r", "from", "feather", "opacity", "mode"].contains(&field) {
+            return Err(Error(format!(
+                "a Spot has no {field:?}: it takes x, y, r, from, feather, opacity and mode"
+            )));
+        }
+        let bad = |e: serde_json::Error| Error(format!("{field}: {e}"));
+        let mut doc = serde_json::to_value(&*self).map_err(bad)?;
+        doc[field] = match (relative, doc[field].as_f64(), value.as_f64()) {
+            (true, Some(was), Some(by)) => (was + by).into(),
+            _ => value.clone(),
+        };
+        let mut next: Spot = serde_json::from_value(doc).map_err(bad)?;
+        next.dots = self.dots_at(next.x, next.y);
+        *self = next.clamped();
+        Ok(())
+    }
+
+    /// A brushed stroke's dots with its centre moved to `x`, `y`.
+    pub fn dots_at(&self, x: f64, y: f64) -> Vec<crate::masks::Dot> {
+        let mut dots = self.dots.clone();
+        for d in &mut dots {
+            d.x += x - self.x;
+            d.y += y - self.y;
+        }
+        dots
     }
 }
 
@@ -118,7 +170,174 @@ pub fn apply(img: &mut RgbImage, spots: &[Spot]) {
         return;
     }
     for s in spots {
-        apply_one(img, &s.clone().clamped());
+        let s = s.clone().clamped();
+        if s.mode == SpotMode::Remove || !s.dots.is_empty() {
+            apply_region(img, &s);
+        } else {
+            apply_one(img, &s);
+        }
+    }
+}
+
+/// The pixels a Spot covers, with its soft edge and opacity: its dots, or its circle.
+pub fn region(s: &Spot, w: usize, h: usize) -> crate::fill::Region {
+    let long = w.max(h) as f32;
+    let circle = [crate::masks::Dot {
+        x: s.x,
+        y: s.y,
+        r: s.r,
+    }];
+    let dots: &[crate::masks::Dot] = if s.dots.is_empty() { &circle } else { &s.dots };
+    let px: Vec<(f32, f32, f32)> = dots
+        .iter()
+        .map(|d| {
+            (
+                d.x as f32 * w as f32,
+                d.y as f32 * h as f32,
+                (d.r as f32 * long).max(1.0),
+            )
+        })
+        .collect();
+    let x0 = px
+        .iter()
+        .map(|d| d.0 - d.2)
+        .fold(f32::MAX, f32::min)
+        .floor()
+        .max(0.0) as usize;
+    let y0 = px
+        .iter()
+        .map(|d| d.1 - d.2)
+        .fold(f32::MAX, f32::min)
+        .floor()
+        .max(0.0) as usize;
+    let x1 = (px.iter().map(|d| d.0 + d.2).fold(0.0, f32::max).ceil() as usize).min(w);
+    let y1 = (px.iter().map(|d| d.1 + d.2).fold(0.0, f32::max).ceil() as usize).min(h);
+    let (rw, rh) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
+    let mut alpha = vec![0f32; rw * rh];
+    let inner = 1.0 - (s.feather / 100.0) as f32;
+    let opacity = (s.opacity / 100.0) as f32;
+    for &(cx, cy, rad) in &px {
+        let bx0 = ((cx - rad).floor().max(0.0) as usize).max(x0);
+        let by0 = ((cy - rad).floor().max(0.0) as usize).max(y0);
+        let bx1 = ((cx + rad).ceil() as usize).min(x1);
+        let by1 = ((cy + rad).ceil() as usize).min(y1);
+        for y in by0..by1 {
+            for x in bx0..bx1 {
+                let (qx, qy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
+                let t = (qx * qx + qy * qy).sqrt() / rad;
+                if t >= 1.0 {
+                    continue;
+                }
+                let a = if t <= inner {
+                    1.0
+                } else {
+                    let u = (1.0 - t) / (1.0 - inner).max(1e-6);
+                    u * u * (3.0 - 2.0 * u)
+                } * opacity;
+                let i = (y - y0) * rw + x - x0;
+                alpha[i] = alpha[i].max(a);
+            }
+        }
+    }
+    crate::fill::Region {
+        x0,
+        y0,
+        w: rw,
+        h: rh,
+        alpha,
+    }
+}
+
+/// A stable seed from a Spot's id, so a Remove renders the same every time.
+fn seed(id: &str) -> u64 {
+    id.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+        (h ^ b as u64).wrapping_mul(0x100_0000_01b3)
+    })
+}
+
+/// A Remove, or a brushed Heal or Clone: any shape, not just a circle.
+fn apply_region(img: &mut RgbImage, s: &Spot) {
+    let (w, h) = (img.width, img.height);
+    let region = region(s, w, h);
+    if region.w == 0 || region.h == 0 {
+        return;
+    }
+    if s.mode == SpotMode::Remove {
+        crate::fill::remove(img, &region, seed(&s.id));
+        return;
+    }
+    let (dx, dy) = (
+        (s.from.x - s.x) as f32 * w as f32,
+        (s.from.y - s.y) as f32 * h as f32,
+    );
+    if dx == 0.0 && dy == 0.0 {
+        return;
+    }
+    // Heal: the difference between here and the source just outside the stroke, spread
+    // inside it as a smooth membrane, as the circle's Poisson integral does for a disc.
+    let m = 3usize;
+    let (ex0, ey0) = (region.x0.saturating_sub(m), region.y0.saturating_sub(m));
+    let (ex1, ey1) = (
+        (region.x0 + region.w + m).min(w),
+        (region.y0 + region.h + m).min(h),
+    );
+    let (ew, eh) = (ex1 - ex0, ey1 - ey0);
+    let diff: Option<Vec<f32>> = (s.mode == SpotMode::Heal).then(|| {
+        let mut values = vec![0f32; ew * eh * 3];
+        let mut known = vec![0f32; ew * eh];
+        let inside =
+            |x: f32, y: f32| x >= 0.0 && y >= 0.0 && x <= (w - 1) as f32 && y <= (h - 1) as f32;
+        for y in 0..eh {
+            for x in 0..ew {
+                let (ix, iy) = (x + ex0, y + ey0);
+                if region.at(ix, iy) > 0.0 {
+                    continue;
+                }
+                let (fx, fy) = (ix as f32 + dx, iy as f32 + dy);
+                if !inside(fx, fy) {
+                    continue;
+                }
+                let t = local_mean(img, ix as f32, iy as f32, 1.0);
+                let f = local_mean(img, fx, fy, 1.0);
+                for c in 0..3 {
+                    values[(y * ew + x) * 3 + c] = t[c] - f[c];
+                }
+                known[y * ew + x] = 1.0;
+            }
+        }
+        crate::fill::membrane(&mut values, &known, ew, eh, 3);
+        values
+    });
+    let src: &RgbImage = img;
+    let rows: Vec<(usize, Vec<u8>)> = (0..region.h)
+        .into_par_iter()
+        .map(|ry| {
+            let y = ry + region.y0;
+            let mut row =
+                src.data[(y * w + region.x0) * 3..(y * w + region.x0 + region.w) * 3].to_vec();
+            for rx in 0..region.w {
+                let a = region.alpha[ry * region.w + rx];
+                if a <= 0.0 {
+                    continue;
+                }
+                let x = rx + region.x0;
+                let mut v = sample(src, x as f32 + dx, y as f32 + dy);
+                if let Some(d) = &diff {
+                    let i = ((y - ey0) * ew + x - ex0) * 3;
+                    for c in 0..3 {
+                        v[c] += d[i + c];
+                    }
+                }
+                for c in 0..3 {
+                    let was = row[rx * 3 + c] as f32;
+                    row[rx * 3 + c] = (was + (v[c] - was) * a).round().clamp(0.0, 255.0) as u8;
+                }
+            }
+            (y, row)
+        })
+        .collect();
+    for (y, row) in rows {
+        img.data[(y * w + region.x0) * 3..(y * w + region.x0 + region.w) * 3].copy_from_slice(&row);
     }
 }
 
@@ -405,6 +624,7 @@ mod tests {
             feather: 30.0,
             opacity: 100.0,
             source: None,
+            dots: Vec::new(),
         }
     }
 

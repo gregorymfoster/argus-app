@@ -28,6 +28,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
                 "long_edge": { "type": "integer", "minimum": 64, "description": "Pixels (7680 for 8K); full size if omitted; never upscales" },
                 "short_edge": { "type": "integer", "minimum": 64, "description": "Pixels on the short side instead (1080 for Instagram); never upscales" },
                 "megapixels": { "type": "number", "exclusiveMinimum": 0, "description": "Size by megapixels instead; never upscales" },
+                "min_long_edge": { "type": "integer", "minimum": 64, "description": "Every file is at least this many pixels on the long edge after cropping: smaller Photos are enlarged (enlarged in the reply)" },
                 "sharpen": { "enum": ["low", "standard", "high"], "description": "Output sharpening for screen, as Lightroom's Export; off if omitted" },
                 "quality": { "type": "integer", "minimum": 50, "maximum": 100, "description": "JPEG and HEIC quality, default 90" },
                 "naming": { "enum": ["shoot", "sequence", "original"],
@@ -227,9 +228,7 @@ fn export_photos(lib: &Library, a: ExportPhotos, frozen: Option<&Value>) -> Resu
         folder: export::expand_home(&a.folder),
         shoot_folder: a.shoot_folder.unwrap_or(true),
         format: a.format.unwrap_or_default(),
-        long_edge: a.long_edge,
-        short_edge: a.short_edge,
-        megapixels: a.megapixels,
+        size: a.size(),
         sharpen: a.sharpen,
         quality: a.quality.unwrap_or(90),
         naming: a.naming.unwrap_or_default(),
@@ -310,13 +309,16 @@ fn export_photos(lib: &Library, a: ExportPhotos, frozen: Option<&Value>) -> Resu
                 if !done {
                     lib.finish_run_item(run, photo.id, path)?;
                 }
+                let (width, height) =
+                    image::image_dimensions(path).unwrap_or((photo.width, photo.height));
                 exported.push(export::Exported {
                     photo_id: photo.id,
                     path: path.clone(),
                     sidecar: (opts.format == export::Format::Original)
                         .then(|| path.with_extension("xmp")),
-                    width: photo.width,
-                    height: photo.height,
+                    width,
+                    height,
+                    enlarged: false,
                     bytes: std::fs::metadata(path).map_or(0, |m| m.len()),
                     digest: None,
                     proof: None,
@@ -368,7 +370,7 @@ fn export_photos(lib: &Library, a: ExportPhotos, frozen: Option<&Value>) -> Resu
                         json!({ "recipe": recipe.to_value(), "path": x.path, "format": opts.format,
                                 "revision":info["revision"],"destination":destination,"digest":x.digest,"bytes":x.bytes,
                                 "inputs":inputs(info,&settings),"position":[index,count],
-                                "long_edge": opts.long_edge, "quality": opts.quality,
+                                "long_edge": opts.size.long_edge, "quality": opts.quality,
                                 "naming": opts.naming, "verdict": photo.verdict.as_str(),
                                 "stars": photo.stars }),
                     );
@@ -395,7 +397,8 @@ fn export_photos(lib: &Library, a: ExportPhotos, frozen: Option<&Value>) -> Resu
             let _ = jobs::enqueue(&mut l, "learn_edits", &json!({}), None, Some("learn_edits"));
         }
     }
-    one(json!({ "exported": exported, "failed": failed }))
+    let smallest = exported.iter().map(|x| x.width.max(x.height)).min();
+    one(json!({ "exported": exported, "failed": failed, "smallest_long_edge": smallest }))
 }
 
 /// What [`run_export`] did with an Export run's Photos.
@@ -512,6 +515,9 @@ pub(super) struct ExportPhotos {
     long_edge: Option<usize>,
     short_edge: Option<usize>,
     megapixels: Option<f64>,
+    // Left out when unset, so receipts from before it existed still match.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    min_long_edge: Option<usize>,
     sharpen: Option<export::Sharpen>,
     quality: Option<u8>,
     naming: Option<export::Naming>,
@@ -547,6 +553,15 @@ impl ExportPhotos {
             self.naming.unwrap_or_default()
         ])
         .to_string()
+    }
+
+    fn size(&self) -> export::Size {
+        export::Size {
+            long_edge: self.long_edge,
+            short_edge: self.short_edge,
+            megapixels: self.megapixels,
+            min_long_edge: self.min_long_edge,
+        }
     }
 
     fn settings_hash(&self) -> String {
@@ -616,6 +631,7 @@ pub(super) fn plan(lib: &Library, mut args: Value) -> Result<Vec<Part>> {
     }
     opts["photo_ids"] = args["photo_ids"].clone();
     let a: ExportPhotos = parse(opts)?;
+    let size = a.size();
     let destination = a.destination();
     let settings = a.settings_hash();
     let folder = export::expand_home(&a.folder);
@@ -642,10 +658,11 @@ pub(super) fn plan(lib: &Library, mut args: Value) -> Result<Vec<Part>> {
     for (i, id) in a.photo_ids.into_iter().enumerate() {
         let info = &args["frozen"][id.to_string()];
         let photo = lib.find_photo(id)?;
+        let recipe = Recipe::from_value(&info["recipe"])?;
         if a.format != Some(export::Format::Original)
-            && crate::denoise::amount(&Recipe::from_value(&info["recipe"])?) > 0.0
+            && crate::denoise::amount(&recipe) > 0.0
             && crate::denoise::base_file(&photo).is_some()
-            && crate::denoise::full_ready(&photo).is_none()
+            && !crate::denoise::covers_export(&photo, export::edges(&photo, &recipe, size).1)
         {
             denoise += 1;
             pending.push(id);

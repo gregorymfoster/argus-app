@@ -188,7 +188,10 @@ fn leaves(v: &Value, prefix: &str, out: &mut BTreeMap<String, f64>) {
             out.insert(prefix.to_string(), n.as_f64().unwrap_or(0.0));
         }
         Value::Object(m) => {
-            for (k, v) in m.iter().filter(|(k, _)| k.as_str() != "schema") {
+            for (k, v) in m
+                .iter()
+                .filter(|(k, _)| !matches!(k.as_str(), "schema" | "process"))
+            {
                 let key = if prefix.is_empty() {
                     k.clone()
                 } else {

@@ -17,6 +17,12 @@ import { Button } from '@/components/ui/button';
 export const keepInView = (el: HTMLElement | null) => {
   const list = el?.closest('.rail-list') as HTMLElement | null;
   if (!el || !list) return;
+  if (list.scrollWidth > list.clientWidth) {
+    const left = el.getBoundingClientRect().left - list.getBoundingClientRect().left;
+    if (left < 4) list.scrollLeft += left - 4;
+    else if (left + el.offsetWidth + 4 > list.clientWidth) list.scrollLeft += left + el.offsetWidth + 4 - list.clientWidth;
+    return;
+  }
   const top = el.offsetTop - list.offsetTop;
   if (top < list.scrollTop) list.scrollTop = top;
   else if (top + el.offsetHeight > list.scrollTop + list.clientHeight) list.scrollTop = top + el.offsetHeight - list.clientHeight;
@@ -43,6 +49,7 @@ export function PicksRail({ open, onFlag, onRemove }: { open: string; onFlag?: (
   };
   const done = picks.filter((p) => isEdited(state, p));
   const personal = done.filter((p) => p.adjustedByYou || state.versions[p.id]?.some((v) => v.by === 'you'));
+  const shown = chosen ? chosen.flatMap((id) => picks.filter((p) => p.id === id)) : picks;
   const row = (p: Photo, note: string) =>
     onFlag ? (
       <FlagMenu key={p.id} v="pick" onSet={(x) => onFlag(p.id, x)} onRemove={onRemove && (() => onRemove(p.id))}>
@@ -52,33 +59,35 @@ export function PicksRail({ open, onFlag, onRemove }: { open: string; onFlag?: (
       tile(p, note)
     );
   const tile = (p: Photo, note: string) => (
-    <button key={p.id} className={`pick-row ${p.id === open ? 'on' : ''}`} onClick={() => go({ name: 'edit', id: p.id })} ref={p.id === open ? keepInView : undefined} title={`${p.file} · ${note}`} aria-label={`${p.file}, ${note}`} aria-current={p.id === open} data-testid={`pick-row-${p.id}`}>
+    <button key={p.id} className={`pick-row ${p.id === open ? 'on' : ''}`} tabIndex={p.id === (chosen && !chosen.includes(open) ? chosen[0] : open) ? 0 : -1}
+      onKeyDown={(e) => {
+        if (e.metaKey || e.altKey || e.ctrlKey || !['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const sibling = e.key === 'ArrowLeft' ? e.currentTarget.previousElementSibling : e.currentTarget.nextElementSibling;
+        if (sibling instanceof HTMLButtonElement) sibling.focus();
+      }} onClick={() => go({ name: 'edit', id: p.id })} ref={p.id === open ? keepInView : undefined} title={`${p.file} · ${note}`} aria-label={`${p.file}, ${note}`} aria-current={p.id === open} data-testid={`pick-row-${p.id}`}>
       <PhotoView photo={p} size="tile" edits recipe={state.recipes[p.id]} look={state.look} />
     </button>
   );
   return (
-    <nav className="moment-rail picks-rail" aria-label="Picks" data-testid="picks-rail">
-      <div className="rail-head">
-        <span>{picks.length} Picks</span>
-        <span className="mono faint">{done.length} with edits</span>
-      </div>
-      <span className="burst-progress rail-bar">
-        <span style={{ width: `${picks.length ? (done.length / picks.length) * 100 : 0}%` }} />
-      </span>
+    <nav className="picks-rail" aria-label="Picks" data-testid="picks-rail">
+      <div className="pick-summary">
+        <span className="mono faint" title={`${personal.length} adjusted by you`}>{done.length} of {picks.length} edited</span>
       {picks.length >= 3 && (
         <Button size="sm" variant="ghost" disabled={chosen === null} onClick={() => void suggest()} data-testid="pick-references" title="Find up to three RAW Picks in different light. Edit these first, then use Apply Look.">
           {chosen === null ? 'Reading previews…' : chosen ? 'Show all Picks' : 'Suggest starting photos'}
         </Button>
       )}
+      </div>
       <div className="rail-list">
         {chosen && <span className="rail-group">Edit these first, then Apply Look</span>}
-        {(chosen ? chosen.flatMap((id) => picks.filter((p) => p.id === id)) : picks).map((p) => row(p, isEdited(state, p) ? 'edited' : 'not edited'))}
+        {shown.map((p) => row(p, isEdited(state, p) ? 'edited' : 'not edited'))}
         {!picks.length && <div className="faint rail-empty">No Picks yet. Keep some in Cull (⌘2).</div>}
       </div>
       {picks.length > 0 && (
         <div className="rail-foot">
-          <span className="grow">{personal.length} adjusted by you</span>
-          <Button size="sm" variant="default" onClick={() => go({ name: 'export', ids: exportDraft()?.ids })}>
+          <Button variant="default" onClick={() => go({ name: 'export', ids: exportDraft()?.ids })}>
             Export
           </Button>
         </div>

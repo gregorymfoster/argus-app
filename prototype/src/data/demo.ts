@@ -25,10 +25,10 @@ const KINDS: SceneKind[] = ['lake', 'forest', 'cabin', 'dusk', 'street'];
  *  checks (`just layout`, `just ui-gate`) run every screen with it. */
 export const STRESS = typeof location !== 'undefined' && new URLSearchParams(location.search).get('stress') === '1';
 
-export const DEMO_SHOOT: Shoot = { id: 'tahoe', name: STRESS ? 'Tahoe with the whole family and the boat, Oct 12' : 'Tahoe, Oct 12', count: 112, live: true };
+export const DEMO_SHOOT: Shoot = { id: 'tahoe', name: STRESS ? '2026-10-12_Tahoe-with-the-whole-family-and-the-boat' : '2026-10-12_Tahoe', count: 112, live: true };
 export const DEMO_OTHER_SHOOTS: Shoot[] = [
-  { id: 'dinner', name: 'Birthday dinner', count: 86, live: false },
-  { id: 'lisbon', name: 'Lisbon', count: 240, live: false },
+  { id: 'dinner', name: '2026-10-05_Birthday-Dinner', count: 86, live: false },
+  { id: 'lisbon', name: '2026-09-20_Lisbon', count: 240, live: false },
 ];
 
 /** Geometry shared by the painter and face boxes. */

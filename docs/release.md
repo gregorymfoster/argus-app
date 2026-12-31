@@ -2,9 +2,19 @@
 
 Releases are built on Greg's Mac, which costs nothing. GitHub's macOS runners would use paid Actions minutes on a private repo, and Greg wants no billing (2026-10-18), so Claude always releases locally.
 
-`scripts/release/local.sh` builds the Tauri app for Apple Silicon at gentle priority (utility QoS + nice: performance cores, yields to Greg; `ARGUS_BUILD_PRIORITY=full` when he's away, `background` for the old efficiency-cores-only mode) and gives it an ad-hoc signature. It signs the update bundle with Argus's update-signing key and publishes a release to the public [argus-releases](https://github.com/gregorymfoster/argus-releases) repo with the `.dmg`, the update bundle and `latest.json`. Installed copies read `latest.json` from the newest release on launch and update themselves. From 0.1.2 on they check on every fresh launch (5 s in, never blocking startup) and every 6 hours, download and install in the background with a quiet "Argus X is downloading" toast (from 0.1.10), then show **Restart to update** at the right of the Status bar (and a toast once), like Cursor and Claude. Argus › Check for Updates…, ⌘K and Settings › Updates check by hand (`app/src/updates.rs`, `prototype/src/ui/Updates.tsx`). In a browser, `?update=ready` fakes a ready update for screenshots. Updates use the signed `.app.tar.gz` from `latest.json`, never the `.dmg`, which is only for first installs. The build runs with `CI=true` so Tauri skips its Finder layout step, which otherwise opens the mounted "Argus" disk window on the Mac during every release.
+`scripts/release/local.sh` builds the Tauri app for Apple Silicon at gentle priority (utility QoS + nice: performance cores, yields to Greg; `ARGUS_BUILD_PRIORITY=full` when he's away, `background` for the old efficiency-cores-only mode) and signs it with Greg's Developer ID, so the Keychain sees every release as the same app, then notarizes the `.dmg` (ADR 0004; see "Signing"; ad-hoc with a warning if the certificate is missing). It signs the update bundle with Argus's update-signing key and publishes a release to the public [argus-releases](https://github.com/gregorymfoster/argus-releases) repo with the `.dmg`, the update bundle and `latest.json`. Installed copies read `latest.json` from the newest release on launch and update themselves. From 0.1.2 on they check on every fresh launch (5 s in, never blocking startup) and every 6 hours, download and install in the background with a quiet "Argus X is downloading" toast (from 0.1.10), then show **Restart to update** at the right of the Status bar (and a toast once), like Cursor and Claude. Argus › Check for Updates…, ⌘K and Settings › Updates check by hand (`app/src/updates.rs`, `prototype/src/ui/Updates.tsx`). In a browser, `?update=ready` fakes a ready update for screenshots. Updates use the signed `.app.tar.gz` from `latest.json`, never the `.dmg`, which is only for first installs. The build runs with `CI=true` so Tauri skips its Finder layout step, which otherwise opens the mounted "Argus" disk window on the Mac during every release.
 
 Why a second repo: Argus's source lives in private Hydra, so its release files need a GitHub login, and the updater can't sign in. argus-releases holds binaries only. The source never goes there.
+
+## Signing
+
+Releases sign with the "Developer ID Application" certificate in Greg's login Keychain and notarize the `.dmg` with the App Store Connect API key Recap's release uses (`~/.appstoreconnect/private_keys/`) (Greg, 2026-12-30). One-time setup on the Mac:
+
+1. The certificate, shared with Recap: only the Account Holder can make it (Xcode › Settings › Accounts › team › Manage Certificates › + › Developer ID Application).
+2. `scripts/release/signing-setup.sh` test-signs once; click Always Allow if macOS asks about codesign's key, so unattended releases never hang.
+3. The first Developer ID build asks once more for "Argus Google Drive": Always Allow.
+
+`local.sh` refuses a signed build whose requirement isn't certificate based, signs the helper in `Resources/bin`, and stops if notarization isn't Accepted (`out/release/vX.Y.Z/notarize.log`).
 
 ## Ship a version
 
@@ -45,6 +55,6 @@ Back up the key and its password somewhere safe. If they're lost, every installe
 
 `node --test scripts/release/latest-json.test.mjs` covers the `latest.json` format, and `scripts/release/install.test.sh` the installer. The build itself can only be checked on macOS, so the release script's own final check (the published `latest.json` version) and installing the `.dmg` are the test.
 
-The Mac release build uses `uv` to run `scripts/release/check-helper.py` with a pinned JSON Schema validator. Before publishing it opens a temporary Library with the bundled executable, checks the MCP handshake and Library path, and validates every full and compact schema against Draft 2020-12.
+The Mac release build uses `uv` to run `scripts/release/check-helper.py` with a pinned JSON Schema validator. Before publishing it opens a temporary Library with the bundled executable, checks the MCP handshake and Library path, and validates every full and compact schema against Draft 2020-12. `just check` runs the same script on the fast build, so a break shows at the push and not here (2026-12-31).
 
-Release-only config (version, public key, update URL, ad-hoc signing, updater bundles) is merged over `app/tauri.conf.json` at build time, so dev builds don't need the key and never update themselves.
+Release-only config (version, public key, update URL, signing identity, updater bundles) is merged over `app/tauri.conf.json` at build time, so dev builds don't need the key and never update themselves.

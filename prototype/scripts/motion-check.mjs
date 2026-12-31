@@ -13,9 +13,9 @@ const at = process.argv.indexOf('--clips');
 const clips = at > 0 ? process.argv[at + 1] : null;
 if (clips) mkdirSync(clips, { recursive: true });
 
-const server = await createServer({ configFile: new URL('../vite.config.ts', import.meta.url).pathname, server: { port: 5197, strictPort: true }, logLevel: 'error' });
+const server = await createServer({ configFile: new URL('../vite.config.ts', import.meta.url).pathname, server: { port: 5197, strictPort: false }, logLevel: 'error' });
 await server.listen();
-const base = 'http://localhost:5197/?chrome=mac';
+const base = `http://localhost:${server.httpServer.address().port}/?chrome=mac`;
 const browser = await chromium.launch(process.env.PW_CHROMIUM ? { executablePath: process.env.PW_CHROMIUM } : {});
 const fails = [];
 const errors = [];
@@ -83,7 +83,33 @@ async function close({ p, ctx }, name) {
   const lit = await s.p.evaluate(() => [...document.querySelectorAll('.echo')].map((e) => e.textContent ?? ''));
   check(lit.some((t) => t.includes('Pick')), 'Z lights the Pick hint');
   check(!lit.some((t) => t.includes('⌘')), 'plain Z does not light ⌘Z');
+  const grid = s.p.locator('.grid-v');
+  await s.p.mouse.move(10, 10);
+  await grid.evaluate((el) => el.scrollTop = el.scrollHeight);
+  await s.p.waitForTimeout(300);
+  await s.reset();
+  await grid.evaluate((el) => el.scrollTop = 0);
+  await s.p.waitForTimeout(250);
+  const back = await s.seen();
+  check(!back.has('stamp') && !back.has('arrive'), 'scrolling back does not replay flags or arrivals');
   await close(s, 'flag');
+}
+
+// The Survey is a separate screen. A repeat Pick is silent, and the last key wins.
+{
+  const s = await open('#/moments', { name: 'survey' });
+  const mark = s.p.locator('.burst-cell.focus figcaption .v-chip').first();
+  await s.p.keyboard.press('z');
+  await s.p.waitForTimeout(70);
+  check(await mark.evaluate((el) => el.classList.contains('pick') && getComputedStyle(el).animationDuration === '0.15s'), 'Cull stamps the visible Pick');
+  await s.p.waitForTimeout(240);
+  await s.reset();
+  await s.p.keyboard.press('z');
+  await s.p.waitForTimeout(50);
+  check(!(await s.seen()).has('echo') && !(await s.seen()).has('stamp'), 'Z on a Pick stays quiet');
+  for (const key of ['x', 'u', 'z', 'x']) await s.p.keyboard.press(key);
+  check((await mark.innerText()).includes('Reject') && (await s.p.locator('.view-foot').innerText()).includes('0 kept'), 'rapid changes leave the right mark and count');
+  await close(s, 'survey');
 }
 
 // The photo grows from its tile into the Loupe and back.
@@ -112,6 +138,18 @@ async function close({ p, ctx }, name) {
 // Sliders glide when set for them and follow the pointer at once while dragged.
 {
   const s = await open('#/edit/p3', { name: 'sliders' });
+  const stage = s.p.getByTestId('edit-stage');
+  await stage.locator('.stage-fit img').first().click();
+  const zoom = () => stage.locator('.stage-fit > .photo').evaluate((el) => getComputedStyle(el).transform);
+  await s.p.waitForFunction(() => document.querySelector('[data-testid="edit-stage"]').dataset.zoom === 'in', null, { timeout: 2500 });
+  // On a busy host 250 ms of wall time can be only halfway through the zoom.
+  await stage.locator('.stage-fit > .photo').evaluate((el) => Promise.allSettled(el.getAnimations().map((a) => a.finished)));
+  const before = await zoom();
+  await s.p.keyboard.down('Backslash');
+  await s.p.waitForTimeout(80);
+  check(await s.p.getByTestId('edit-head').getByText('Before', { exact: true }).isVisible() && !(await stage.getByText('Before').count()), 'Before sits in the header off the Photo');
+  check(before !== 'none' && before === await zoom(), 'Before keeps zoom and pan');
+  await s.p.keyboard.up('Backslash');
   const glide = await s.p.evaluate(() => {
     const w = document.querySelector('.slider-root span:has(> .slider-thumb)');
     return w ? getComputedStyle(w).transitionProperty : '';
@@ -140,6 +178,50 @@ async function close({ p, ctx }, name) {
   await close(s, 'import');
 }
 
+// The 32px drawing needs a 32px slot, including when Sonner's CSS loads last.
+{
+  const s = await open('#/export');
+  await s.p.getByTestId('export-start').click();
+  const result = s.p.locator('[data-sonner-toast]').filter({ has: s.p.getByTestId('export-status') });
+  await result.waitFor();
+  const clean = await result.evaluate((el) => {
+    const tray = el.querySelector('.saved-tray')?.getBoundingClientRect();
+    const text = el.querySelector('[data-content]')?.getBoundingClientRect();
+    return tray && text && tray.right + 4 <= text.left && el.querySelector('[data-testid="export-status"] [title]') && (el.innerText.match(/files? saved/g) ?? []).length === 1;
+  });
+  check(clean, 'Export shows one count, the folder and a clear check');
+  await close(s);
+}
+
+// A cropped, quarter-turned original replaces an upright preview under zoom.
+// Use fractional dimensions so rounding a layout pixel can't pass at 8x.
+{
+  const s = await open('#/cull');
+  const error = await s.p.evaluate(async () => {
+    const { ZoomPan } = await import('/src/ui/zoomPan.ts');
+    const z = new ZoomPan();
+    const stage = document.createElement('div');
+    stage.style.cssText = 'position:fixed; inset:0; width:900px; height:600px';
+    stage.innerHTML = '<div class="stage-fit" style="width:100%; height:100%"><div class="photo" style="width:899.5px"></div></div>';
+    document.body.append(stage);
+    z.stage = stage;
+    z.set({ s: 8, x: -3100, y: -1850 });
+    z.pointer = { clientX: 478, clientY: 301 };
+    const photo = z.photo();
+    const before = photo.getBoundingClientRect();
+    const x = (478 - before.left) / before.width;
+    const y = (301 - before.top) / before.height;
+    z.originalReady([0, -0.5, 0.6, 0, 0.25, 0.7]);
+    photo.style.cssText += '; width:333.33px; aspect-ratio:5/9';
+    await new Promise(requestAnimationFrame);
+    const after = photo.getBoundingClientRect();
+    stage.remove();
+    return Math.hypot(after.left + (0.7 - y) / 0.5 * after.width - 478, after.top + (x - 0.25) / 0.6 * after.height - 301);
+  });
+  check(error < 0.1, `original keeps detail under cursor at 8× (${error.toFixed(3)} px)`);
+  await close(s);
+}
+
 // With Reduce motion on, none of it plays.
 {
   const s = await open('#/cull', { reduced: true });
@@ -157,6 +239,20 @@ async function close({ p, ctx }, name) {
     return getComputedStyle(el).animationDuration;
   });
   check(d === '0.001s', 'Reduce motion cuts the stamp to nothing');
+  const still = await s.p.evaluate(async () => {
+    const probe = document.createElement('div');
+    probe.innerHTML = '<div class="tile arrive" style="--i:24"></div><div class="empty-body"></div><div class="shimmer"></div><div class="spin-icon"></div><div class="zoom-sharpening"></div><div class="gp-dot wait"></div>';
+    document.body.append(probe);
+    const settled = () => [...probe.children].every((node) => {
+      const style = getComputedStyle(node);
+      return style.animationDelay === '0s' && style.opacity === '1' && !node.getAnimations().some((a) => a.playState === 'running' && a.effect.getTiming().iterations === Infinity);
+    });
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const immediate = settled();
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    return immediate && settled();
+  });
+  check(still, 'Reduce Motion leaves no delayed content or loops after two frames or 500 ms');
   await close(s);
 }
 

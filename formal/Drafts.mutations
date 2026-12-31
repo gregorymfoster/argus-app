@@ -1,0 +1,24 @@
+# Each mutation swaps a piece of Drafts.tla for a plausible bug in the code it models and
+# names the rule that must break on it. `scripts/formal --mutations` must print DETECTED.
+
+mutation the bases are read when the Draft is saved, after the slow work, not when it starts
+detects PersonsEditKept on two
+-     /\ draft' = [draft EXCEPT ![work.name] = [on |-> TRUE, edit |-> next, bases |-> work.bases]]
++     /\ draft' = [draft EXCEPT ![work.name] = [on |-> TRUE, edit |-> next, bases |-> {saved}]]
+
+mutation a commit adds itself to every Draft, stale ones too
+detects PersonsEditKept on two
+-                     IF Fresh(m) THEN [draft[m] EXCEPT !.bases = @ \cup {draft[n].edit}]
+-                     ELSE draft[m]]
++                     [draft[m] EXCEPT !.bases = @ \cup {draft[n].edit, saved}]]
+
+mutation a commit leaves the other Drafts' bases alone
+detects SwitchingWorks on two
+-                     IF Fresh(m) THEN [draft[m] EXCEPT !.bases = @ \cup {draft[n].edit}]
+-                     ELSE draft[m]]
++                     draft[m]]
+
+mutation a commit replaces a Draft's bases instead of adding to them (undo then can't save again)
+detects SwitchingWorks on two
+-                     IF Fresh(m) THEN [draft[m] EXCEPT !.bases = @ \cup {draft[n].edit}]
++                     IF Fresh(m) THEN [draft[m] EXCEPT !.bases = {draft[n].edit}]

@@ -46,6 +46,13 @@ pub(super) fn specs() -> Vec<ToolSpec> {
             read_only: true,
         },
         ToolSpec {
+            name: "open_photos",
+            description: "Open individual files or the photos directly inside folders for editing in place. Returns photo_ids including existing Photos, folder when shared, and failed files. Use import_folder for memory cards.",
+            input_schema: json!({ "type": "object", "required": ["paths"], "properties": {
+                "paths": { "type": "array", "items": { "type": "string" }, "minItems": 1 } } }),
+            read_only: false,
+        },
+        ToolSpec {
             name: "import_folder",
             description: "Import a folder on this Mac (recursively; RAW and JPEG) into the Library as one new Shoot, or only the `files` you name from it. Duplicates are skipped and originals are never changed; from a memory card they are copied into the Library (see `copy`). Takes about a second per RAW. Photos appear in the Shoot as they land, so `photos` and `progress` can follow a running Import.",
             input_schema: json!({ "type": "object", "required": ["folder"], "properties": {
@@ -59,12 +66,13 @@ pub(super) fn specs() -> Vec<ToolSpec> {
                 "copy": { "type": "boolean",
                     "description": "Copy the originals into the Library's originals folder (verified) instead of reading them in place. Default: true from a memory card, false from a folder" },
                 "cull": { "type": "boolean",
-                    "description": "Then queue an AI cull, edit Suggestions, and suggested captions and Keywords for the new Shoot" },
+                    "description": "Queue an AI cull, Suggestions when you Pick, and suggested captions and Keywords for the new Shoot" },
+                "suggest": { "type": "boolean", "description": "Queue Suggestions when you Pick a Photo. Defaults to cull." },
                 "resume_run": { "type": "integer", "description": "Internal (the Queue's resume_run): finish an Import a quit or crash interrupted, into its Shoot" },
                 "auto": { "type": "boolean",
                     "description": "Then run Auto (as auto_edit) on every new Photo, as one undoable batch" },
                 "prepare": { "type": "boolean",
-                    "description": "Then Prepare the new Shoot: its heavy AI work (Suggestions and denoise for likely keepers) runs now at Full, ahead of other Shoots and past the idle holds, keeping the Mac awake; see prepare_status. Default: as cull" },
+                    "description": "Then Prepare the new Shoot: its heavy AI work (analysis, culling and denoise for likely keepers) runs now at Full, ahead of other Shoots and past the idle holds, keeping the Mac awake; see prepare_status. Default: as cull" },
                 "provider": { "type": "string", "description": "ollama, claude-code or claude-api; default ARGUS_PROVIDER, else ollama" } } }),
             read_only: false,
         },
@@ -269,6 +277,7 @@ impl Tools {
                     .map(PhotoView::from)
                     .collect::<Vec<_>>())
             }
+            "open_photos" => one(super::open::open_photos(&mut lib, parse(args)?)?),
             "import_folder" => {
                 let req: super::import::ImportRequest = parse(args)?;
                 one(super::import::import_files(&mut lib, req)?)
@@ -844,7 +853,7 @@ fn contact_sheet(lib: &Library, key: &str, a: GetContactSheet) -> Result<Vec<Par
     let paths = if edited.is_empty() {
         BTreeMap::new()
     } else {
-        super::edited_previews(lib, &edited, 400)?
+        super::preview_files(lib, &edited, 400, true)?
     };
     let root = lib.root();
     let thumbs = on_page
@@ -854,7 +863,13 @@ fn contact_sheet(lib: &Library, key: &str, a: GetContactSheet) -> Result<Vec<Par
                 .get(&p.id)
                 .and_then(|path| path.as_ref())
                 .and_then(|path| image::open(root.join(path)).ok());
-            let status = if img.is_some() {
+            let status = if img.is_some()
+                && paths[&p.id]
+                    .as_deref()
+                    .is_some_and(|p| p.contains("-draft-"))
+            {
+                "approximate edit from preview, original offline"
+            } else if img.is_some() {
                 "edited"
             } else if paths.contains_key(&p.id) {
                 "edited unavailable, showing original"

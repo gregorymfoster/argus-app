@@ -118,12 +118,12 @@ fn a_spot_heals_moves_and_undoes_through_the_tool_layer() {
     );
     assert_ne!(repicked["spot"]["from"]["x"], 0.2);
 
-    // Too big is object removal, which Spots don't do; off the Photo is an error.
+    // Too big for Heal points at Remove; off the Photo is an error.
     let big = tools.call(
         "add_spot",
         json!({ "photo_ids": [1], "x": 0.5, "y": 0.5, "r": 0.4 }),
     );
-    assert!(big.unwrap_err().0.contains("object removal"));
+    assert!(big.unwrap_err().0.contains("mode remove"));
     let off = tools.call(
         "add_spot",
         json!({ "photo_ids": [1], "x": 1.5, "y": 0.5, "r": 0.02 }),
@@ -183,4 +183,55 @@ fn accepting_a_suggestion_keeps_the_persons_spots() {
         assert_eq!(r["spots"][0]["id"], "spot", "at {amount:?}: {r}");
         assert!(r["global"]["contrast"].as_f64().unwrap() > 0.0);
     }
+}
+
+#[test]
+fn remove_and_brushed_heal_clear_the_blot_from_the_photo_itself() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("card");
+    std::fs::create_dir_all(&src).unwrap();
+    write_photo(&src.join("DSC00001.jpg"));
+    let tools = Tools::new(tmp.path().join("Argus.library"));
+    json1(&tools, "import_folder", json!({ "folder": src }));
+    let (x, y) = (BLOT.0 / W as f32, BLOT.1 / H as f32);
+
+    // Remove: no source, a circle bigger than Heal allows.
+    let err = tools
+        .call(
+            "add_spot",
+            json!({ "photo_ids": [1], "x": x, "y": y, "r": 0.2 }),
+        )
+        .unwrap_err();
+    assert!(
+        err.0.contains("remove"),
+        "the error points at Remove: {}",
+        err.0
+    );
+    let added = json1(
+        &tools,
+        "add_spot",
+        json!({ "photo_ids": [1], "x": x, "y": y, "r": 0.03, "mode": "remove" }),
+    );
+    assert_eq!(added["photos"]["1"]["spot"]["mode"], "remove");
+    let removed = blot_luma(&tools);
+    assert!(
+        removed > 100.0,
+        "Remove filled the blot from around it: {removed}"
+    );
+    json1(&tools, "remove_spot", json!({ "photo_id": 1, "all": true }));
+    assert!(blot_luma(&tools) < 40.0, "and it comes off again");
+
+    // A brushed Heal: a short stroke of dots across the blot, source picked by Argus.
+    let dots: Vec<Value> = (-2..=2)
+        .map(|i| json!({ "x": x + i as f32 * 0.006, "y": y, "r": 0.02 }))
+        .collect();
+    let healed = json1(
+        &tools,
+        "add_spot",
+        json!({ "photo_ids": [1], "dots": dots }),
+    );
+    let spot = &healed["photos"]["1"]["spot"];
+    assert_eq!(spot["dots"].as_array().unwrap().len(), 5);
+    let luma = blot_luma(&tools);
+    assert!(luma > 100.0, "the stroke healed the blot: {luma}");
 }

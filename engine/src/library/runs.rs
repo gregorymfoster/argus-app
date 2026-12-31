@@ -247,6 +247,26 @@ impl Library {
         rows.collect::<std::result::Result<_, _>>().map_err(db_err)
     }
 
+    /// The settings of the newest Export and when it began: folder, format, size. None
+    /// before the first one.
+    pub(crate) fn last_export(&self) -> Result<Option<serde_json::Value>> {
+        let found: Option<(String, String)> = self
+            .db
+            .query_row(
+                "SELECT started_at, json_extract(args, '$.export') FROM runs
+                 WHERE kind = 'export' AND json_extract(args, '$.export') IS NOT NULL
+                 ORDER BY id DESC LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(db_err)?;
+        Ok(found.and_then(|(at, settings)| {
+            let settings: serde_json::Value = serde_json::from_str(&settings).ok()?;
+            Some(serde_json::json!({ "at": at, "settings": settings }))
+        }))
+    }
+
     /// Runs left `running` by a process that is gone: Argus quit or crashed mid-way.
     pub fn orphaned_runs(&self) -> Result<Vec<Run>> {
         Ok(self

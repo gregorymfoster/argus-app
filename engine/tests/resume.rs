@@ -8,7 +8,7 @@
 
 use argus_engine::compute::Compute;
 use argus_engine::jobs;
-use argus_engine::library::{awake_name, ImportOptions, JobStatus, Library};
+use argus_engine::library::{awake_name, Author, ImportOptions, JobStatus, Library};
 use argus_engine::sleep::Since;
 use argus_engine::tools::{Part, Tools};
 use serde_json::{json, Value};
@@ -711,77 +711,51 @@ fn argus_import_is_a_run_and_queues_what_follows_like_the_apps() {
     assert!(!argus_engine::power::awake_holds().contains(&awake_name(lib.root(), 1)));
 }
 
+/// A Card can take seconds to hand over a frame, and the person keeps flagging and editing
+/// meanwhile, so Import never waits for one while it holds the Library's write lock. This Card
+/// stops dead at its third frame: a pipe nobody has written to yet. No clock is involved: the
+/// write goes through while Import stands still, or it comes back as locked.
+#[cfg(unix)]
 #[test]
-fn importing_a_card_leaves_room_for_foreground_writes() {
-    let tmp = tempfile::tempdir().unwrap();
-    let card = tmp.path().join("card");
-    for n in 0..110 {
-        write_jpeg(&card.join(format!("frame-{n:03}.jpg")), n * 2 + 1);
-    }
-    let root = tmp.path().join("lib");
-    let mut reader = Library::open(&root).unwrap();
-    let started = std::time::Instant::now();
-    let worker = std::thread::spawn(move || {
-        let mut writer = Library::open(&root).unwrap();
-        writer
-            .import(
-                &card,
-                &ImportOptions {
-                    max_in_flight: 1,
-                    ..Default::default()
-                },
-            )
-            .unwrap()
-            .imported
-    });
-    let mut edits = 0;
-    let mut latency = Vec::new();
-    let mut first = None;
-    let mut seen = 0;
-    while !worker.is_finished() {
-        // Sample each newly visible batch once. The Card drives the writes,
-        // so the test cannot manufacture contention by flagging in a loop.
-        let count = reader.shoots().unwrap().first().map_or(0, |s| s.photos);
-        if count <= seen {
-            std::thread::yield_now();
-            continue;
+fn a_card_that_stops_mid_import_leaves_the_library_writable() {
+    crate::must_finish(60, "an Import with a stuck Card", || {
+        let tmp = tempfile::tempdir().unwrap();
+        let card = tmp.path().join("card");
+        for n in [0, 1, 3] {
+            write_jpeg(&card.join(format!("frame-{n}.jpg")), n * 2 + 1);
         }
-        seen = count;
-        first.get_or_insert_with(|| started.elapsed());
-        let t = std::time::Instant::now();
+        let stuck = card.join("frame-2.jpg");
+        let made = std::process::Command::new("mkfifo").arg(&stuck).status();
+        assert!(made.unwrap().success());
+        let root = tmp.path().join("lib");
+        let reader = Library::open(&root).unwrap();
+        let worker = std::thread::spawn(move || {
+            let mut writer = Library::open(&root).unwrap();
+            let one_at_a_time = ImportOptions {
+                max_in_flight: 1,
+                ..Default::default()
+            };
+            writer.import(&card, &one_at_a_time).unwrap().imported
+        });
+        // Writing to a pipe waits for someone to open it. Import opens every file once for the
+        // Shoot's date, and gets this one then.
+        let late = tmp.path().join("late.jpg");
+        write_jpeg(&late, 5);
+        let late = std::fs::read(&late).unwrap();
+        let _ = std::fs::write(&stuck, &late);
+        // The first frame shows at once; the second one's batch must not wait for the third.
+        let landed = || reader.shoots().unwrap().first().map_or(0, |s| s.photos);
+        while landed() < 2 {
+            std::thread::yield_now();
+        }
         let mut config = jobs::config(&reader).unwrap();
         config.paused = !config.paused;
         jobs::set_config(&reader, &config).unwrap();
-        reader
-            .set_verdict(
-                &[1],
-                argus_engine::library::Verdict::Pick,
-                argus_engine::library::Author::Person,
-                None,
-                None,
-            )
-            .unwrap();
-        latency.push(t.elapsed());
-        if !worker.is_finished() {
-            edits += 1;
-        }
-    }
-    assert_eq!(worker.join().unwrap(), 110);
-    assert!(!latency.is_empty(), "no batch appeared during Import");
-    latency.sort();
-    let p95 = latency[latency.len() * 95 / 100];
-    eprintln!(
-        "110 Photos, first {:?}, total {:?}, {} foreground pairs, p95 {:?}",
-        first,
-        started.elapsed(),
-        latency.len(),
-        p95
-    );
-    assert!(p95 < Duration::from_millis(250));
-    assert!(
-        edits > 0,
-        "no foreground write until the whole Card finished"
-    );
+        assert!(!worker.is_finished());
+        assert_eq!(landed(), 2);
+        std::fs::write(&stuck, &late).unwrap();
+        assert_eq!(worker.join().unwrap(), 4);
+    });
 }
 
 #[test]
@@ -825,4 +799,34 @@ fn reviewed_export_freezes_edits_and_commits_delivery_once() {
         std::fs::read(file).unwrap(),
         std::fs::read(folder.join(file.file_name().unwrap())).unwrap()
     );
+}
+
+/// The app quit while moving Photos to today's rendering: the one it had saved isn't moved
+/// again, the rest are, once each.
+#[test]
+fn moving_edits_to_todays_rendering_goes_on_where_a_quit_left_it() {
+    let l = library(3);
+    let edit = json!({ "global": { "exposure": 0.3, "shadows": 20 } });
+    let mut lib = Library::open(&l.root).unwrap();
+    for &id in &l.ids {
+        lib.write_recipe(id, &edit, Author::Person, None).unwrap();
+    }
+    drop(lib);
+    let db = rusqlite::Connection::open(l.root.join("library.db")).unwrap();
+    db.pragma_update(None, "user_version", 21).unwrap();
+    let mut lib = Library::open(&l.root).unwrap();
+    assert!(jobs::queue_due_conversion(&mut lib).unwrap());
+    // It saved the first Photo, and was killed on the second.
+    let first = lib.to_convert().unwrap()[0];
+    let moved = lib.save_converted(first, 1, &Default::default()).unwrap();
+    assert!(moved);
+    let gone = i64::from(i32::MAX) + 1;
+    db.execute("UPDATE jobs SET status = 'running', pid = ?1", [gone])
+        .unwrap();
+    start_again(&l.root);
+    jobs::drain(&l.tools, Compute::Balanced).unwrap();
+    for &id in &l.ids {
+        assert_eq!(lib.versions(id).unwrap().len(), 2, "Photo {id}");
+    }
+    assert!(lib.to_convert().unwrap().is_empty());
 }

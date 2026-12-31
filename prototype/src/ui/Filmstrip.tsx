@@ -34,7 +34,7 @@ export function Filmstrip({ order, pos, stackIds = [], upNext = false, moved, op
         const button = (
           <button key={id} className={cls} onClick={() => open(id)} aria-label={`${s.file}, ${s.reason}`} data-testid={`film-${id}`}>
             <PhotoView photo={s} size="tile" edits style={{ width: '100%', height: '100%', borderRadius: 0 }} />
-            <PickDot on={v === 'pick'} />
+            <PickDot on={v === 'pick'} you={id in state.overrides} />
           </button>
         );
         const thumb = onFlag ? (
@@ -59,7 +59,7 @@ export function Filmstrip({ order, pos, stackIds = [], upNext = false, moved, op
 }
 
 /** The filmstrip's Pick dot, which stamps on when the Photo is Picked while the strip is showing. */
-function PickDot({ on }: { on: boolean }) {
-  const stamp = useChanged(on);
-  return on ? <span key={stamp} className={`dot pick${stamp ? ' stamp' : ''}`} /> : null;
+function PickDot({ on, you }: { on: boolean; you: boolean }) {
+  const stamp = useChanged(on && you);
+  return on ? <span key={stamp} className={`dot pick${stamp && you ? ' stamp' : ''}`} /> : null;
 }

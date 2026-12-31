@@ -23,13 +23,12 @@ function Tile({ photo, recipe, look, s, label, title, why, selected, onPick, onP
   );
 }
 
-/** A take on its way: the photo, dimmed, developing under a shimmer, with its stage. */
-function Pending({ photo, recipe, look, n, stage, delay }: { photo: Photo; recipe: Recipe; look: Look | null; n: number; stage: string; delay: number }) {
+/** A take on its way: the photo, dimmed, with its stage. */
+function Pending({ photo, recipe, look, n, stage }: { photo: Photo; recipe: Recipe; look: Look | null; n: number; stage: string }) {
   return (
-    <div className="take pending" data-testid="take-pending" style={{ animationDelay: `${delay}ms` }} aria-label={`Suggestion ${n}: ${stage}`}>
+    <div className="take pending" data-testid="take-pending" aria-label={`Suggestion ${n}: ${stage}`}>
       <div className="take-dev">
         <PhotoView photo={photo} size="thumb" recipe={recipe} look={look} />
-        <div className="shimmer" style={{ animationDelay: `${delay * 2}ms` }} />
       </div>
       <span className="take-title">
         <span className="mono faint">+</span>
@@ -71,15 +70,15 @@ function jobLine(job: TakesJob, held: string | null): string {
 function TakesProgress({ job, held, onCancel }: { job: TakesJob; held: string | null; onCancel: () => void }) {
   const { progress, eta, elapsed } = useLive(job);
   const running = job.status === 'running';
-  const status = held ?? (running ? job.stage : job.ahead ? `Queued · ${job.ahead} ahead` : 'Starting');
+  const status = held ?? (running ? job.stage : job.ahead ? `Waiting for ${job.behind ?? 'other work'}` : 'Up next');
   const time = eta != null ? etaLeft(eta) : elapsed != null ? `${Math.round(elapsed)} s so far` : 'no timing yet';
   return (
     <div className="takes-progress" data-testid="takes-progress" role="status" aria-live="polite">
       <div className="takes-progress-text">
         <span className="takes-progress-stage">{status}</span>
-        <span className="mono faint">{time}</span>
+        {running && !held && <span className="mono faint">{time}</span>}
       </div>
-      <div className={`progress-track ${progress == null ? 'indeterminate' : ''} ${held ? 'held' : ''}`}>
+      <div className={`progress-track ${progress == null ? 'indeterminate' : ''} ${held || !running ? 'held' : ''}`}>
         <div style={progress == null ? undefined : { width: `${Math.round(progress * 100)}%` }} />
       </div>
       <button className="takes-cancel" onClick={onCancel} title="Cancel these Suggestions" aria-label="Cancel these Suggestions" data-testid="cancel-takes">
@@ -162,12 +161,13 @@ export function TakesPanel({ photo, recipe, look, list, pick, onPick, onPeek, on
           {list.map((s, i) => (
             <Tile key={s.id} photo={photo} recipe={s.recipe} look={look} s={s} label={String(i + 1)} title={s.title} why={s.why} selected={pick === i} onPick={() => onPick(i)} onPeek={(on) => onPeek?.(on ? i : undefined)} />
           ))}
-          {job && Array.from({ length: job.takes }, (_, i) => <Pending key={`${job.id}-${i}`} photo={photo} recipe={recipe} look={look} n={i + 1} stage={held ?? (job.status === 'running' ? job.stage : 'Queued')} delay={i * 90} />)}
+          {job && Array.from({ length: job.takes }, (_, i) => <Pending key={`${job.id}-${i}`} photo={photo} recipe={recipe} look={look} n={i + 1} stage={held ?? (job.status === 'running' ? job.stage : 'Queued')} />)}
         </div>
       )}
-      {list.length > 0 && (
-        <div className={current ? '' : 'dim'} data-testid="take-amount" title="How strong the Suggestion is: 0 is your edit, 100 the Suggestion. Double-click for 100.">
-          <Slider label="Amount" name="Suggestion amount" min={0} max={150} step={5} def={100} value={amount} display={`${amount}%`} onChange={(v) => current && onAmount(Math.round(v))} />
+      {/* Amount only while a Suggestion is previewed: at rest it would be a slider that does nothing (Greg, 2026-12-30). */}
+      {current && (
+        <div data-testid="take-amount" title="How strong the Suggestion is: 0 is your edit, 100 the Suggestion. Double-click for 100.">
+          <Slider label="Amount" name="Suggestion amount" min={0} max={150} step={5} def={100} value={amount} display={`${amount}%`} onChange={(v) => onAmount(Math.round(v))} />
         </div>
       )}
       {current && (

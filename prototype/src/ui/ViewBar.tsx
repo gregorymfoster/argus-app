@@ -1,24 +1,25 @@
 // The pieces of the v2 one-line header (Design pass v2): the icon view switch, Lightroom's
-// G / E / C / D. Loupe, Compare and Look share
-// them; any screen's header can.
+// G / E / C / D. the Loupe and any screen share
+// them.
 
 import type { ReactNode } from 'react';
 import { Columns2, LayoutGrid, SlidersHorizontal, Square } from 'lucide-react';
 import { go, routeNow } from '../router';
+import { isOpenedSet } from '../data/live';
 import { exportDraft } from '../data/exportDraft';
 import { useLibrary } from '../store/library';
-import { cullProgress, currentPass, editTarget, isEdited, picksOf, type Mode } from '../data/modes';
+import { cullProgress, currentPass, editTarget, isEdited, editPhotos, type Mode } from '../data/modes';
 import { SHOOT } from '../data/shoot';
 import { Kbd, Tip } from './kit';
 
 export type View = 'grid' | 'loupe' | 'compare' | 'edit';
 
-/** Grid, Loupe, Compare and Edit for `id`; Compare needs `compareIds` (a Stack or a selection). */
+/** Grid, Loupe, Side by side and Edit for `id`; Side by side needs `compareIds` (a Stack or a selection). */
 export function ViewSwitch({ view, id, compareIds }: { view: View; id?: string; compareIds?: string[] }) {
   const items: { v: View; label: string; key: string; icon: ReactNode; to?: () => void }[] = [
     { v: 'grid', label: 'Grid', key: 'G', icon: <LayoutGrid size={12} />, to: () => go({ name: 'cull' }) },
     { v: 'loupe', label: 'Loupe', key: 'E', icon: <Square size={12} />, to: id ? () => go({ name: 'loupe', id }) : undefined },
-    { v: 'compare', label: 'Compare', key: 'C', icon: <Columns2 size={12} />, to: compareIds && compareIds.length > 1 ? () => go(id && compareIds.includes(id) ? { name: 'moments', id } : { name: 'moments', ids: compareIds }) : undefined },
+    { v: 'compare', label: 'Side by side', key: 'C', icon: <Columns2 size={12} />, to: compareIds && compareIds.length > 1 ? () => go(id && compareIds.includes(id) ? { name: 'moments', id } : { name: 'moments', ids: compareIds }) : undefined },
     { v: 'edit', label: 'Edit', key: 'D', icon: <SlidersHorizontal size={12} />, to: id ? () => go({ name: 'edit', id }) : undefined },
   ];
   return (
@@ -62,7 +63,7 @@ export function goMode(mode: Mode, state: ReturnType<typeof useLibrary>['state']
 export function ModeSwitch({ mode, current }: { mode: Mode; current?: string }) {
   const { state, dispatch } = useLibrary();
   const cull = cullProgress(state);
-  const picks = picksOf(state);
+  const picks = editPhotos(state);
   const edited = picks.filter((p) => isEdited(state, p)).length;
   // Four steps, as words at every width (Greg, 2026-11-29). Work is not a step of the flow: it
   // opens from the Status bar and ⌘5, and its own header shows the switch with nothing on.
@@ -70,8 +71,8 @@ export function ModeSwitch({ mode, current }: { mode: Mode; current?: string }) 
   const items: { m: Mode; label: string; keys: string; count?: string; tip: string }[] = [
     { m: 'library', label: 'Library', keys: '⌘1', tip: 'Browse the Shoot: grid and Loupe' },
     { m: 'cull', label: 'Cull', keys: '⌘2', count: cull.total ? `${cull.done}/${cull.total}` : undefined, tip: 'Keep the best of each moment, side by side' },
-    { m: 'edit', label: 'Edit', keys: '⌘3', count: picks.length ? `${edited}/${picks.length}` : undefined, tip: 'Edit the Picks' },
-    { m: 'export', label: 'Export', keys: '⌘4', tip: review ? `Return to Export · ${review.ids.length - review.out.size}` : 'Export the Picks' },
+    { m: 'edit', label: 'Edit', keys: '⌘3', count: picks.length ? `${edited}/${picks.length}` : undefined, tip: isOpenedSet() ? 'Edit opened photos' : 'Edit the Picks' },
+    { m: 'export', label: 'Export', keys: '⌘4', tip: review ? `Return to Export · ${review.ids.length - review.out.size}` : isOpenedSet() ? 'Export opened photos' : 'Export the Picks' },
   ];
   return (
     <span className="mode-switch" role="group" aria-label="Mode" data-testid="mode-switch">

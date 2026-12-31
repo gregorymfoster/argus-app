@@ -56,6 +56,7 @@ const KIND: Record<string, string> = {
   pre_edit_shoot: "Shoot match",
   rank_presets: "Presets for you",
   learn_edits: "Learning your edits",
+  convert_edits: "New color engine",
   download_model: "Model download",
   resume_run: "Finishing interrupted work",
   send_photos: "Sending to Photos",
@@ -392,7 +393,7 @@ export function WorkScreen() {
         {held > 0 && !q?.run_now && (
           <div className="wm-runall" data-testid="work-run-all">
             <div className="grow">
-              <div className="wm-h">All the hard work, now</div>
+              <div className="wm-h">Run everything now</div>
               <span className="faint">
                 {Object.entries(s!.held.jobs)
                   .map(([k, n]) => `${n} ${KIND[k] ?? k}`)

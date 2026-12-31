@@ -495,6 +495,7 @@ export function Effects({ g, set }: { g: Adjust; set: SetGlobal }) {
 interface DenoiseStatus {
   raw: boolean;
   ready: boolean;
+  half?: boolean;
   full: boolean;
   job: { full: boolean; status: 'queued' | 'running'; done: number; total: number; eta_s: number | null } | null;
 }
@@ -546,15 +547,14 @@ const LENS_PROFILE: { value: NonNullable<Adjust['lensCorrections']>; label: stri
 
 export function Optics({ g, set }: { g: Adjust; set: SetGlobal }) {
   const ca = Boolean(g.removeCA);
-  const profile = g.lensCorrections ?? 'camera';
+  // Before 2026-12-31 an edit with no choice followed the camera.
+  const start = g.process === 1 ? 'camera' : 'off';
+  const profile = g.lensCorrections ?? start;
   const setProfile = (v: (typeof LENS_PROFILE)[number]['value']) => {
-    const next = { ...g };
-    if (v === 'camera') delete next.lensCorrections;
-    else next.lensCorrections = v;
-    set(next, LENS_PROFILE.find((p) => p.value === v)!.undo, 'lensCorrections');
+    set({ ...g, lensCorrections: v }, LENS_PROFILE.find((p) => p.value === v)!.undo, 'lensCorrections');
   };
   return (
-    <Section id="optics" title="Optics" closed aside={<Note n={changed(g, [...DEFRINGE, ...LENS]) + (ca ? 1 : 0) + (profile !== 'camera' ? 1 : 0)} />}>
+    <Section id="optics" title="Optics" closed aside={<Note n={changed(g, [...DEFRINGE, ...LENS]) + (ca ? 1 : 0) + (profile !== start ? 1 : 0)} />}>
       <div className="dev-sub faint sub-head">Lens corrections</div>
       <Seg value={profile} onChange={setProfile} label="Lens corrections" className="lens-profile" items={LENS_PROFILE} />
       <div className="dev-note faint">From the lens data Sony cameras write into each RAW.</div>

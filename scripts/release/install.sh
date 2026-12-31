@@ -192,18 +192,23 @@ install_argus() {
     say "  would copy Argus.app into $APPS and clear its quarantine flag"
     return
   fi
-  if pgrep -xq Argus; then
+  # Match the running app by its bundle path: its process is named argus-app, not Argus, so
+  # `pgrep -x Argus` never matched and 0.1.37 swapped the app under an open copy (2026-12-16).
+  if pgrep -qf "Argus.app/Contents/MacOS/"; then
+    WAS_RUNNING=1
     say "Quitting the running Argus first"
     osascript -e 'quit app "Argus"' >/dev/null 2>&1 || true
-    sleep 2
+    local waited=0
+    while pgrep -qf "Argus.app/Contents/MacOS/" && [ "$waited" -lt 20 ]; do sleep 1; waited=$((waited + 1)); done
+    pgrep -qf "Argus.app/Contents/MacOS/" && die "Argus is still open; quit it, then run this again"
   fi
   local dmg="$WORK/$DMG_NAME" got
   fetch "$DMG_URL" "$dmg"
   got=$(shasum -a 256 "$dmg" | awk '{print $1}')
   [ "$got" = "$DMG_SHA256" ] || die "the download's checksum doesn't match ($got, expected $DMG_SHA256); nothing was installed"
   install_app_from_dmg "$dmg" Argus
-  # Argus isn't notarized, so Gatekeeper would block its first launch. This clears the
-  # quarantine flag on Argus.app only; nothing else on the Mac changes.
+  # The checksum above vouches for this copy, so skip macOS's "downloaded from the internet"
+  # question. This clears the flag on Argus.app only; nothing else on the Mac changes.
   xattr -dr com.apple.quarantine "$APPS/Argus.app" 2>/dev/null || true
   did "Installed Argus $ARGUS_VERSION in $APPS (checksum verified)"
 }
@@ -262,6 +267,10 @@ finish() {
   say "Argus updates itself from now on. On first launch it asks where to keep your Library."
   say "Using your Claude plan instead of a local model: install Claude Code, run \`claude\` once to sign in,"
   say "then pick \"Your Claude plan\" in Settings > AI."
+  if [ "${WAS_RUNNING:-0}" = 1 ]; then
+    if [ "$OPEN" = 1 ]; then say "Argus was open, so it was quit for the update. Reopening it now."
+    else say "Argus was open, so it was quit for the update. Open it again from Applications."; fi
+  fi
   if [ "$OPEN" = 1 ]; then open "$APPS/Argus.app" 2>/dev/null || warn "couldn't open Argus; open it from Applications"; fi
 }
 
