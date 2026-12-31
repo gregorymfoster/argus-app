@@ -138,7 +138,13 @@ impl Input {
                 // Grey keeps its brightness.
                 let y = 0.2126 * g[0] + 0.7152 * g[1] + 0.0722 * g[2];
                 let base = Curve::rising(|s| profile.base(s));
-                let undo = Curve::new(|s| base.stops_at(lab::lightness(s.exp2() - FLOOR) / 100.0));
+                // Warmth takes white just above 1, where the curve has no answer: from white
+                // on, light counts stop for stop.
+                let white = tone::log2(1.0 + FLOOR);
+                let undo = Curve::new(|s| {
+                    let light = s.min(white).exp2() - FLOOR;
+                    base.stops_at(lab::lightness(light) / 100.0) + (s - white).max(0.0)
+                });
                 (SRGB_TO_PROPHOTO, g.map(|v| v / y), 0.0, Some((undo, ev)))
             }
         };

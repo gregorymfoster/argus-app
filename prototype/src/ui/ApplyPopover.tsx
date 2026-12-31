@@ -68,12 +68,15 @@ export interface ApplyProps {
   onClose: () => void;
 }
 
+/** Solid, unlike the other popovers: you judge photos in it, and the grid must not tint them. */
+const FRAME = 'apply-look w-[min(880px,calc(100vw-48px))] bg-raised p-0 backdrop-blur-none backdrop-saturate-100';
+
 /** The popover around a trigger (a header button). */
 export function ApplyPopover({ open, onOpenChange, testId, children, body }: { open: boolean; onOpenChange: (on: boolean) => void; testId: string; children: ReactNode; body: () => ReactNode }) {
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
       <PopoverTrigger asChild>{children}</PopoverTrigger>
-      <PopoverContent align="end" className="apply-look w-[min(880px,calc(100vw-48px))] p-0" onOpenAutoFocus={(e) => e.preventDefault()} onEscapeKeyDown={markEscape} data-testid={testId}>
+      <PopoverContent align="end" className={FRAME} onOpenAutoFocus={(e) => e.preventDefault()} onEscapeKeyDown={markEscape} data-testid={testId}>
         {open && body()}
       </PopoverContent>
     </Popover>
@@ -87,7 +90,7 @@ export function ApplyPopoverAt({ at, onClose, testId, children }: { at: DOMRect 
   return (
     <Popover open={!!at} onOpenChange={(o) => !o && onClose()}>
       <P.Anchor virtualRef={{ current: { getBoundingClientRect: () => rect.current } }} />
-      <PopoverContent align="end" className="apply-look w-[min(880px,calc(100vw-48px))] p-0" onOpenAutoFocus={(e) => e.preventDefault()} onEscapeKeyDown={markEscape} data-testid={testId}>
+      <PopoverContent align="end" className={FRAME} onOpenAutoFocus={(e) => e.preventDefault()} onEscapeKeyDown={markEscape} data-testid={testId}>
         {at && children}
       </PopoverContent>
     </Popover>

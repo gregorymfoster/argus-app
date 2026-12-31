@@ -363,6 +363,81 @@ fn vote(l: &mut Level, tg: &[(i32, i32)], nnf: &[(i32, i32)], cost: &[f32]) {
     }
 }
 
+/// The hole at `crop`'s full size from the work-size fill (`fill`, `ww` x `wh`): each
+/// pixel is copied whole from where its patch was matched, so grain and fine structure (a
+/// net's mesh) come with it, plus the work-size fill's tone where the copy differs, smoothed
+/// so seams between copied pieces fade. Voting at work size alone averaged such structure
+/// to a soft grey disc. Pixels with no usable match get the fill scaled up.
+fn full_size(
+    crop: &Plane,
+    hole: &[f32],
+    fill: &Plane,
+    tg: &[(i32, i32)],
+    nnf: &[(i32, i32)],
+) -> Plane {
+    let (cw, ch, ww, wh) = (crop.w, crop.h, fill.w, fill.h);
+    let (fx, fy) = (cw as f32 / ww as f32, ch as f32 / wh as f32);
+    let work = crop.resized(ww, wh);
+    let mut offset = vec![None; ww * wh];
+    // Tone correction: the fill minus what the copy brings, at work size.
+    let mut corr = vec![vec![0f32; ww * wh]; 3];
+    for (&(x, y), &(sx, sy)) in tg.iter().zip(nnf) {
+        let i = y as usize * ww + x as usize;
+        let j = sy as usize * ww + sx as usize;
+        offset[i] = Some((sx - x, sy - y));
+        for (k, c) in corr.iter_mut().enumerate() {
+            c[i] = fill.v[i * 3 + k] - work.v[j * 3 + k];
+        }
+    }
+    let r = 3;
+    let corr: Vec<Vec<f32>> = corr
+        .iter()
+        .map(|c| {
+            let b = crate::masks::refine::box_blur(c, ww, wh, r);
+            crate::masks::refine::box_blur(&b, ww, wh, r)
+        })
+        .collect();
+    let corr = Plane {
+        w: ww,
+        h: wh,
+        c: 3,
+        v: (0..ww * wh)
+            .flat_map(|i| [corr[0][i], corr[1][i], corr[2][i]])
+            .collect(),
+    }
+    .resized(cw, ch);
+    let mut out = fill.resized(cw, ch);
+    out.v
+        .par_chunks_mut(cw * 3)
+        .enumerate()
+        .for_each(|(y, row)| {
+            let wy = ((y as f32 / fy) as usize).min(wh - 1);
+            for x in 0..cw {
+                if hole[y * cw + x] <= 0.0 {
+                    continue;
+                }
+                let wx = ((x as f32 / fx) as usize).min(ww - 1);
+                let Some((dx, dy)) = offset[wy * ww + wx] else {
+                    continue;
+                };
+                let sx = x as i64 + (dx as f32 * fx).round() as i64;
+                let sy = y as i64 + (dy as f32 * fy).round() as i64;
+                if sx < 0 || sy < 0 || sx >= cw as i64 || sy >= ch as i64 {
+                    continue;
+                }
+                let j = sy as usize * cw + sx as usize;
+                if hole[j] > 0.01 {
+                    continue;
+                }
+                let i = y * cw + x;
+                for k in 0..3 {
+                    row[x * 3 + k] = crop.v[j * 3 + k] + corr.v[i * 3 + k];
+                }
+            }
+        });
+    out
+}
+
 /// A level's patch matches kept for the next level: targets, their matches and the level width.
 type Field = (Vec<(i32, i32)>, Vec<(i32, i32)>, usize);
 
@@ -551,10 +626,10 @@ pub fn remove(img: &mut RgbImage, region: &Region, seed: u64) {
         filled = level.img;
     }
     // Back to crop size, then into the Photo, blended by the region's own softness.
-    let filled = if s < 1.0 {
-        filled.resized(cw, ch)
-    } else {
-        filled
+    let filled = match (s < 1.0, &prev) {
+        (true, Some((tg, nnf, pw))) if *pw == ww => full_size(&crop, &chole, &filled, tg, nnf),
+        (true, _) => filled.resized(cw, ch),
+        _ => filled,
     };
     for y in 0..ch {
         for x in 0..cw {
@@ -645,6 +720,74 @@ mod tests {
         let mut again = before.clone();
         remove(&mut again, &region, 7);
         assert_eq!(again.data, img.data);
+    }
+
+    /// A hole bigger than the work size: the fill keeps the grain and fine pattern around it
+    /// instead of a soft patch (the 0.1.45 report: a soft grey disc on a net on a RAW).
+    #[test]
+    fn a_big_hole_keeps_the_fine_detail_around_it() {
+        let (w, h) = (1600usize, 1100usize);
+        let mut rng = Rng(3);
+        let mut img = RgbImage {
+            width: w,
+            height: h,
+            data: (0..w * h)
+                .flat_map(|i| {
+                    let (x, y) = (i % w, i / w);
+                    // A 3 px mesh with grain on it.
+                    let mesh = if x % 3 == 0 || y % 3 == 0 {
+                        70.0
+                    } else {
+                        150.0
+                    };
+                    let v = (mesh + rng.range(-20, 20) as f32).clamp(0.0, 255.0) as u8;
+                    [v, v, v]
+                })
+                .collect(),
+        };
+        let (cx, cy, r) = (800.0f32, 550.0f32, 260.0f32);
+        let hole: Vec<f32> = (0..w * h)
+            .map(|i| {
+                let (x, y) = ((i % w) as f32, (i / w) as f32);
+                f32::from(((x - cx).powi(2) + (y - cy).powi(2)).sqrt() < r)
+            })
+            .collect();
+        for (i, &a) in hole.iter().enumerate() {
+            if a > 0.0 {
+                img.data[i * 3..i * 3 + 3].copy_from_slice(&[128, 128, 128]);
+            }
+        }
+        remove(
+            &mut img,
+            &Region {
+                x0: 0,
+                y0: 0,
+                w,
+                h,
+                alpha: hole.clone(),
+            },
+            5,
+        );
+        // Neighbour differences: the mesh and grain, inside the filled hole and outside it.
+        let busy = |inside: bool| {
+            let (mut sum, mut n) = (0f32, 0f32);
+            for y in 1..h - 1 {
+                for x in 1..w - 1 {
+                    let d = ((x as f32 - cx).powi(2) + (y as f32 - cy).powi(2)).sqrt();
+                    if (inside && d < r - 20.0) || (!inside && d > r + 20.0 && d < r + 200.0) {
+                        let v = |x: usize, y: usize| f32::from(img.data[(y * w + x) * 3]);
+                        sum += (v(x, y) - v(x + 1, y)).abs() + (v(x, y) - v(x, y + 1)).abs();
+                        n += 1.0;
+                    }
+                }
+            }
+            sum / n
+        };
+        let (inside, outside) = (busy(true), busy(false));
+        assert!(
+            inside > 0.8 * outside && inside < 1.25 * outside,
+            "detail inside {inside} vs around {outside}"
+        );
     }
 
     #[test]

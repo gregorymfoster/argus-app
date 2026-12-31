@@ -213,6 +213,7 @@ fn window_analysis(
         sky_w: scene.sky_w,
         sky_h: scene.sky_h,
         faces: vec![],
+        who: vec![],
         depth: None,
     }
 }

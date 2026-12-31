@@ -341,6 +341,59 @@ mod inspection {
     }
 
     #[test]
+    fn preview_of_a_pasted_click_finds_the_same_person() {
+        if !crate::has_bench() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("photos");
+        std::fs::create_dir(&src).unwrap();
+        let bench = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../fixtures/bench/cull/2024-08-10/photos/"
+        );
+        for f in ["DSC05583.jpg", "DSC05593.jpg", "DSC05576.jpg"] {
+            std::fs::copy(format!("{bench}{f}"), src.join(f)).unwrap();
+        }
+        let t = Tools::new(dir.path().join("t.library"));
+        t.call("import_folder", json!({"folder":src})).unwrap();
+        let photos = t.call("list_photos", json!({})).unwrap();
+        let Part::Json(list) = &photos[0] else {
+            panic!()
+        };
+        let id = |f: &str| {
+            list.as_array()
+                .unwrap()
+                .iter()
+                .find(|p| {
+                    p["file_name"].as_str().unwrap_or("").contains(f)
+                        || p["path"].as_str().unwrap_or("").contains(f)
+                })
+                .unwrap_or_else(|| panic!("{f} in {list}"))["id"]
+                .as_i64()
+                .unwrap()
+        };
+        let (from, same, other) = (id("DSC05583"), id("DSC05593"), id("DSC05576"));
+        t.call("add_mask", json!({"photo_ids":[from],"name":"Brown shirt","mask":{"kind":"select","points":[{"x":0.27,"y":0.6}]},"adjust":{"exposure":0.5}})).unwrap();
+        let args = json!({"photo_ids":[same, other],"long_edge":256,"change":{"kind":"paste","from":from,"groups":["masks"]}});
+        let out = t.call("apply_preview", args).unwrap();
+        let Part::Json(info) = &out[0] else { panic!() };
+        let missed = |id: i64| {
+            info["frames"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|f| f["photo_id"] == id)
+                .unwrap()
+                .get("missed")
+                .cloned()
+                .unwrap_or(json!([]))
+        };
+        assert_eq!(missed(same), json!([]), "{info}");
+        assert_eq!(missed(other), json!(["Brown shirt"]), "{info}");
+    }
+
+    #[test]
     fn preview_batch_separates_images_and_preserves_app_contract() {
         let (_dir, t) = library();
         let args = json!({"photo_ids":[1],"long_edge":96,"change":{"kind":"recipes","recipes":{"1":{"global":{"exposure":0.5}}}}});

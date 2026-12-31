@@ -492,12 +492,14 @@ fn put_yours(lib: &Library, list: &[Preset]) -> Result<()> {
     lib.set_setting(YOURS_KEY, &json!(list))
 }
 
-/// A built-in Preset or one of the person's, by id.
+/// A built-in Preset or one of the person's, by id, or by the name they see.
 pub fn find_in(lib: &Library, id: &str) -> Result<Preset> {
-    if let Some(p) = yours(lib)?.into_iter().find(|p| p.id == id) {
-        return Ok(p);
+    let all: Vec<Preset> = yours(lib)?.into_iter().chain(builtin().to_vec()).collect();
+    let named = |p: &&Preset| p.name.eq_ignore_ascii_case(id.trim());
+    match all.iter().find(|p| p.id == id).or(all.iter().find(named)) {
+        Some(p) => Ok(p.clone()),
+        None => find(id).cloned(),
     }
-    find(id).cloned()
 }
 
 /// A Preset named `name` from `recipe`'s settings in `groups` (as it renders: the caller

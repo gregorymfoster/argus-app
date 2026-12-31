@@ -511,7 +511,7 @@ pub fn face_crops(
 }
 
 /// The face and some hair and chin around it, square, `edge` px.
-fn crop_face(img: &image::RgbImage, f: &Face, edge: u32) -> image::RgbImage {
+pub(crate) fn crop_face(img: &image::RgbImage, f: &Face, edge: u32) -> image::RgbImage {
     let (w, h) = (img.width() as f32, img.height() as f32);
     let side = (f.w * w).max(f.h * h) * 1.5;
     let cx = (f.x + f.w / 2.0) * w;

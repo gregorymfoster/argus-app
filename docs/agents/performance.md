@@ -118,7 +118,11 @@ One `render_photo` or `render_detail` call through `argus serve`, A7R V RAW, 4-c
 | 24 MP JPEG, Exposure: before | 435 | 566 | not timed |
 | 24 MP JPEG, Exposure: after | 19 | 51 | 157 |
 
-The Drag preview is now as sharp as the view when the machine keeps up (`domain/dragEdge.ts`: the quickest of the last three renders under 33 ms), and then letting go has nothing left to wait for. The cloud box never keeps up, so its drags stay at 768 px. `just drag-latency` there, one RAW, 5 drags each: a frame's age went from 128 to 112 ms plain and 184 to 108 ms with the look, and letting go to sharp from about 250 to 173 ms and 630 to 188 ms. The harness now splits an age into waiting for the frame before, the engine, and the page's own decode and paint (25, 50 and 34 ms). With the limit lifted by hand, every drag after its first frame was drawn at 1536 px. Not timed on the Mac yet.
+The Drag preview is now as sharp as the view when the machine keeps up (`domain/dragEdge.ts`: the quickest of the last three renders under 33 ms), and then letting go has nothing left to wait for. The cloud box never keeps up, so its drags stay at 768 px. `just drag-latency` there, one RAW, 5 drags each: a frame's age went from 128 to 112 ms plain and 184 to 108 ms with the look, and letting go to sharp from about 250 to 173 ms and 630 to 188 ms. The harness now splits an age into waiting for the frame before, the engine, and the page's own decode and paint (25, 50 and 34 ms). With the limit lifted by hand, every drag after its first frame was drawn at 1536 px.
+
+On Greg's Mac (2026-12-31, WebKit, load under 6, one A7R V RAW, median of 3 drags) an age is 36 ms plain (wait 3, engine 11, page 21; p90 41) and 47 with the look (7, 19, 16; p90 56), at 45 updates a second drawn at 1536 px, and sharp 4 and 27 ms after letting go. The harness served the development page until that day, which read 47 and 58: its updates take 14 ms where the shipped page takes 4 (cloud). What is left of the page's share is React 4, the JPEG 6 and waiting for the screen 8, so a GPU live view would save little and isn't planned.
+
+The same run found what the cloud box had hidden: opening a photo took 43 ms on the Mac where the old rendering took 30, and previews 52 against 39, while four cloud cores showed no difference. The colour noise measure (`capture.rs`, `Noise::of`) ran on one core with fifteen waiting. On every core it takes 7 ms here instead of 19, and the pictures are the same. The Mac then opened a photo in 37 ms and drew previews in 46 (medians of three). The rest is the noise cleaning itself (`capture::quiet`, a quarter of an open), which the old rendering didn't have. Reading its rows in place instead of copying them gained nothing, and measuring the noise on a quarter of the samples gained 1 ms and changed 1 value in 100 by 1 of 255, so neither was kept.
 
 ## Rules
 
@@ -127,6 +131,7 @@ The Drag preview is now as sharp as the view when the machine keeps up (`domain/
 - Grid-sized images use `size="tile"` on `PhotoView` (the 480 px thumbnail). Large views keep `thumb` or `full`.
 - No `backdrop-filter` or CSS `filter` on anything repeated per tile. An identity filter is left off the `<img>`.
 - A command a screen calls for a whole Shoot does one query, not one per Photo.
+- A new step in opening or drawing a photo is timed on the Mac too (`just speed`, same RAWs as its baseline): four cloud cores hide a step that runs on one, sixteen don't.
 - Anything that re-renders the Edit photo on every change goes through `useLiveRender`, so drags get the Drag preview; what a step makes that the slider doesn't change is kept in a `Recent` (`engine/src/recent.rs`); measure with `just drag-latency` before and after.
 - Grid tiles stay memoised: pass data props that keep their identity (no fresh objects or arrays per render) and route handlers through `act`.
 

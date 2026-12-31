@@ -231,7 +231,7 @@ Use existing libraries and don't hand-roll what they already do: shadcn/ui on Ra
 | panel | #1B1B1A | content: grid, side panel |
 | canvas | #151515 | neutral ground behind the photo in Loupe and Edit |
 | photo-well | #1B1B1B | neutral placeholder under grid and filmstrip thumbnails |
-| raised | #222221 | cards, composer |
+| raised | #222221 | cards, composer, the Apply popover (solid: photos are judged in it) |
 | raised-2 | #262625 | raised rows |
 | glass | #212120 at 82% + blur | menus, ⌘K palette, tooltips |
 | border | white 6.5% | panel and card hairlines |

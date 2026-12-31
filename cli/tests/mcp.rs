@@ -109,7 +109,7 @@ async fn claude_desktop_style_session_over_stdio() {
     assert_eq!(text(&r)["imported"], 3, "{r:?}");
 
     let r = call("get_contact_sheet", json!({ "shoot_id": 1 })).await;
-    assert_eq!(text(&r)["photos"][2]["n"], 3);
+    assert_eq!(text(&r)["photos"].as_array().unwrap().len(), 3);
     match &r.content[1] {
         ContentBlock::Image(img) => assert_eq!(img.mime_type, "image/jpeg"),
         c => panic!("expected the sheet image, got {c:?}"),

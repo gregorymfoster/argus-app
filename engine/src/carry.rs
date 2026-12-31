@@ -77,12 +77,17 @@ impl Small {
             let y = (((f.y + f.h / 2.0) * self.height as f32) as usize).min(self.height - 1);
             plane[y * self.width + x]
         };
-        let f = a
+        let (i, f) = a
             .faces
             .iter()
-            .filter(|f| at(f) > 0.5)
-            .max_by(|p, q| (p.w * p.h).total_cmp(&(q.w * q.h)))?;
-        crate::masks::face_vector(&self.rgb, self.width, self.height, f)
+            .enumerate()
+            .filter(|(_, f)| at(f) > 0.5)
+            .max_by(|(_, p), (_, q)| (p.w * p.h).total_cmp(&(q.w * q.h)))?;
+        a.who
+            .get(i)
+            .cloned()
+            .flatten()
+            .or_else(|| crate::masks::face_vector(&self.rgb, self.width, self.height, f))
     }
 
     /// Whether `mask` finds nothing here (or can't be resolved, as with no such face).

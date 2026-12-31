@@ -59,6 +59,14 @@ pub fn run(folders: &[PathBuf], baseline: &Path, save: bool) -> Result<bool, Box
         let e = decode.entry(raw.model.clone()).or_insert(json!([]));
         e.as_array_mut().unwrap().push(json!(ms(t)));
     }
+    let shot_on = |v: &Value| json!(v.as_array().map_or(0, Vec::len));
+    m.insert(
+        "raws".into(),
+        decode
+            .iter()
+            .map(|(k, v)| (k.clone(), shot_on(v)))
+            .collect(),
+    );
     for (model, v) in &decode {
         let v: Vec<f64> = v
             .as_array()
@@ -167,31 +175,67 @@ pub fn run(folders: &[PathBuf], baseline: &Path, save: bool) -> Result<bool, Box
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
-    let mut regressions = Vec::new();
-    if let Some(Value::Object(base)) = all.get(&machine) {
-        for (k, v) in &m {
-            // Only timings regress; sizes are informational.
-            let (Some(now), Some(was)) = (v.as_f64(), base.get(k).and_then(Value::as_f64)) else {
-                continue;
-            };
-            let timing = k.ends_with("_ms") || k.contains("_ms[") || k.contains("_ms_");
-            if timing && now > was * TOLERANCE && now - was > 5.0 {
-                regressions.push(json!({ "metric": k, "baseline": was, "now": now }));
-            }
-        }
-    }
+    let found = match all.get(&machine) {
+        Some(Value::Object(base)) => regressions(base, &m),
+        _ => Ok(vec![]),
+    };
     let out = json!({
         "machine": machine,
-        "samples": raws.len(),
         "metrics": m,
         "card_estimate": card,
         "baseline": all.contains_key(&machine),
-        "regressions": regressions,
+        "regressions": found.as_deref().unwrap_or_default(),
     });
     println!("{}", serde_json::to_string_pretty(&out)?);
     if save {
         all.insert(machine, Value::Object(m));
         std::fs::write(baseline, serde_json::to_string_pretty(&all)? + "\n")?;
+        return Ok(true);
     }
-    Ok(regressions.is_empty())
+    Ok(found?.is_empty())
+}
+
+/// The timings that got slower than the baseline. An error when it was timed on other RAWs:
+/// a few of them can't fill many cores and cameras differ, so the numbers don't compare (on
+/// 2026-12-31 three RAWs against a baseline of more read as previews at half the speed).
+fn regressions(base: &Map<String, Value>, now: &Map<String, Value>) -> Result<Vec<Value>, String> {
+    if base.get("raws") != now.get("raws") {
+        let raws = |m: &Map<String, Value>| m.get("raws").map_or("others".into(), Value::to_string);
+        return Err(format!(
+            "this machine's baseline was timed on other RAWs ({}, now {}). Run it on those, or record these with --save",
+            raws(base),
+            raws(now)
+        ));
+    }
+    // Only timings regress; sizes are informational.
+    let timing = |k: &str| k.ends_with("_ms") || k.contains("_ms[") || k.contains("_ms_");
+    Ok(now
+        .iter()
+        .filter_map(|(k, v)| Some((k, v.as_f64()?, base.get(k)?.as_f64()?)))
+        .filter(|(k, now, was)| timing(k) && *now > was * TOLERANCE && now - was > 5.0)
+        .map(|(k, now, was)| json!({ "metric": k, "baseline": was, "now": now }))
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn timed(raws: u32, open: f64) -> Map<String, Value> {
+        let m = json!({ "raws": { "ILCE-7RM5": raws }, "edit_open_ms": open, "preview_kb": open });
+        m.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn only_the_same_raws_compare() {
+        let slower = regressions(&timed(3, 20.0), &timed(3, 40.0)).unwrap();
+        assert_eq!(slower.len(), 1, "the timing, not the size: {slower:?}");
+        assert!(regressions(&timed(3, 20.0), &timed(3, 24.0))
+            .unwrap()
+            .is_empty());
+        assert!(regressions(&timed(9, 20.0), &timed(3, 40.0)).is_err());
+        let mut old = timed(3, 20.0);
+        old.remove("raws");
+        assert!(regressions(&old, &timed(3, 20.0)).is_err());
+    }
 }

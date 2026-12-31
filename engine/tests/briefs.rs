@@ -247,6 +247,47 @@ fn a_job_agreed_in_the_chat_shows_in_argus_too() {
     );
 }
 
+/// The chat that was editing is gone (closed, or out of room) and a new one picks the job up.
+#[test]
+fn a_new_chat_is_told_where_the_last_one_stopped() {
+    let (_tmp, t, ids) = library(3);
+    hand_over(&t, BriefKind::Edit, &ids, "");
+    let how = || {
+        let start = ai(&t, "start_here", json!({}));
+        start["brief"]["how"].as_str().unwrap().to_string()
+    };
+    assert!(how().contains("start at step 3"), "{}", how());
+    styles(&t, &ids);
+    assert!(how().contains("haven't been shown"), "{}", how());
+
+    let ask = |edits: Value| {
+        let args = json!({ "photo_ids": ids, "edits": edits });
+        ai(&t, "ask_person", args)["ask_id"].as_i64().unwrap()
+    };
+    let answer = |id: i64, a: Value| {
+        let mut args = a;
+        args["ask_id"] = json!(id);
+        person(&t, "answer_ask", args);
+    };
+    let first = ask(json!(["Natural", "Faded"]));
+    let read = |id: i64| format!("read_answer with ask_id {id}");
+    assert!(how().contains("haven't answered") && how().contains(&read(first)));
+    answer(first, json!({ "note": "softer" }));
+    assert!(how().contains("no chat was listening") && how().contains(&read(first)));
+    ai(&t, "read_answer", json!({ "ask_id": first }));
+    assert!(how().contains("other styles"), "{}", how());
+
+    // A fix they asked for isn't lost behind the style they chose before it.
+    let choice = ask(json!(["Harbor", "Faded"]));
+    answer(choice, json!({ "choice": "Harbor" }));
+    ai(&t, "read_answer", json!({ "ask_id": choice }));
+    assert!(how().contains("style is chosen"), "{}", how());
+    let check = ask(json!(["Harbor"]));
+    let fixes = json!({ ids[1].to_string(): "darker" });
+    answer(check, json!({ "choice": "Harbor", "fixes": fixes }));
+    assert!(how().contains(&read(check)), "{}", how());
+}
+
 #[test]
 fn a_question_is_asked_once_at_a_time_and_answered_once() {
     let (_tmp, t, ids) = library(2);

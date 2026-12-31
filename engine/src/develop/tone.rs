@@ -202,8 +202,10 @@ impl Curve {
         })
     }
 
-    /// The stops at which a rising curve reaches `value`.
+    /// The stops at which a rising curve reaches `value`, or comes closest to it.
     pub fn stops_at(&self, value: f32) -> f32 {
+        let [last, rise] = self.steps[Self::STEPS - 1];
+        let value = value.min(last + rise);
         let i = self.steps.partition_point(|s| s[0] < value).max(1) - 1;
         let [v, d] = self.steps[i];
         let f = if d > 0.0 {

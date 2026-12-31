@@ -95,7 +95,8 @@ impl Tools {
         {
             return Err(Error(match name {
                 "undo_batch" => "Pass batch_id and its revisions as expected, as the edit returned them. In a new chat, agent_status with shoot_id lists ai_edit_batches and review_selection gives the revisions.",
-                _ => "Use review_selection first. Supply its revisions as expected (inside args for start_run).",
+                "export_photos" | "start_run" => "Use review_selection first. Supply its revisions as expected (inside args for start_run).",
+                _ => "Use review_selection first and supply its revisions as expected. For a slider, Mask or Spot, save_draft is simpler: it needs no revisions and shows the change before it's saved.",
             }.into()));
         }
         paths::settle(name, &mut args)?;

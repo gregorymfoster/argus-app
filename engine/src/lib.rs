@@ -23,6 +23,7 @@ pub mod bursts;
 pub mod carry;
 pub mod color;
 pub mod commands;
+pub mod compare_faces;
 pub mod compute;
 pub mod convert;
 #[cfg(target_os = "macos")]

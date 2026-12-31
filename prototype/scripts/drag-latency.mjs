@@ -15,10 +15,11 @@
 // Recipe; prints medians and spread, writes JSON to out/perf/.
 //
 //   node scripts/drag-latency.mjs [--photos 2] [--drags 5] [--scale 2] [--label name]
-//   (`just drag-latency` builds the CLI first.) Imports the sample RAWs into a temp Library.
+//   (`just drag-latency` builds the CLI and dist/ first: the development page takes 10 ms more
+//   to draw each frame than the one that ships.) Imports the sample RAWs into a temp Library.
 //   ARGUS_BIN=../target/fast/argus    the bridge binary (default shown)
 
-import { createServer } from 'vite';
+import { preview } from 'vite';
 import { chromium, webkit } from 'playwright';
 import { spawn, execFileSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
@@ -83,12 +84,11 @@ const RECIPES = sample ? { saved: sample.global } : {
   look: { highlights: -63, shadows: 47, vibrance: 14, tint: 6, clarity: 20, texture: 15, sharpen: 40 },
 };
 
-const server = await createServer({
-  configFile: new URL('../vite.config.ts', import.meta.url).pathname,
-  server: { port: 5199, strictPort: true, proxy: { '/api': `http://127.0.0.1:${port}`, '/previews': `http://127.0.0.1:${port}` } },
+const server = await preview({
+  root: new URL('..', import.meta.url).pathname,
+  preview: { port: 5199, strictPort: true, proxy: { '/api': `http://127.0.0.1:${port}`, '/previews': `http://127.0.0.1:${port}` } },
   logLevel: 'error',
 });
-await server.listen();
 let browser;
 
 // In the page: which render request carried which Hue, and when each came back on screen.

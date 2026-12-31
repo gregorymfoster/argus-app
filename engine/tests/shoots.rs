@@ -588,26 +588,36 @@ fn merging_real_sized_shoots_with_the_same_name_is_quick() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("Library");
     let mut lib = Library::open(&root).unwrap();
+    let name = "2026-11-27_Afternoon";
     let t0 = std::time::Instant::now();
-    let a = import_n(&mut lib, dir.path(), "2026-11-27_Afternoon", 0, 280);
+    let a = import_n(&mut lib, dir.path(), name, 0, 280);
     let imported = t0.elapsed();
-    let b = import_n(&mut lib, dir.path(), "2026-11-27_Afternoon", 1000, 4);
-    let n = ids(&lib, a).len() + ids(&lib, b).len();
+    let small: Vec<i64> = (1..=5)
+        .map(|k| import_n(&mut lib, dir.path(), name, k * 1000, 4))
+        .collect();
     drop(lib);
     let tools = Tools::new(&root);
-    let t0 = std::time::Instant::now();
-    let r = call(
-        &tools,
-        "merge_shoots",
-        json!({ "shoot_id": a, "shoot_ids": [b] }),
-    );
-    let took = t0.elapsed();
-    assert_eq!(r["photos"].as_u64().unwrap() as usize, n, "{r}");
-    // Measured against the Import just before, so a busy machine slows both.
+    // The quickest of five: a busy machine can stop any one merge for longer than the whole
+    // Import took (125 ms on 2026-12-31), but a merge that does slow work is slow every time.
+    let took = (1..)
+        .zip(&small)
+        .map(|(k, b)| {
+            let t0 = std::time::Instant::now();
+            let r = call(
+                &tools,
+                "merge_shoots",
+                json!({ "shoot_id": a, "shoot_ids": [b] }),
+            );
+            let took = t0.elapsed();
+            assert_eq!(r["photos"], 280 + 4 * k, "{r}");
+            took
+        })
+        .min()
+        .unwrap();
     eprintln!("imported in {imported:?}, merged in {took:?}");
     assert!(
         took < imported,
-        "merging {n} Photos took {took:?}, importing them {imported:?}"
+        "merging took {took:?} at best, importing 280 Photos {imported:?}"
     );
     let lib = Library::open(&root).unwrap();
     assert_eq!(lib.shoots().unwrap().len(), 1);

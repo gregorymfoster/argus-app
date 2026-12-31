@@ -1214,8 +1214,9 @@ button.people-tile:hover { background: var(--hover); }
 .apply-look-body { display: flex; flex-direction: column; max-height: min(640px, calc(100vh - 120px)); }
 .apply-look-head { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 12px; border-bottom: 1px solid var(--border); white-space: nowrap; flex: none; }
 .apply-look-title { font-weight: 500; color: var(--text); }
-.apply-look-note { display: flex; align-items: center; gap: 8px; padding: 8px 12px 0; font-size: 11.5px; color: var(--text-3); white-space: nowrap; flex: none; }
-.apply-look-note > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* Always two lines tall, so the photos stay put when the progress bar beside it goes. */
+.apply-look-note { display: flex; align-items: center; min-height: 40px; gap: 8px; padding: 8px 12px 0; font-size: 11.5px; line-height: 16px; color: var(--text-3); white-space: nowrap; flex: none; }
+.apply-look-note > span:first-child { min-width: 0; white-space: normal; }
 .apply-look-bar { width: 280px; flex: none; }
 .apply-look-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(124px, 1fr)); gap: 8px; padding: 10px 12px; overflow-y: auto; min-height: 0; }
 .apply-look-foot > span { min-width: 0; }

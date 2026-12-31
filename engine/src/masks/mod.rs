@@ -241,17 +241,9 @@ impl Edge {
         }
         let shift = self.shift.clamp(-100.0, 100.0) / 100.0;
         if shift != 0.0 {
-            // Outside a straight edge, a box of radius 2r covers (2r - d) / (4r + 1) of
-            // Mask at distance d, so twice its mean ramps from 1 at the edge to 0 at 2r:
-            // the max of the two grows the Mask by about r. The mirror shrinks it.
-            let b = refine::box_blur(p, w, h, 2 * px(0.01 * shift.abs()));
-            p.par_iter_mut().zip(b).for_each(|(v, m)| {
-                *v = if shift > 0.0 {
-                    v.max((m * 2.0).min(1.0))
-                } else {
-                    v.min((m * 2.0 - 1.0).max(0.0))
-                }
-            });
+            // The lightest (out) or darkest (in) weight within r: soft weights such as hair
+            // keep their strength and only move, where a threshold would drop them.
+            *p = refine::spread(p, w, h, px(0.01 * shift.abs()), shift > 0.0);
         }
         let feather = self.feather.clamp(0.0, 100.0) / 100.0;
         if feather > 0.0 {
@@ -410,6 +402,9 @@ pub struct Analysis {
     pub sky_w: usize,
     pub sky_h: usize,
     pub faces: Vec<Face>,
+    /// Who each of `faces` is (SFace, same order), read from the Photo's preview, where a
+    /// face is big enough; small renders can't read them themselves.
+    pub who: Vec<Option<Vec<f32>>>,
     /// The depth map, when Lens Blur asked for it ([`DEPTH_FACT`]).
     pub depth: Option<crate::lens_blur::Depth>,
 }
@@ -423,7 +418,7 @@ pub struct Coverage {
 }
 
 /// The Facts an [`Analysis`] is made from (ADR 0013).
-pub const ANALYSIS_FACTS: &[&str] = &["segment", "sky", "faces"];
+pub const ANALYSIS_FACTS: &[&str] = &["segment", "sky", "faces", "identity"];
 /// The Fact Lens Blur adds to an [`Analysis`].
 pub const DEPTH_FACT: &str = "depth";
 
@@ -436,13 +431,20 @@ impl Analysis {
             || rayon::join(|| models::segment(&small), || models::detect_faces(&small)),
             || models::sky(&small),
         );
+        let faces = faces?;
+        let rgb: Vec<f32> = img.data.iter().map(|&v| f32::from(v) / 255.0).collect();
+        let who = faces
+            .iter()
+            .map(|f| face_vector(&rgb, img.width, img.height, f))
+            .collect();
         let n = models::SCENE_OUT;
         Ok(Analysis {
             seg: seg?,
             sky: sky?,
             sky_w: n,
             sky_h: n,
-            faces: faces?,
+            faces,
+            who,
             depth: None,
         })
     }
@@ -462,6 +464,10 @@ impl Analysis {
             sky_w: n,
             sky_h: n,
             faces: faces::read(get("faces")?),
+            who: facts
+                .get("identity")
+                .map(crate::analyzers::identity::vectors)
+                .unwrap_or_default(),
             depth: facts
                 .get(DEPTH_FACT)
                 .map(crate::analyzers::depth::read)
@@ -803,7 +809,7 @@ impl Canvas<'_> {
                     .iter()
                     .enumerate()
                     .filter_map(|(i, f)| {
-                        let v = face_vector(rgb, self.width, self.height, f)?;
+                        let v = self.face_who(i, f, rgb)?;
                         Some((v.iter().zip(who).map(|(a, b)| a * b).sum::<f32>(), i))
                     })
                     .max_by(|a, b| a.0.total_cmp(&b.0));
@@ -1282,6 +1288,15 @@ fn shrink_planes(
 pub const SAME_FACE: f32 = 0.35;
 
 /// Face `f`'s identity vector read from `rgb` (w x h, 0..1); None when it is too small.
+impl Canvas<'_> {
+    /// Who face `i` (`f`) of the analysis is: as stored, else read from this canvas.
+    pub fn face_who(&self, i: usize, f: &Face, rgb: &[f32]) -> Option<Vec<f32>> {
+        self.analysis
+            .and_then(|a| a.who.get(i).cloned().flatten())
+            .or_else(|| face_vector(rgb, self.width, self.height, f))
+    }
+}
+
 pub fn face_vector(rgb: &[f32], w: usize, h: usize, f: &Face) -> Option<Vec<f32>> {
     use crate::analyzers::identity;
     if (f.w * w as f32).max(f.h * h as f32) < identity::MIN_FACE_PX {

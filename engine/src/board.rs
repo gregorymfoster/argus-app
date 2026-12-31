@@ -13,8 +13,8 @@ pub const MAX_BYTES: usize = 700_000;
 /// Smallest useful cell: below this a face is a few pixels.
 pub const MIN_CELL: usize = 320;
 
-const GAP: usize = 6;
-const LABEL: usize = 24;
+pub(crate) const GAP: usize = 6;
+pub(crate) const LABEL: usize = 24;
 const GROUND: u8 = 24;
 
 pub struct Cell {
@@ -90,11 +90,7 @@ pub fn compose(rows: &[Vec<Cell>]) -> Result<RgbImage> {
         .collect();
     let width = columns.iter().sum::<usize>() + GAP * (across + 1);
     let height = heights.iter().map(|h| h + LABEL + GAP).sum::<usize>() + GAP;
-    let mut out = RgbImage {
-        width,
-        height,
-        data: vec![GROUND; width * height * 3],
-    };
+    let mut out = blank(width, height);
     let mut y = GAP;
     for (row, h) in rows.iter().zip(&heights) {
         let mut x = GAP;
@@ -108,14 +104,19 @@ pub fn compose(rows: &[Vec<Cell>]) -> Result<RgbImage> {
     Ok(out)
 }
 
-/// Two boards, one under the other.
-pub fn stack(top: RgbImage, below: RgbImage) -> RgbImage {
-    let (width, height) = (top.width.max(below.width), top.height + below.height);
-    let mut out = RgbImage {
+/// An empty place on a board.
+pub fn blank(width: usize, height: usize) -> RgbImage {
+    RgbImage {
         width,
         height,
         data: vec![GROUND; width * height * 3],
-    };
+    }
+}
+
+/// Two boards, one under the other.
+pub fn stack(top: RgbImage, below: RgbImage) -> RgbImage {
+    let (width, height) = (top.width.max(below.width), top.height + below.height);
+    let mut out = blank(width, height);
     paste(&mut out, 0, 0, &top);
     paste(&mut out, 0, top.height, &below);
     out

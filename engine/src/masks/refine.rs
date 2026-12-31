@@ -42,6 +42,75 @@ pub(crate) fn resize_in(
 
 /// Mean over a (2r+1)² box, clamped at the borders (each output divides by the pixels
 /// actually covered). Separable running sums: O(pixels) whatever the radius.
+/// Each pixel of `src` (w x h) set to the largest (`grow`) or smallest value within `r`
+/// pixels across and down: grey dilation or erosion by a square. Outside the frame counts
+/// as nothing, so a Mask touching the border keeps touching it. O(1) a pixel (van Herk).
+pub fn spread(src: &[f32], w: usize, h: usize, r: usize, grow: bool) -> Vec<f32> {
+    if r == 0 {
+        return src.to_vec();
+    }
+    let pick = if grow { f32::max } else { f32::min };
+    let none = if grow {
+        f32::NEG_INFINITY
+    } else {
+        f32::INFINITY
+    };
+    let line = |get: &dyn Fn(usize) -> f32, n: usize, out: &mut dyn FnMut(usize, f32)| {
+        // Running picks forward and back within blocks of 2r+1; any window of that size
+        // is the back run of one block and the forward run of the next.
+        let k = 2 * r + 1;
+        let m = n + 2 * r;
+        let at = |i: usize| {
+            if i < r || i >= n + r {
+                none
+            } else {
+                get(i - r)
+            }
+        };
+        let mut fwd = vec![none; m];
+        let mut back = vec![none; m];
+        for i in 0..m {
+            fwd[i] = if i % k == 0 {
+                at(i)
+            } else {
+                pick(fwd[i - 1], at(i))
+            };
+        }
+        for i in (0..m).rev() {
+            back[i] = if i % k == k - 1 || i == m - 1 {
+                at(i)
+            } else {
+                pick(back[i + 1], at(i))
+            };
+        }
+        for i in 0..n {
+            out(i, pick(back[i], fwd[i + 2 * r]));
+        }
+    };
+    let mut across = vec![0f32; w * h];
+    across
+        .par_chunks_mut(w)
+        .zip(src.par_chunks(w))
+        .for_each(|(o, row)| {
+            line(&|i| row[i], w, &mut |i, v| o[i] = v);
+        });
+    let mut down = vec![0f32; w * h];
+    let cols: Vec<Vec<f32>> = (0..w)
+        .into_par_iter()
+        .map(|x| {
+            let mut col = vec![0f32; h];
+            line(&|y| across[y * w + x], h, &mut |y, v| col[y] = v);
+            col
+        })
+        .collect();
+    for (x, col) in cols.iter().enumerate() {
+        for (y, v) in col.iter().enumerate() {
+            down[y * w + x] = *v;
+        }
+    }
+    down
+}
+
 pub fn box_blur(src: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
     if r == 0 {
         return src.to_vec();

@@ -83,34 +83,26 @@ fi
 # Tauri notarizes by itself when these are set; local.sh notarizes the .dmg with notarytool instead.
 unset APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID APPLE_API_KEY APPLE_API_ISSUER APPLE_API_KEY_PATH APPLE_CERTIFICATE
 node -e '
-  const [v, k, e, id] = process.argv.slice(1);
+  const [v, k, e, id, out] = process.argv.slice(1);
   console.log(JSON.stringify({ version: v,
-    bundle: { resources: { "../target/release/argus": "bin/argus" }, createUpdaterArtifacts: true, macOS: { signingIdentity: id } },
+    bundle: { resources: { [`../${out}/argus`]: "bin/argus" }, createUpdaterArtifacts: true, macOS: { signingIdentity: id } },
     plugins: { updater: { pubkey: k, endpoints: [e] } } }));' \
-  "$VERSION" "$(cat "$KEY.pub")" "https://github.com/$RELEASE_REPO/releases/latest/download/latest.json" "$SIGN_ID" \
+  "$VERSION" "$(cat "$KEY.pub")" "https://github.com/$RELEASE_REPO/releases/latest/download/latest.json" "$SIGN_ID" "$OUT" \
   > "$OUT/release.conf.json"
 export TAURI_SIGNING_PRIVATE_KEY="$KEY"
 TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$(cat "$KEY.password")"
 export TAURI_SIGNING_PRIVATE_KEY_PASSWORD
-# Argus's one public Google OAuth client for Drive backup (ADR 0020), built into the engine
-# with option_env!. Google's downloaded client JSON stays on this Mac and never in the repo or
-# the public mirror. Without it the build still ships; Settings then says Drive sign-in is off.
-OAUTH="$HOME/.config/argus/google-oauth.json"
-if [ -f "$OAUTH" ]; then
-  ARGUS_GOOGLE_DRIVE_CLIENT_ID="$(node -e 'const j=require(process.argv[1]); console.log((j.installed||j).client_id)' "$OAUTH")"
-  ARGUS_GOOGLE_DRIVE_CLIENT_SECRET="$(node -e 'const j=require(process.argv[1]); console.log((j.installed||j).client_secret)' "$OAUTH")"
-  export ARGUS_GOOGLE_DRIVE_CLIENT_ID ARGUS_GOOGLE_DRIVE_CLIENT_SECRET
-else
-  echo "release: no $OAUTH, so this build has no Google Drive sign-in" >&2
-fi
-# Bundle the same engine and protocol as the window, including on a clean Mac.
-export ARGUS_RELEASE_VERSION="$VERSION"
-"${PRIO[@]}" cargo build --locked --release -p argus-cli
-[ "$(target/release/argus --version)" = "argus $VERSION" ] || die "helper version mismatch"
+# The version and Drive client the engine is built with; `just release-candidate` set them before its
+# check and mac-e2e already, so the helper below is the binary they built and tested.
+. scripts/release/build-env "$VERSION"
+# `fast` has the release profile's settings (Cargo.toml), so this reuses the check's build.
+"${PRIO[@]}" cargo build --locked --profile fast -p argus-cli
+cp target/fast/argus "$OUT/argus"   # signed below; target/fast/argus stays the build's own
+[ "$("$OUT/argus" --version)" = "argus $VERSION" ] || die "helper version mismatch"
 # Tauri signs only the app's own executable; the helper rides along as a resource, and
 # notarization rejects any executable not signed with the Developer ID, hardened, timestamped.
 if [ "$SIGN_ID" != - ]; then
-  codesign --force --options runtime --timestamp -s "$SIGN_ID" target/release/argus || die "couldn't sign the helper"
+  codesign --force --options runtime --timestamp -s "$SIGN_ID" "$OUT/argus" || die "couldn't sign the helper"
 fi
 # npm ci wipes and reinstalls node_modules; skip it when the lockfile hasn't changed since.
 scripts/cached app-npm --in app/package.json --in app/package-lock.json --out app/node_modules \

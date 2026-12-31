@@ -216,3 +216,52 @@ fn face_crops_are_square_jpegs_in_the_library() {
     .unwrap();
     assert_eq!(again[&key], out[&key]);
 }
+
+#[test]
+fn a_burst_is_compared_face_by_face() {
+    if !crate::has_bench() {
+        return;
+    }
+    let (_tmp, tools) = library();
+    let lib = Library::open(tools.library()).unwrap();
+    let ids: Vec<i64> = lib
+        .list_photos(&PhotoFilter::default())
+        .unwrap()
+        .iter()
+        .map(|p| p.id)
+        .collect();
+    let mut parts = tools
+        .call("compare_faces", json!({ "photo_ids": ids }))
+        .unwrap();
+    let Some(Part::Jpeg(board)) = parts.pop() else {
+        panic!("no board");
+    };
+    let board = image::load_from_memory(&board).unwrap();
+    assert!(board.width().max(board.height()) <= 2048);
+    let Part::Json(told) = parts.remove(0) else {
+        panic!("no words");
+    };
+    let count = |key: &str| told[key].as_array().unwrap().len();
+    assert_eq!(
+        count("photos") + count("no_faces") + count("left"),
+        ids.len()
+    );
+    // The same few friends: people are fewer than faces, and nobody is in a frame twice.
+    let mut faces = 0;
+    let mut people = std::collections::BTreeSet::new();
+    for photo in told["photos"].as_array().unwrap() {
+        let mut here = std::collections::BTreeSet::new();
+        for face in photo["faces"].as_array().unwrap() {
+            faces += 1;
+            if let Some(p) = face["person"].as_str() {
+                assert!(here.insert(p), "{p} twice in {photo}");
+                people.insert(p);
+            }
+        }
+    }
+    assert!(!people.is_empty() && people.len() < faces, "{told}");
+    // One Photo too many comes back as left, not dropped.
+    let many: Vec<i64> = ids.iter().copied().cycle().take(41).collect();
+    let told = json1(&tools, "compare_faces", json!({ "photo_ids": many }));
+    assert!(!told["left"].as_array().unwrap().is_empty());
+}

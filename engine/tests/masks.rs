@@ -968,6 +968,20 @@ fn refine_edge_shifts_feathers_and_smooths() {
         r(&inn),
         r(&hard)
     );
+    // Soft weights (hair, a person's matte at 0.3..0.6) move in a little; a threshold
+    // dropped them all (the Mac check of 0.1.45: shift -20 took 42% off a person).
+    let mut soft_disc = hard.iter().map(|v| v * 0.45).collect::<Vec<_>>();
+    let before = area(&soft_disc);
+    argus_engine::masks::Edge {
+        shift: -20.0,
+        ..Default::default()
+    }
+    .apply(&mut soft_disc, w, h);
+    assert!(
+        area(&soft_disc) > 0.9 * before,
+        "a small shift in keeps soft weights: {} of {before}",
+        area(&soft_disc)
+    );
     let feathered = plane(json!({"feather": 100}));
     assert!(
         soft(&feathered) > 4 * soft(&hard).max(1),
@@ -1050,9 +1064,22 @@ fn one_whole_person_is_cut_from_the_next_with_sam() {
     };
     let (p0, p1) = (person(0), person(1));
     let share = |f: &dyn Fn(usize) -> f32| (0..w * h).map(f).sum::<f32>() / (w * h) as f32;
+    // Refine edge's Shift moves this matte's edge a little and keeps its soft hair.
+    let mut moved = p1.clone();
+    argus_engine::masks::Edge {
+        shift: -20.0,
+        feather: 40.0,
+        ..Default::default()
+    }
+    .apply(&mut moved, w, h);
+    let moved = share(&|k| moved[k]);
     let both = share(&|k| p0[k].min(p1[k]));
     let (s0, s1) = (share(&|k| p0[k]), share(&|k| p1[k]));
     assert!(s0 > 0.08 && s1 > 0.15, "each is someone: {s0} {s1}");
+    assert!(
+        moved > 0.85 * s1 && moved < s1,
+        "shift -20 takes a sliver: {moved} of {s1}"
+    );
     eprintln!("overlap {both} s0 {s0} s1 {s1}");
     assert!(both < 0.01, "overlap {both} of the frame");
 }

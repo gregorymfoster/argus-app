@@ -176,13 +176,13 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name:"review_selection",
-            description:"Review ordered photo_ids, all Picks of a Shoot (picks_of), or a saved selection. numbers takes a subset by position. short saves a reusable local reference. compact omits revisions. Pass revisions as expected for edits and include selection on Export to check flags and membership.",
-            input_schema:json!({"type":"object","properties":{"photo_ids":ids,"selection":{"type":"string"},"numbers":ids,"picks_of":id,"short":{"type":"boolean"},"compact":{"type":"boolean"}}}),
+            description:"Review ordered photo_ids, all Picks of a Shoot (picks_of), or a saved selection. short saves a reusable local reference. compact omits revisions. Pass revisions as expected for edits and include selection on Export to check flags and membership.",
+            input_schema:json!({"type":"object","properties":{"photo_ids":ids,"selection":{"type":"string"},"picks_of":id,"short":{"type":"boolean"},"compact":{"type":"boolean"}}}),
             read_only:true,
         },
         ToolSpec {
             name: "get_contact_sheet",
-            description:"Up to 30 numbered Photos per page. Give exactly one of shoot_id, ordered photo_ids across Shoots, or a copied selection. Set edited to see saved edits. Check preview for fallback originals. With compact, each Photo is an array in fields order and common values are in shared.",
+            description:"Up to 30 Photos per page, each marked with its photo_id. Give exactly one of shoot_id, ordered photo_ids across Shoots, or a copied selection. Set edited to see saved edits. Check preview for fallback originals. With compact, each Photo is an array in fields order and common values are in shared.",
             input_schema:json!({"type":"object","properties":{"shoot_id":id,"photo_ids":ids,"selection":{"type":"string"},"compact":{"type":"boolean"},"edited":{"type":"boolean"},"page":{"type":"integer","minimum":1}}}),
             read_only: true,
         },
@@ -369,19 +369,6 @@ impl Tools {
                         }
                         None => resolve(lib, &key, request.photo_ids, request.selection)?,
                     };
-                    let scope = scope.filter(|_| request.numbers.is_none());
-                    let ids = if let Some(numbers) = request.numbers {
-                        numbers
-                            .into_iter()
-                            .map(|n| {
-                                ids.get(n.wrapping_sub(1))
-                                    .copied()
-                                    .ok_or_else(|| Error(format!("No Photo number {n}")))
-                            })
-                            .collect::<Result<Vec<_>>>()?
-                    } else {
-                        ids
-                    };
                     lib.check_revisions(&ids, None)?;
                     let revisions = lib.revisions(&ids)?;
                     let items = ids
@@ -559,7 +546,6 @@ struct Review {
     picks_of: Option<ShootId>,
     photo_ids: Option<Vec<PhotoId>>,
     selection: Option<String>,
-    numbers: Option<Vec<usize>>,
 }
 
 // Keep Recipe revisions separate: changing a flag must invalidate the handoff, but
@@ -825,8 +811,9 @@ fn compact_rows(info: &mut Value, rows: &[Value]) {
     );
 }
 
-/// One page of a Shoot's Contact sheet: a grid JPEG with each cell numbered (1-based
-/// position in capture order across the whole Shoot) and a legend for those numbers.
+/// One page of a Shoot's Contact sheet: a grid JPEG with each cell marked with its
+/// Photo id, and a legend in the same order. Ids and not positions: every other tool takes an
+/// id, and an assistant that reads a position off the sheet edits the wrong Photo.
 fn contact_sheet(lib: &Library, key: &str, a: GetContactSheet) -> Result<Vec<Part>> {
     let shoot = a.shoot_id;
     let page = a.page.unwrap_or(1);
@@ -844,15 +831,9 @@ fn contact_sheet(lib: &Library, key: &str, a: GetContactSheet) -> Result<Vec<Par
         return Err(Error(format!("page {page} is out of range 1..={pages}")));
     }
     let first = (page - 1) * SHEET_PER_PAGE;
-    let on_page: Vec<(usize, &Photo)> = photos
-        .iter()
-        .enumerate()
-        .skip(first)
-        .take(SHEET_PER_PAGE)
-        .map(|(i, p)| (i + 1, p))
-        .collect();
+    let on_page: Vec<&Photo> = photos.iter().skip(first).take(SHEET_PER_PAGE).collect();
 
-    let ids = on_page.iter().map(|(_, p)| p.id).collect::<Vec<_>>();
+    let ids = on_page.iter().map(|p| p.id).collect::<Vec<_>>();
     let revisions = lib.revisions(&ids)?;
     let edited: Vec<_> = ids
         .iter()
@@ -867,7 +848,7 @@ fn contact_sheet(lib: &Library, key: &str, a: GetContactSheet) -> Result<Vec<Par
     let root = lib.root();
     let thumbs = on_page
         .par_iter()
-        .map(|(_, p)| {
+        .map(|p| {
             let img = paths
                 .get(&p.id)
                 .and_then(|path| path.as_ref())
@@ -895,10 +876,10 @@ fn contact_sheet(lib: &Library, key: &str, a: GetContactSheet) -> Result<Vec<Par
             ))
         })
         .collect::<Result<Vec<_>>>()?;
-    let legend: Vec<Value> = on_page.iter().zip(&thumbs).map(|((n,p),(_,preview))|{
+    let legend: Vec<Value> = on_page.iter().zip(&thumbs).map(|(p,(_,preview))|{
         let rev = &revisions[&p.id];
         let version = rev.split('.').next().and_then(|n| n.parse::<i64>().ok()).unwrap_or(0);
-        json!({"n":n,"photo_id":p.id,"file_name":p.file_name,"shoot_id":p.shoot_id,
+        json!({"photo_id":p.id,"file_name":p.file_name,"shoot_id":p.shoot_id,
             "version":version,"revision":rev,"preview":preview,"captured_at":p.captured_at,
             "verdict":p.verdict,"verdict_by":p.verdict_by,"stars":p.stars,"stack":p.stack,"stack_rank":p.stack_rank,"best":p.best})
     }).collect();
@@ -920,7 +901,7 @@ fn contact_sheet(lib: &Library, key: &str, a: GetContactSheet) -> Result<Vec<Par
         rows * SHEET_CELL,
         image::Rgb([24, 24, 24]),
     );
-    for (i, ((n, _), (t, _))) in on_page.iter().zip(&thumbs).enumerate() {
+    for (i, (p, (t, _))) in on_page.iter().zip(&thumbs).enumerate() {
         let (cx, cy) = (
             (i as u32 % SHEET_COLUMNS) * SHEET_CELL,
             (i as u32 / SHEET_COLUMNS) * SHEET_CELL,
@@ -930,7 +911,7 @@ fn contact_sheet(lib: &Library, key: &str, a: GetContactSheet) -> Result<Vec<Par
             cy + (SHEET_CELL - t.height()) / 2,
         );
         image::imageops::replace(&mut sheet, t, x as i64, y as i64);
-        draw_number(&mut sheet, cx + 4, cy + 4, *n);
+        draw_number(&mut sheet, cx + 4, cy + 4, p.id as usize);
     }
     Ok(vec![
         Part::Json(info),

@@ -51,6 +51,8 @@ try {
     'stress-cull-big-stack-next-too': ['?demo=culled&stress=1#/moments', ['Tab', 'Shift+ArrowDown']],
     'stress-selection': ['?demo=culled&stress=1#/moments/sel/p1,p2'],
     'stress-apply-look': ['?demo=culled&stress=1#/edit/p15', ['Shift+ControlOrMeta+A'], 1500],
+    // The longest note any Apply popover has.
+    'stress-paste': ['?demo=culled&stress=1#/cull', ['ControlOrMeta+a', 'Shift+ControlOrMeta+c', 'Enter', 'Shift+ControlOrMeta+v'], 1500],
     'stress-export': ['?demo=culled&stress=1#/export'],
     'ask-choose': ['?demo=culled&ai=choose#/ask'],
     'ask-check': ['?demo=culled&ai=check#/ask'],

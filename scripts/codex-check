@@ -17,7 +17,7 @@ import http.server, json, os, pathlib, shutil, subprocess, sys, tempfile, thread
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ARGUS = os.environ.get("ARGUS_BIN", str(ROOT / "target/fast/argus"))
 CODEX = os.environ.get("CODEX") or next(
-    (str(p) for a in ("ChatGPT", "Codex") if (p := pathlib.Path(f"/Applications/{a}.app/Contents/Resources/codex")).exists()), shutil.which("codex"))
+    (str(p) for a in ("ChatGPT", "Codex") for at in ("codex-cli/bin/codex", "codex") if (p := pathlib.Path(f"/Applications/{a}.app/Contents/Resources/{at}")).is_file()), shutil.which("codex"))
 # From outside Apr 2022-Apr 2024, as in fresh-chat.
 PHOTOS = ["2024-11-01_DSC07697", "2024-06-04_DSC04396", "2026-06-13_DSC06956"]
 

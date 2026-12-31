@@ -322,6 +322,41 @@ fn a_blown_highlight_stays_white_when_the_photo_is_warmed() {
     assert!(r > b + 0.05, "grey didn't warm: {r} {b}");
 }
 
+/// A rendered picture's white comes back as the light the camera's curve made white of, and
+/// warmth takes it just above that. It once came back 4 stops brighter there, out of
+/// Highlights' reach, so a blown sky kept hard-edged white patches.
+#[test]
+fn a_rendered_pictures_blown_sky_stays_smooth_when_warmed_and_darkened() {
+    let warm = Adjust {
+        temp: 12.0,
+        highlights: -80.0,
+        ..Default::default()
+    };
+    // A sky that brightens to white and stays there, over a darker ground.
+    let (w, h) = (96, 64);
+    let rgb: Vec<f32> = (0..w * h)
+        .flat_map(|i| {
+            let (x, y) = ((i % w) as f32 / w as f32, i / w);
+            [if y < h / 2 {
+                (0.7 + 0.5 * x).min(1.0)
+            } else {
+                0.1
+            }; 3]
+        })
+        .collect();
+    let out = render(&scene(None, &rgb, w, h), &warm, &rgb, w, h);
+    let sky = &out[(8 * w * 3)..(9 * w * 3)];
+    for (a, b) in sky
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .zip(&sky.as_chunks::<3>().0[1..])
+    {
+        let step = to8(b[1]).abs_diff(to8(a[1]));
+        assert!(step <= 4, "a step of {step} in a smooth sky: {a:?} {b:?}");
+    }
+}
+
 #[test]
 fn log2_is_close_and_smooth_across_octaves() {
     for i in 0..4000 {

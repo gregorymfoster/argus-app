@@ -91,7 +91,7 @@ What is left (2026-12-31, the same 20 RAWs, his picture as the target): his own 
   The old slider blurs one width, and high ISO speckle comes in blotches up to 30 pixels wide, so the new step works at five sizes and reads how much noise there is off the picture. The sharpening is what his pictures measure as: about 0.67 at one pixel wide.
 - Developing one 61 MP RAW from the file, new rendering against today's (cloud box, median of 3): 0.15 s against 0.12 at 1,536 pixels, 1.9 s against 1.6 at full size. A slider step pays for none of it, except on a photo with Denoise on, which is sharpened again each step (about 0.01 s).
 - The 100% view reads the noise off its own tile. On 12 photos and 144 tiles its colours were within 1% of the export's in most, 4.8% in the worst (a very dark ISO 12800 frame).
-- A slider step repeated work the slider doesn't change: a 24 MP JPEG was read from disk again (435 ms, now 19), a RAW's colour table was built again (33 ms a step at drag size, now 17 for the light sliders). While dragging, the photo dropped to 768 pixels; it now stays at 1,536 when the machine draws that in 33 ms. Cloud box; not measured on the Mac. The table is in `docs/agents/performance.md`.
+- A slider step repeated work the slider doesn't change: a 24 MP JPEG was read from disk again (435 ms, now 19), a RAW's colour table was built again (33 ms a step at drag size, now 17 for the light sliders). While dragging, the photo dropped to 768 pixels; it now stays at 1,536 when the machine draws that in 33 ms. Cloud box; his Mac draws every drag at that size, about 46 updates a second. The table is in `docs/agents/performance.md`.
 
 ## Photos already edited, Presets and Quick fixes
 
@@ -128,6 +128,8 @@ So what the fit learned about colour is about Lightroom, not about one sensor. N
 So about 3 of the 5 points sit inside the picture: local Masks (the bench doesn't record which photos have one), Lightroom's own local tone mapping, single hues. The brightness error follows from nothing in the photo or the sliders.
 
 One pattern did show: in flat, hazy scenes his shadows are darker than ours, in harsh ones lighter (r 0.47 with the spread of the light). The profile already bends to four numbers read off the photo. Holding that bend less tightly, or giving it the spread of the light instead of the mean, gained 0.06 to 0.08 of 5.19 on unseen days (250 steps, five folds; 90% range -0.18 to +0.02 by day for the best). Not built: nobody would see it, and it would redraw every photo he has edited.
+
+Nor is there a pattern in where it sits. A model that saw each block's colour, its surroundings at three sizes, its place in the frame, the photo's light and all his sliders, taught on four fifths of the days, made the other fifth 0.1 to 0.3 worse, not better (closer on 35 of 69 photos, a coin toss). What is left belongs to each photo, so more fitting on these pairs won't reach it.
 
 ## Limits
 

@@ -26,7 +26,8 @@ pub(super) fn specs() -> Vec<ToolSpec> {
             input_schema: json!({ "type": "object", "required": ["drafts"], "additionalProperties": false, "properties": {
                 "drafts": { "type": "array", "minItems": 1, "items": { "type": "object", "required": ["photo_ids", "name"], "additionalProperties": false, "properties": {
                     "photo_ids": ids, "name": name,
-                    "from": { "type": "string", "description": "saved, original, auto (Argus's Auto on the saved edit) or another Draft. Default: this Draft, or saved for a new one" },
+                    "from": { "type": "string", "description": "saved, original, auto (Auto on the saved edit) or another Draft. Default: this Draft, else saved" },
+                    "preset": { "type": "string", "description": "A Preset put on first (list_presets)" },
                     "set": { "type": "object", "description": "edit_recipe settings (see find_tools), plus local.<id>.<setting> and spots.<id>.<field>" },
                     "relative": { "type": "boolean", "description": "Add numbers in set to the current values" },
                     "local": { "type": "array", "description": "Local adjustments to add, or change by id", "items": { "type": "object", "properties": {
@@ -38,7 +39,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
                     "spots": { "type": "array", "description": "Spots to add, or change by id: a circle (x, y, r) or a stroke (dots), mode heal, clone or remove", "items": { "type": "object" } },
                     "remove": { "type": "array", "items": { "type": "string" }, "description": "Ids of local adjustments and Spots to take out" },
                     "recipe": { "type": "object", "description": "A whole Recipe instead of from" },
-                    "note": { "type": "string", "description": "Shown to the person: the idea on the first line, then up to three short lines" } } } } } }),
+                    "note": { "type": "string", "description": "Shown to the person: the idea, then up to three short lines" } } } } } }),
             read_only: false,
         },
         ToolSpec {
@@ -67,7 +68,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
             description: INSPECT_DOC,
             input_schema: json!({ "type": "object", "additionalProperties": false, "properties": {
                 "photo_id": id,
-                "photo_ids": { "type": "array", "items": { "type": "integer" }, "minItems": 1, "description": "A quicker look at many: each frame and its worst spot, findings only. Call again with the left ones, then by photo_id where it found something" },
+                "photo_ids": { "type": "array", "items": { "type": "integer" }, "minItems": 1, "description": "A quicker look at many: each frame and its largest new Spot or worst place. Call again with the ones in left, then by photo_id where it found something" },
                 "edit": { "type": "string", "description": "A Draft, saved (default) or \"version 3\"" },
                 "against": { "type": "string", "description": "original (default), saved, or another Draft" } } }),
             read_only: true,
@@ -84,12 +85,12 @@ pub(super) fn specs() -> Vec<ToolSpec> {
     ]
 }
 
-const SAVE_DRAFT_DOC: &str = "Keep a named edit beside a Photo without changing its saved edit: sliders, local adjustments with Masks, and Spots, on many Photos in one call. \
-Saving the same name again refines it. \
+const SAVE_DRAFT_DOC: &str = "Keep a named edit beside a Photo, its saved edit unchanged: sliders, Masks and Spots, many Photos in one call. \
+The same name again refines it. \
 e.g. {\"drafts\": [{\"photo_ids\": [7, 9], \"name\": \"Editorial\", \"set\": {\"contrast\": 12}, \"local\": [{\"id\": \"face\", \"mask\": {\"kind\": \"faces\"}, \"adjust\": {\"exposure\": 0.3}}]}]}, \
 then {\"photo_ids\": [9], \"name\": \"Editorial\", \"set\": {\"local.face.exposure\": 0.15}}.";
 
-const INSPECT_DOC: &str = "See what an edit did to a Photo: a board (before and after, faces at 100%, each suspicious spot) and measurements: \
+const INSPECT_DOC: &str = "See what an edit did to a Photo: a board (before and after, faces at 100%, what each new Spot left behind, each suspicious place) and measurements: \
 findings (seams at Mask edges, halos, smoothed-over skin, lifted noise, new clipping; each with panel and local_id), faces and local adjustments before and after (CIELAB light and chroma, clipped percent, detail_kept 0..1). \
 Findings are places to look, not verdicts. None can still mean a wrong Mask, so read the board.";
 
@@ -105,6 +106,7 @@ struct DraftEdit {
     photo_ids: Vec<PhotoId>,
     name: String,
     from: Option<String>,
+    preset: Option<String>,
     #[serde(default)]
     set: BTreeMap<String, Value>,
     #[serde(default)]
@@ -271,8 +273,13 @@ impl Tools {
         // Work out every Draft first: picking a Spot's source or measuring Auto is slow, and
         // one bad entry should leave them all as they were.
         let mut ready: Vec<(PhotoId, &DraftEdit, DraftStart, Recipe, String)> = Vec::new();
+        let yours = crate::presets::yours(lib)?;
         for d in &a.drafts {
             settings::read_heads(lib, &d.photo_ids, &d.set);
+            let preset = match &d.preset {
+                Some(p) => Some(crate::presets::find_in(lib, p)?),
+                None => None,
+            };
             for &id in &d.photo_ids {
                 let photo = lib.find_photo(id)?;
                 let was = lib.draft(id, &d.name).ok();
@@ -287,6 +294,9 @@ impl Tools {
                     None if from == "auto" => self.auto_recipe(id, &start.recipe)?,
                     None => start.recipe.clone(),
                 };
+                if let Some(p) = &preset {
+                    r = crate::presets::apply_among(&r, p, 1.0, &yours)?;
+                }
                 for path in d.remove.iter() {
                     let had = r.local.len() + r.spots.len();
                     r.local.retain(|l| &l.id != path);
@@ -610,6 +620,8 @@ fn show(photo: &Photo, (r, analysis, close, edge): &View) -> Result<Shown> {
 const DETAIL: usize = 500;
 /// Close ups on the inspection board, faces and findings together.
 const PANELS: usize = 4;
+/// New Spots shown besides: what a removal left behind is only seen by looking.
+const SPOTS: usize = 2;
 
 /// One edit measured against another at full size, and the close ups worth showing.
 struct Inspected {
@@ -621,6 +633,72 @@ struct Inspected {
     panels: Vec<(CloseUp, String)>,
     faces: usize,
     info: Value,
+}
+
+impl CloseUp {
+    /// Whether a place on `img` is well inside this view of it.
+    fn shows(&self, img: &RgbImage, x: f64, y: f64) -> bool {
+        let long = img.width.max(img.height) as f64;
+        let away = |a: f64, b: f64, side: usize| (a - b).abs() * side as f64 / long;
+        away(self.x, x, img.width).max(away(self.y, y, img.height)) < self.size * 0.35
+    }
+}
+
+/// The Spots `after` has and `before` hasn't, largest first, each in the middle of a view
+/// twice its size, 1:1 at the closest. Ones the crop leaves out are missing.
+fn new_spots(
+    photo: &Photo,
+    after: &Recipe,
+    before: &Recipe,
+    img: &RgbImage,
+) -> Vec<(CloseUp, String)> {
+    let matrix = to_original(photo.width, photo.height, &after.crop);
+    let (w, h) = (photo.width.max(1) as f64, photo.height.max(1) as f64);
+    let long = img.width.max(img.height) as f64;
+    let mut spots: Vec<(f64, CloseUp, String)> = after
+        .spots
+        .iter()
+        .filter(|s| s.opacity > 0.0 && !before.spots.contains(s))
+        .filter_map(|s| {
+            let circle = [crate::masks::Dot {
+                x: s.x,
+                y: s.y,
+                r: s.r,
+            }];
+            let dots = if s.dots.is_empty() {
+                &circle[..]
+            } else {
+                &s.dots
+            };
+            let edge = |at: fn(&crate::masks::Dot) -> f64, side: f64| {
+                let ends = |sign: f64| {
+                    dots.iter()
+                        .map(move |d| at(d) * side + sign * d.r * w.max(h))
+                };
+                (
+                    ends(-1.0).fold(f64::MAX, f64::min),
+                    ends(1.0).fold(f64::MIN, f64::max),
+                )
+            };
+            let ((x0, x1), (y0, y1)) = (edge(|d| d.x, w), edge(|d| d.y, h));
+            let (x, y) = to_visible(matrix, ((x0 + x1) / 2.0 / w, (y0 + y1) / 2.0 / h));
+            let across = (x1 - x0).max(y1 - y0);
+            let size = (2.0 * across).max(DETAIL as f64) / long;
+            ((0.0..1.0).contains(&x) && (0.0..1.0).contains(&y)).then(|| {
+                (
+                    across,
+                    CloseUp {
+                        x,
+                        y,
+                        size: size.min(1.0),
+                    },
+                    s.id.clone(),
+                )
+            })
+        })
+        .collect();
+    spots.sort_by(|a, b| b.0.total_cmp(&a.0));
+    spots.into_iter().map(|(_, view, id)| (view, id)).collect()
 }
 
 fn native(img: &RgbImage, x: f64, y: f64) -> CloseUp {
@@ -662,7 +740,12 @@ fn inspect_many(lib: &Library, ids: &[PhotoId], name: &str, other: &str) -> Resu
             label: format!("{id}  {what}"),
             image: board::shrink(&cut(&seen.after, *view), DETAIL),
         });
-        let mut row = json!({ "photo_id": id, "findings": seen.info["findings"] });
+        let mut findings = seen.info["findings"].clone();
+        for f in findings.as_array_mut().into_iter().flatten() {
+            // Panels number a single Photo's board, not this one.
+            f.as_object_mut().map(|f| f.remove("panel"));
+        }
+        let mut row = json!({ "photo_id": id, "findings": findings });
         for key in ["simulated_blur", "local_with_no_area"] {
             if !seen.info[key].is_null() {
                 row[key] = seen.info[key].clone();
@@ -739,10 +822,17 @@ fn inspect(lib: &Library, id: PhotoId, name: &str, other: &str) -> Result<Inspec
         let before = edit_named(lib, &photo, other)?;
         Ok((photo, after, before))
     })?;
-    // The same framing, so the two line up pixel for pixel; and the same noise reduction,
-    // so a cleaner file isn't mistaken for smoothed skin.
+    // The same framing, so the two line up pixel for pixel; and the same noise reduction and
+    // film grain, so a cleaner file isn't mistaken for smoothed skin, or grain for noise.
     before.crop = after.crop;
-    for key in ["denoise", "noise", "colorNoise"] {
+    for key in [
+        "denoise",
+        "noise",
+        "colorNoise",
+        "grain",
+        "grainSize",
+        "grainRoughness",
+    ] {
         before.set(key, after.global.more(key), false)?;
     }
     let faces = faces_on(lib, &photo, &after)?;
@@ -801,16 +891,35 @@ fn inspect(lib: &Library, id: PhotoId, name: &str, other: &str) -> Result<Inspec
         face_rows.push(row);
     }
     let on_faces = panels.len();
-    let mut found = Vec::new();
+    let spots = new_spots(&photo, &after, &before, &img_a);
+    let mut found: Vec<(f64, f64, usize)> = Vec::new();
+    let mut spot_rows = Vec::new();
+    for (view, id) in spots.iter().take(SPOTS) {
+        panels.push((*view, format!("Spot {id}")));
+        spot_rows.push(json!({ "id": id, "panel": panels.len() }));
+    }
+    let most = PANELS + spot_rows.len();
     let mut shown: Vec<Kind> = Vec::new();
     findings.sort_by_key(|f| !matches!(f.kind, Kind::Seam | Kind::Halo | Kind::LostTexture));
     for repeat in [false, true] {
         for f in &findings {
-            if shown.contains(&f.kind) != repeat || panels.len() >= PANELS {
+            if shown.contains(&f.kind) != repeat {
                 continue;
             }
             // Already on the board as a face.
             if f.kind == Kind::LostTexture {
+                continue;
+            }
+            // One close up shows everything that is in it.
+            let here = panels
+                .iter()
+                .skip(on_faces)
+                .position(|(v, _)| v.shows(&img_a, f.x, f.y));
+            if let Some(i) = here {
+                found.push((f.x, f.y, on_faces + i + 1));
+                continue;
+            }
+            if panels.len() >= most {
                 continue;
             }
             shown.push(f.kind);
@@ -863,6 +972,12 @@ fn inspect(lib: &Library, id: PhotoId, name: &str, other: &str) -> Result<Inspec
     });
     if !empty.is_empty() {
         info["local_with_no_area"] = json!(empty);
+    }
+    if !spot_rows.is_empty() {
+        info["spots"] = json!(spot_rows);
+        if spots.len() > SPOTS {
+            info["spots_not_shown"] = json!(spots.len() - SPOTS);
+        }
     }
     if after.lens_blur.active() {
         info["simulated_blur"] = json!(after.lens_blur.amount);

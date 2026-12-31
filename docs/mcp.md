@@ -50,9 +50,9 @@ The person changes them with `argus rules --library DIR --min-long-edge 8000` (`
 
 ## Finish a Shoot
 
-1. Import the folder or choose a Shoot from `list_shoots`. Page through `get_contact_sheet`. Compact legends give the column names once in `fields` and common values in `shared`. Keep Photo IDs separate from tile numbers.
+1. Import the folder or choose a Shoot from `list_shoots`. Page through `get_contact_sheet`. Compact legends give the column names once in `fields` and common values in `shared`. The number on each tile is its Photo id.
 2. Call `cull_batch` with one decision per Photo. Save its batch ID and revision map for Undo. A person’s flags and stars take precedence. Check which decisions Argus skipped.
-3. For a look that needs more than sliders, work in Drafts: `save_draft` keeps named edits beside many Photos at once, `render_proofs` compares them on one image, and `inspect_edit` with `photo_ids` checks a few Photos per call and lists the ones `left`. Look at any with findings by `photo_id`, then `commit_drafts`. `agent_status` with `shoot_id` counts Picks drafted, inspected, saved and exported.
+3. For a look that needs more than sliders, work in Drafts: `save_draft` keeps named edits beside many Photos at once, starting from a Preset if you give one,, `render_proofs` compares them on one image, and `inspect_edit` with `photo_ids` checks a few Photos per call and lists the ones `left`. Look at any with findings by `photo_id`, then `commit_drafts`. `agent_status` with `shoot_id` counts Picks drafted, inspected, saved and exported.
 4. Call `review_selection` with `picks_of` set to the Shoot ID. Keep the returned selection and revisions. Try `render_photo` with `set`, for example `{"photo_id":7,"set":{"exposure":0.3},"compare":true,"original":true}`. This puts the original, saved edit and draft side by side with matching framing. Add a zero-based `face` or a `region` for a native detail crop. Check `denoise.state` before judging noise. Pending means the requested base was unavailable when Argus rendered the preview. See `denoise_status` for the actual job.
 5. Pass revisions as `expected` to `propose_edits`. Stage a review or apply the batch within the scope the person approved. On a conflict, render the proposed Recipe beside the latest edit before deciding what to keep. Review again after a change. A short selection is a snapshot, so its ID will go stale.
 6. With Argus closed, use `work_shoot` to check the Queue. Use `action: "wait"` to watch a worker or `"next"` for local work on this Shoot. Check `ran`, holds and failures. Repeat while ready or recoverable. Use `job_ids` for a subset. Setting `now: true` skips the idle delay. Delivery stays separate.
@@ -65,7 +65,7 @@ To pick up the work yourself, open the Shoot, press ⌘K and choose **Take over 
 
 1. In the grid, select the frames in view or open Picks. Press ⌘K and choose **Copy selection for assistant** or **Copy Picks for assistant**. The first command uses the selected frames in grid order. In Edit it copies the open Photo. An unsaved conflict blocks copying.
 2. Pass the copied text as `selection` to `get_contact_sheet`. Use `edited: true` and pages 1 through 4 for 95 Picks. The legend marks unavailable edits. Compare similar Picks within each Stack and leave the flags alone until the person decides.
-3. To send back frames 21 and 22, call `review_selection` with the original selection and `numbers: [21, 22]`. Copy the returned selection and choose **Open selection from clipboard** in ⌘K. A pair opens in Survey. A single Photo opens in Edit.
+3. To send back two frames, call `review_selection` with their `photo_ids`, the numbers on their tiles. Copy the returned selection and choose **Open selection from clipboard** in ⌘K. A pair opens in Survey. A single Photo opens in Edit.
 4. For a tone comparison, call `render_photo` once with `version: 3` and once with `version: 53`, both with `framing_version: 53`. Omit the framing override to compare compositions. A linked Look uses today's settings.
 
 For different adjustments on each Photo, use `propose_edits` after reviewing the selection. Omit the Photos you want to leave alone. By default, the person can check the draft in the Library grid, untick individual Photos and apply the rest together. If the person asks you to apply the edits now, pass `apply: true`. Save the returned `batch_id` and `revisions` for `undo_batch`.
@@ -82,7 +82,7 @@ For Export, include `expected` alongside `photo_ids` and `export` in `start_run.
 | `agent_status` / `save_handoff` | Check the connected Library, build, worker, unfinished Runs, the settings of the `last_export` and remaining edits. `picks_without_recorded_export` lists Picks with no logged Export, or returns null when Usage is off. Verify current files separately with `export_plan`. Save the most recent review and optional file verification for this Shoot. |
 | `cull_batch` | Apply per-Photo Verdicts, reasons and stars as one undoable batch. |
 | `denoise_status` | Check the available base and any Denoise job for this Photo. |
-| `face_crops` | Compare detected faces from the original previews. |
+| `compare_faces` | Everyone's face across a burst on one board: a strip per Photo, the same person at the same place in each, with expression, shut eyes and focus. |
 | `apply_preview` / `shoot_look_preview` / `framing_preview` | Try batch settings, a hero match or Crop and straighten without saving. |
 | `inspect_export` | Read and verify the exported JPEG, HEIC or TIFF and inspect the file or a native crop. |
 | `work_shoot` | Check, wait for or run local jobs scoped to one Shoot. |
@@ -113,7 +113,7 @@ For Export, include `expected` alongside `photo_ids` and `export` in `start_run.
 | `check_raw` | Decode a RAW (on a Card, in a folder, or a Photo) and check its sensor data is one photo all the way down; `damage` says where a failing card's corruption starts |
 | `damaged_photos` | Photos whose RAW data turns to noise or another photo partway down (found while rendering previews, or by `check_raw`), usually a sign of a failing Card |
 | `get_preview` | One Photo's details plus a JPEG (1024 px by default, 1536 at most) |
-| `review_selection` | Copy or reopen ordered Photos in this Library. Use `numbers` to return a smaller selection for Survey. |
+| `review_selection` | Copy or reopen ordered Photos in this Library. Pass fewer `photo_ids` for a smaller selection to open in Survey. |
 | `get_contact_sheet` | Up to 30 Photos per page. Use one Shoot, an ordered list of Photo IDs or a selection. Each legend entry gives the selection number, filename, Shoot, Photo ID, Version and preview source. |
 | `set_verdict` | One Verdict on many Photos. Recorded as the AI's by default, and the person's own flags are kept |
 | `set_rating` | One star Rating (0-5) on many Photos. Recorded as the AI's by default, and the person's own stars are kept |
@@ -135,7 +135,7 @@ For Export, include `expected` alongside `photo_ids` and `export` in `start_run.
 | `rerate_shoot` | Learn as you cull: refresh a culled Shoot's AI stars from the person's Picks and Rejects so far (not an undo step), and return the Keepers first `order` (every Photo but the Rejects, likeliest keeper first) |
 | `read_recipe` / `write_recipe` | Read a Photo's Recipe, or save one as a new Version on many Photos in one batch |
 | `propose_edits` | Send the revisions from `review_selection` as `expected` and one entry per Photo in `edits`. Each entry needs `photo_id` and `set`. You can add `note` and `relative`. Argus stages Suggestions unless you pass `apply: true` at the person’s request. One stale revision stops the whole batch. |
-| `save_draft` | Keep named edits beside Photos without changing the saved edit: settings, local adjustments with Masks and Spots, many Photos per call, branched `from` `saved`, `original`, `auto` or another Draft. They last across sessions |
+| `save_draft` | Keep named edits beside Photos without changing the saved edit: settings, local adjustments with Masks and Spots, many Photos per call, branched `from` `saved`, `original`, `auto` or another Draft, with a `preset` put on first if given. They last across sessions |
 | `list_drafts` / `drop_drafts` | Drafts on Photos or in a Shoot, with whether each was inspected and whether the saved edit changed since; or forget them |
 | `render_proofs` | One labelled image comparing edits side by side: a row per Photo, a column per edit, the whole frame or the same `face` or `region` in every cell, with light measurements per cell. `not_shown` lists the Photos for the next call |
 | `inspect_edit` | One edit up close: the frame before and after, faces at 100% and each suspicious spot, with findings (seams, halos, smoothed skin, lifted noise, new clipping) and measurements per face and local adjustment. With `photo_ids`, a quicker look at up to eight: each frame and its worst spot, findings only, and the ones `left` for the next call |

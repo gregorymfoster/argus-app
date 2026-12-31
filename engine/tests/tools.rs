@@ -143,7 +143,7 @@ fn list_and_preview() {
 }
 
 #[test]
-fn contact_sheet_pages_number_every_photo_in_capture_order() {
+fn contact_sheet_pages_mark_every_photo_with_its_id() {
     let (_tmp, tools) = library(32);
     let parts = call(&tools, "get_contact_sheet", json!({ "shoot_id": 1 }));
     let Part::Json(info) = &parts[0] else {
@@ -154,14 +154,19 @@ fn contact_sheet_pages_number_every_photo_in_capture_order() {
         (Some(2), Some(32))
     );
     assert_eq!(info["photos"].as_array().unwrap().len(), 30);
-    assert_eq!(info["photos"][0]["n"], 1);
+    assert_eq!(info["photos"][0]["photo_id"], ids(&tools)[0]);
     let sheet = jpeg(&parts[1]);
     assert_eq!((sheet.width(), sheet.height()), (6 * 256, 5 * 256));
-    // The number tag sits in each cell's top-left corner: black with white digit strokes.
-    let tag = sheet.get_pixel(5, 5);
-    assert!(tag.0.iter().all(|&c| c < 40), "tag background {tag:?}");
-    let stroke = sheet.get_pixel(13, 9); // top of the "1" in cell 1
-    assert!(stroke.0.iter().all(|&c| c > 200), "digit stroke {stroke:?}");
+    // The tag in a cell's corner is the Photo's id, whatever its place on the sheet: an
+    // assistant that took a place for an id would edit the wrong Photo.
+    let two = call(&tools, "get_contact_sheet", json!({ "photo_ids": [12, 3] }));
+    let two = jpeg(&two[1]);
+    let digit = |cell: u32, place: u32| {
+        let left = cell * 256 + 8 + place * 16;
+        (left..left + 12).any(|x| (8..28).any(|y| two.get_pixel(x, y).0[0] > 200))
+    };
+    assert!(digit(0, 0) && digit(0, 1), "Photo 12 has two digits");
+    assert!(digit(1, 0) && !digit(1, 1), "Photo 3 has one");
 
     let page2 = call(
         &tools,
@@ -171,7 +176,7 @@ fn contact_sheet_pages_number_every_photo_in_capture_order() {
     let Part::Json(info2) = &page2[0] else {
         panic!()
     };
-    assert_eq!(info2["photos"][0]["n"], 31);
+    assert_eq!(info2["photos"][0]["photo_id"], ids(&tools)[30]);
     assert_eq!(jpeg(&page2[1]).width(), 2 * 256);
 
     let err = tools
@@ -898,17 +903,26 @@ fn review_handoff_is_ordered_scoped_and_guarded() {
         "get_contact_sheet",
         json!({"selection":reference,"edited":true,"page":2}),
     );
-    assert_eq!(sheet["photos"][0]["n"], 31);
     assert_eq!(sheet["photos"][0]["photo_id"], pair[0]);
-    let selection = json1(
-        &t,
-        "review_selection",
-        json!({"selection":reference,"numbers":[31,32]}),
-    );
+    let selection = json1(&t, "review_selection", json!({"photo_ids":pair}));
     assert_eq!(selection["photo_ids"], json!(pair));
     let args = json!({"photo_ids":pair,"expected":selection["revisions"],"relative":true,"set":{"exposure":1.0}});
     let commit = json1(&t, "edit_recipe", args.clone());
-    assert!(t.call("edit_recipe", args).is_err());
+    let stale = t.call("edit_recipe", args).unwrap_err().to_string();
+    assert!(stale.contains("changed since the review"), "{stale}");
+    // A Photo the review didn't cover (a paste's source, say) gets told how to fix it.
+    let one = json!({pair[0].to_string(): selection["revisions"][pair[0].to_string()]});
+    let unseen = t
+        .call(
+            "edit_recipe",
+            json!({"photo_ids":pair,"expected":one,"set":{"contrast":5}}),
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(
+        unseen.contains("weren't in the review") && unseen.contains("review_selection"),
+        "{unseen}"
+    );
     assert!(t
         .call("get_contact_sheet", json!({"selection":reference}))
         .is_err());

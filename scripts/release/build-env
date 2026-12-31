@@ -1,0 +1,9 @@
+# Sourced, not run: `. scripts/release/build-env X.Y.Z`. The environment a release's Rust builds
+# compile with, set once for the whole release (check, mac-e2e, build) so the release helper is the
+# very `--profile fast` binary the tests and mac-e2e built, not a third engine compile
+# (2026-12-31: test, release cli and app each compiled the engine, 6-11 min apiece).
+#   ARGUS_RELEASE_VERSION              what `argus --version` and the app report (engine::VERSION)
+#   ARGUS_GOOGLE_DRIVE_CLIENT_ID/_SECRET   Argus's one public Google OAuth client for Drive backup
+#                                      (ADR 0020), built in with option_env!. Google's client JSON
+#                                      stays on this Mac, never in the repo or the public mirror.
+export ARGUS_RELEASE_VERSION="$1"

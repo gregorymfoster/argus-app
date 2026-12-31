@@ -4,7 +4,9 @@
 
 use super::*;
 use crate::ai_apps::AiApp;
-use crate::library::{time, Ask, Brief, BriefKind, NewAsk, Offer, Rules, Shown, Step, StepKind};
+use crate::library::{
+    time, Ask, AskId, Brief, BriefKind, LastAnswer, NewAsk, Offer, Rules, Shown, Step, StepKind,
+};
 use std::time::{Duration, Instant};
 
 /// As many as the person can compare at once.
@@ -282,7 +284,19 @@ fn answered(ask: &Ask) -> Value {
 
 /// Where to pick the job up in the guide (`guide.md`): in this chat, or a new one that
 /// finds it half done. The person's words are the note.
-fn how(kind: BriefKind, chosen: bool, p: &Progress) -> &'static str {
+fn how(
+    kind: BriefKind,
+    chosen: bool,
+    p: &Progress,
+    open: Option<AskId>,
+    last: Option<&LastAnswer>,
+) -> String {
+    if let Some(id) = open {
+        return format!("You asked them about these edits in Argus and they haven't answered yet: call read_answer with ask_id {id} before you change anything.");
+    }
+    if let Some(a) = last.filter(|a| !a.read) {
+        return format!("They answered in Argus while no chat was listening: call read_answer with ask_id {} first, and do what it says.", a.ask);
+    }
     match kind {
         _ if p.total > 0 && p.saved == p.total => {
             "Every Photo is saved: go to step 6 of the guide."
@@ -290,10 +304,17 @@ fn how(kind: BriefKind, chosen: bool, p: &Progress) -> &'static str {
         BriefKind::Edit | BriefKind::CullAndEdit if chosen => {
             "The style is chosen: go on with the Photos left, at step 4 of the guide."
         }
+        BriefKind::Edit | BriefKind::CullAndEdit if last.is_some_and(|a| a.others) => {
+            "They want other styles than the Drafts so far: make three new ideas, at step 3 of the guide."
+        }
+        BriefKind::Edit | BriefKind::CullAndEdit if p.drafted > 0 => {
+            "There are Drafts they haven't been shown: look at them in render_proofs, finish them, then ask_person, at step 3 of the guide."
+        }
         BriefKind::Edit => "The Photos are agreed: start at step 3 of the guide.",
         BriefKind::CullAndEdit => "Start at step 2 of the guide: cull these Photos, tell the person what you kept and wait for their OK, then edit the Picks.",
         BriefKind::Custom => "Do what the note says and nothing else, by steps 4 and 5 of the guide.",
     }
+    .into()
 }
 
 /// The open Brief as the AI app reads it, in `agent_status`.
@@ -304,10 +325,12 @@ pub(super) fn for_agent(lib: &Library) -> Result<Option<Value>> {
     let by_person = edited_by_person(lib, &b.photo_ids)?;
     let chosen = lib.chosen_style(b.id)?;
     let progress = progress_of(lib, &b)?;
+    let open = lib.open_ask()?.map(|a| a.id);
+    let last = lib.last_answer(b.id)?;
+    let how = how(b.kind, chosen.is_some(), &progress, open, last.as_ref());
     Ok(Some(json!({
         "shoot_id": b.shoot_id, "photo_ids": b.photo_ids, "edited_by_person": by_person, "note": b.note,
-        "how": how(b.kind, chosen.is_some(), &progress), "paused": b.paused, "chosen": chosen,
-        "waiting_ask": lib.open_ask()?.map(|a| a.id),
+        "how": how, "paused": b.paused, "chosen": chosen, "waiting_ask": open,
         "progress": progress,
     })))
 }

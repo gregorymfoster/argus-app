@@ -143,6 +143,42 @@ fn a_draft_holds_masks_and_spots_and_changes_nothing_until_it_is_saved() {
 }
 
 #[test]
+fn a_draft_can_start_from_a_preset() {
+    let (_tmp, tools, ids) = library(1);
+    let id = ids[0];
+    let made = |d: Value| {
+        draft(&tools, d);
+        let all = json1(
+            &tools,
+            "list_drafts",
+            json!({ "photo_ids": [id], "full": true }),
+        );
+        let all = all["drafts"].as_array().unwrap().clone();
+        let d = all.iter().find(|d| d["name"] == "Mono").unwrap();
+        d["recipe"].clone()
+    };
+    // On top of the edit it starts from, and under what the Draft sets itself.
+    let r = made(
+        json!({ "photo_ids": [id], "name": "Mono", "preset": "bw-contrast", "set": { "exposure": 0.4 } }),
+    );
+    let exposure = r["global"]["exposure"].as_f64().unwrap();
+    assert!(
+        r["global"]["saturation"] == -100.0 && exposure == 0.4,
+        "{r}"
+    );
+    assert_ne!(saved(&tools, id)["global"]["saturation"], -100.0);
+    // By the name the person sees; a second one replaces the first.
+    let again = made(json!({ "photo_ids": [id], "name": "Mono", "preset": "bright and AIRY" }));
+    assert_ne!(again["global"]["saturation"], -100.0, "{again}");
+    let e = err(
+        &tools,
+        "save_draft",
+        json!({ "drafts": [{ "photo_ids": [id], "name": "Mono", "preset": "sepia dream" }] }),
+    );
+    assert!(e.contains("list_presets"), "{e}");
+}
+
+#[test]
 fn a_draft_never_replaces_an_edit_the_person_made_since() {
     let (_tmp, tools, ids) = library(2);
     for name in ["Natural", "Editorial"] {
@@ -387,6 +423,27 @@ fn inspection_points_at_a_hard_mask_edge_by_id_and_passes_a_soft_one() {
     assert_eq!(seen("Hard"), true);
 }
 
+/// Film grain is on purpose. Told of "noise in lifted shadows", an assistant smooths it away.
+#[test]
+fn inspection_does_not_take_film_grain_for_noise() {
+    let (_tmp, tools, ids) = library(1);
+    let kinds = |name: &str, set: Value| {
+        draft(
+            &tools,
+            json!({ "photo_ids": [ids[0]], "name": name, "set": set }),
+        );
+        let (seen, _) = picture(
+            &tools,
+            "inspect_edit",
+            json!({ "photo_id": ids[0], "edit": name }),
+        );
+        let found = seen["findings"].as_array().unwrap().iter();
+        found.map(|f| f["kind"].clone()).collect::<Vec<_>>()
+    };
+    let grainy = kinds("Film", json!({ "grain": 60, "shadows": 20 }));
+    assert!(grainy.is_empty(), "{grainy:?}");
+}
+
 #[test]
 fn inspection_lines_up_under_a_crop() {
     let (_tmp, tools, ids) = library(1);
@@ -411,6 +468,32 @@ fn inspection_lines_up_under_a_crop() {
             .any(|f| f["kind"] == "seam" && f["local_id"] == "glow"),
         "{v}"
     );
+}
+
+/// What a removal left behind is on the board, wherever the crop put it.
+#[test]
+fn inspection_shows_what_a_new_spot_left_behind() {
+    let (_tmp, tools, ids) = library(1);
+    let spot =
+        |id: &str, x: f64, r: f64| json!({ "id": id, "mode": "remove", "x": x, "y": 0.3, "r": r });
+    draft(
+        &tools,
+        json!({ "photo_ids": ids, "name": "Clean", "set": { "crop.x": 0.1, "crop.w": 0.8 },
+            "spots": [spot("dust", 0.6, 0.004), spot("sign", 0.4, 0.05), spot("speck", 0.7, 0.003), spot("gone", 0.02, 0.05)] }),
+    );
+    let look = |args: Value| picture(&tools, "inspect_edit", args).0;
+    let one = look(json!({ "photo_id": ids[0], "edit": "Clean" }));
+    let shown: Vec<&str> = one["spots"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{one}"))
+        .iter()
+        .map(|s| s["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(shown, ["sign", "dust"], "the largest first: {one}");
+    assert_eq!(one["spots_not_shown"], 1, "one is outside the crop: {one}");
+    // Against itself nothing is new.
+    let same = look(json!({ "photo_id": ids[0], "edit": "Clean", "against": "Clean" }));
+    assert_eq!(same["spots"], Value::Null, "{same}");
 }
 
 /// Everything Deep mode's layers and Remove can do goes through a Draft too.

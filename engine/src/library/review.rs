@@ -77,13 +77,19 @@ impl Library {
         }
         if let Some(expected) = expected {
             let mut stale = Vec::new();
+            let mut missing = Vec::new();
             for &id in ids {
-                if expected.get(&id) != Some(&self.revision(id)?) {
-                    stale.push(id);
+                match expected.get(&id) {
+                    None => missing.push(id),
+                    Some(r) if *r != self.revision(id)? => stale.push(id),
+                    Some(_) => {}
                 }
             }
+            if !missing.is_empty() {
+                return Err(Error(format!("Photos {missing:?} weren't in the review. Call review_selection on every Photo this change reads or saves (a paste's source too) and pass its revisions.")));
+            }
             if !stale.is_empty() {
-                return Err(Error(format!("Photos {stale:?} changed or were missing from the review. Compare the latest edit with your draft before saving.")));
+                return Err(Error(format!("Photos {stale:?} changed since the review. Compare the latest edit with your draft before saving.")));
             }
         }
         Ok(())

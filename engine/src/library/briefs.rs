@@ -55,9 +55,12 @@ impl Brief {
     }
 }
 
-/// When the person last answered in a Brief.
+/// The person's last answer in a Brief.
 pub struct LastAnswer {
+    pub ask: AskId,
     pub at: String,
+    /// They took none of the edits on offer and want others.
+    pub others: bool,
     /// The AI app has it.
     pub read: bool,
 }
@@ -438,13 +441,15 @@ impl Library {
     pub fn last_answer(&self, brief: BriefId) -> Result<Option<LastAnswer>> {
         self.db
             .query_row(
-                "SELECT answered, read FROM asks WHERE brief_id = ?1 AND answered IS NOT NULL
-                 ORDER BY id DESC LIMIT 1",
+                "SELECT id, answered, read, json_extract(answer, '$.choice') IS NULL FROM asks
+                 WHERE brief_id = ?1 AND answered IS NOT NULL ORDER BY id DESC LIMIT 1",
                 [brief],
                 |r| {
                     Ok(LastAnswer {
-                        at: r.get(0)?,
-                        read: r.get(1)?,
+                        ask: r.get(0)?,
+                        at: r.get(1)?,
+                        read: r.get(2)?,
+                        others: r.get(3)?,
                     })
                 },
             )

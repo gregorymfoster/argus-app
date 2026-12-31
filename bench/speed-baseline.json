@@ -1,26 +1,32 @@
 {
   "linux-x86_64-4cores": {
-    "decode_ms[ILCE-7RM2]": 99.4,
-    "decode_ms[ILCE-7RM5]": 129.4,
-    "edit_open_ms": 222.6,
-    "edit_slider_ms": 27.0,
-    "export_ms_per_photo[2048]": 399.0,
-    "export_ms_per_photo[full]": 2400.7,
-    "import_ms_per_photo": 55.2,
-    "preview_kb": 328.3,
-    "previews_ms_per_photo[full]": 195.6,
-    "previews_ms_per_photo[gentle]": 400.8
+    "decode_ms[ILCE-7RM2]": 65.6,
+    "decode_ms[ILCE-7RM5]": 91.6,
+    "edit_open_ms": 226.2,
+    "edit_slider_ms": 28.2,
+    "export_ms_per_photo[2048]": 339.7,
+    "export_ms_per_photo[full]": 1731.4,
+    "import_ms_per_photo": 37.9,
+    "preview_kb": 347.4,
+    "previews_ms_per_photo[full]": 261.4,
+    "previews_ms_per_photo[gentle]": 394.9,
+    "raws": {
+      "ILCE-7RM2": 3,
+      "ILCE-7RM5": 6
+    }
   },
   "macos-aarch64-16cores": {
-    "decode_ms[ILCE-7RM2]": 43.5,
-    "decode_ms[ILCE-7RM5]": 42.2,
-    "edit_open_ms": 23.0,
-    "edit_slider_ms": 7.4,
-    "import_ms_per_photo": 20.2,
-    "preview_kb": 328.3,
-    "previews_ms_per_photo[full]": 20.8,
-    "previews_ms_per_photo[gentle]": 403.9,
-    "export_ms_per_photo[full]": 343.3,
-    "export_ms_per_photo[2048]": 53.7
+    "decode_ms[ILCE-7RM5]": 13.4,
+    "edit_open_ms": 37.3,
+    "edit_slider_ms": 7.7,
+    "export_ms_per_photo[2048]": 58.9,
+    "export_ms_per_photo[full]": 325.6,
+    "import_ms_per_photo": 27.9,
+    "preview_kb": 451.6,
+    "previews_ms_per_photo[full]": 45.7,
+    "previews_ms_per_photo[gentle]": 58.6,
+    "raws": {
+      "ILCE-7RM5": 3
+    }
   }
 }

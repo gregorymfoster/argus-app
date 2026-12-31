@@ -144,7 +144,7 @@ motion-check *args:
 # Drag-to-pixel latency of an Edit slider (Color mixer Hue) against the real engine in Chromium: frame age, photo updates per second while dragging, and time to the sharp render after letting go, for a plain Recipe and Greg's usual look. Writes prototype/out/perf/drag-<label>.json. See docs/agents/performance.md.
 drag-latency *args:
     scripts/progress build-cli -- cargo build --profile fast -p argus-cli
-    cd prototype && ../scripts/progress drag-latency -- node scripts/drag-latency.mjs {{args}}
+    cd prototype && npm run build >/dev/null && ../scripts/progress drag-latency -- node scripts/drag-latency.mjs {{args}}
 
 # How light the open app is (Linux/cloud only): startup, bundle, idle engine calls, React renders and CPU (visible and hidden), and memory after scrolling a 1,000-Photo grid. Writes prototype/out/perf/<label>.json; compare two with `node prototype/scripts/perf.mjs --diff a.json b.json`. See docs/agents/performance.md.
 perf *args:
@@ -202,6 +202,8 @@ release-candidate version:
     set -euo pipefail
     # Build the commit the ui-gate checked when other threads pushed prototype/ or engine/ after it (2026-12-31).
     scripts/release/gated-source {{version}}
+    # Build everything with the release's version and Drive client, so the release reuses this check's engine build.
+    . scripts/release/build-env {{version}}
     # The UI checks the Mac can't run must have passed on exactly this UI and engine (scripts/ui-gate).
     scripts/ui-gate --verify
     just check

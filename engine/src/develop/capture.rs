@@ -349,43 +349,54 @@ struct Noise {
 
 /// Brightness steps the noise is read in.
 const TONES: usize = 12;
+/// Shares of the rows read at the same time. Fixed, so every machine adds up alike.
+const PARTS: usize = 16;
 
 impl Noise {
     /// Read off the picture: some of any frame is plain, so the smallest quarter of the colour
     /// at this size is noise. `finer` caps it at a share of the size before.
     fn of(at: &Plane, half: &Plane, finer: Option<(&Noise, f32)>) -> Self {
         let rows = (200_000 / at.w).clamp(16, at.h);
-        let mut seen: [[Vec<f32>; 2]; TONES] = Default::default();
-        let mut light = [0.0f32; TONES];
-        let mut s = Spread::new(at.w);
-        for k in 0..rows {
-            let y = k * at.h / rows;
-            s.row(half, &half.c, &at.l[y * at.w..][..at.w], y);
-            for x in 0..at.w {
-                let l = s.l[x].clamp(0.0, 1.0);
-                let i = (l.sqrt() * TONES as f32).min(TONES as f32 - 1.0) as usize;
-                light[i] += l;
-                let off = |c: usize| (at.c[c][y * at.w + x] - s.coarse[c][x]).abs();
-                seen[i][0].push(off(0));
-                seen[i][1].push(off(1));
-            }
-        }
+        // On every core: on one, this held the others up for 19 ms each time a photo opened.
+        let parts: Vec<_> = (0..PARTS)
+            .into_par_iter()
+            .map(|part| {
+                let mut seen: [[Vec<f32>; 2]; TONES] = Default::default();
+                let mut light = [0.0f32; TONES];
+                let mut s = Spread::new(at.w);
+                for k in (part..rows).step_by(PARTS) {
+                    let y = k * at.h / rows;
+                    s.row(half, &half.c, &at.l[y * at.w..][..at.w], y);
+                    for x in 0..at.w {
+                        let l = s.l[x].clamp(0.0, 1.0);
+                        let i = (l.sqrt() * TONES as f32).min(TONES as f32 - 1.0) as usize;
+                        light[i] += l;
+                        let off = |c: usize| (at.c[c][y * at.w + x] - s.coarse[c][x]).abs();
+                        seen[i][0].push(off(0));
+                        seen[i][1].push(off(1));
+                    }
+                }
+                (seen, light)
+            })
+            .collect();
         // (brightness, variance in red and blue, how many): a quarter of a bell curve lies
-        // within 0.3186 of its width.
-        let read: Vec<(f32, [f32; 2], f32)> = seen
-            .into_iter()
-            .zip(light)
-            .take(TONES - 1) // the brightest are blown out: no noise, no colour
-            .filter(|(v, _)| v[0].len() >= 200)
-            .map(|(v, light)| {
-                let n = v[0].len();
-                let var = v.map(|mut v| {
-                    let q = *v.select_nth_unstable_by(n / 4, f32::total_cmp).1 / 0.3186;
+        // within 0.3186 of its width. The brightest are blown out: no noise, no colour.
+        let read: Vec<(f32, [f32; 2], f32)> = (0..TONES - 1)
+            .into_par_iter()
+            .filter_map(|i| {
+                let n: usize = parts.iter().map(|(seen, _)| seen[i][0].len()).sum();
+                if n < 200 {
+                    return None;
+                }
+                let light: f32 = parts.iter().map(|(_, light)| light[i]).sum();
+                let var = [0, 1].map(|c| {
+                    let all: Vec<&[f32]> = parts.iter().map(|(seen, _)| &seen[i][c][..]).collect();
+                    let mut all = all.concat();
+                    let q = *all.select_nth_unstable_by(n / 4, f32::total_cmp).1 / 0.3186;
                     (q * q).max(1e-12)
                 });
-                (light / n as f32, var, n as f32)
+                (var[0].min(var[1]) > 1e-12).then_some((light / n as f32, var, n as f32))
             })
-            .filter(|(_, var, _)| var[0].min(var[1]) > 1e-12)
             .collect();
         match finer {
             None => Noise::through(&read),

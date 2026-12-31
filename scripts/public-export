@@ -49,6 +49,9 @@ find "$tmp/bench" -mindepth 1 -maxdepth 1 -not -name "$KEEP_IN_BENCH" -exec rm -
 # Greg's App Store Connect key and issuer IDs are defaults in the release script. They aren't
 # secrets, but they're his account's: the public copy takes them from the environment.
 perl -pi -e 's/(\$\{ASC_(?:KEY_ID|ISSUER):-)[^}]*\}/$1}/g' "$tmp"/scripts/release/*.sh
+# Same for the step that reads Greg's Google client file: the engine takes the client from the
+# environment (option_env!), so the public copy just goes without it.
+perl -0pi -e 's/^if \[ -f "\$HOME\/\.config\/argus\/google-oauth\.json" \].*?^fi\n//ms' "$tmp/scripts/release/build-env"
 
 # Leak check: no photos outside the app icons, Greg's brand art and the README's media, no personal paths or addresses.
 # docs/media/ holds README screenshots of the public-domain sample card only: each file there must be
@@ -60,7 +63,7 @@ credited=$(grep -m1 '^Files:' "$tmp/docs/media/CREDITS.md" 2>/dev/null | tr ' ,'
 for f in $(cd "$tmp" && find docs/media -type f -not -name CREDITS.md 2>/dev/null); do
   grep -qxF "$(basename "$f")" <<<"$credited" || leaks="$leaks $f"
 done
-words=$(grep -rlE --exclude=public-export 'gregorymfoster@gmail|GoogleDrive-gregorymfoster|/Users/gregfoster|lrlibrary|ASC_(KEY_ID|ISSUER):-[^}]|AuthKey_[A-Z0-9]{10}' "$tmp" | sed "s|$tmp/||" | sort || true)
+words=$(grep -rlE --exclude=public-export 'gregorymfoster@gmail|GoogleDrive-gregorymfoster|/Users/gregfoster|lrlibrary|ASC_(KEY_ID|ISSUER):-[^}]|AuthKey_[A-Z0-9]{10}|google-oauth\.json"' "$tmp" | sed "s|$tmp/||" | sort || true)
 if [ -n "$leaks$words" ]; then
   echo "public-export: private files or text left in the tree, add them to PRIVATE or scrub them:" >&2
   printf '%s\n' $leaks $words >&2

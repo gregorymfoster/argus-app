@@ -9,31 +9,53 @@ const MOST: usize = 8;
 /// Words that say nothing about which tool is meant.
 const FILLER: &str = "a an the of on in to for and or my me i it its is this that these those from with by at as \
      do all other another some one make want please how can you be so up into photo photos picture pictures image images \
-     what which did does are was show get got them they their there out off ones shot shots";
+     what which did does are was show get got them they their there out off ones shot shots \
+     only her his him she he our us just really very more bit little how much many too everything have use";
+
+/// Words that start many tools' names (`add_spot`, `add_backup_place`), so they say little about
+/// which one: "add a vignette" isn't about backups.
+const VERBS: &str =
+    "add remove delete save set list find read run start apply copy go back bring give fix show";
 
 /// What people call a job, where the tool's own text says it another way.
 const SAID: &[(&str, &str)] = &[
     (
         "add_spot",
-        "remove erase person people stranger object distraction sign wire pimple",
+        "remove erase person people stranger object distraction sign wire pimple trash power line take guy",
     ),
     ("propose_framing", "crop tighter level tilt crooked"),
-    ("edit_recipe", "monochrome brighten darken reset"),
-    ("add_mask", "subject pop"),
+    (
+        "edit_recipe",
+        "monochrome black white dark bright brighten darken reset warm cool golden film moody noise denoise vignette",
+    ),
+    ("add_mask", "subject pop sky cloud dramatic face eyes stand"),
     (
         "export_photos",
-        "resize instagram web files name rename share email friend",
+        "resize instagram web files name rename share email friend print",
     ),
-    ("list_versions", "revert restore original back start over"),
+    (
+        "list_versions",
+        "revert restore original go back start over yesterday changed",
+    ),
     ("run_backup", "back copy"),
-    ("cull_shoot", "blurry blur soft focus bad rid worst"),
+    (
+        "cull_shoot",
+        "blurry blur soft focus bad rid worst sharp sharpest",
+    ),
+    ("compare_faces", "eyes closed blink best burst smile"),
     ("best_photos", "favorite favourite keeper"),
     ("save_album", "collection group"),
-    ("match_to_photo", "same consistent alike"),
+    ("match_to_photo", "same consistent alike first look like"),
+    ("paste_settings", "copy edit look others"),
     ("stack_bursts", "duplicate similar"),
-    ("set_verdict", "delete trash"),
+    ("set_verdict", "delete trash reject"),
+    ("list_photos", "pick reject unflagged"),
     ("list_people", "who"),
+    ("library_storage", "disk space"),
     ("search_photos", "find file name"),
+    ("render_proofs", "before after compare try"),
+    ("move_photos", "put split"),
+    ("import_folder", "import card"),
 ];
 
 /// Singular, plural, -ing and -ed all come down to one word.
@@ -71,24 +93,27 @@ fn opening(description: &str) -> String {
 
 /// The tools these words fit, best first.
 pub fn find<'a>(query: &str, specs: &'a [ToolSpec]) -> Vec<&'a ToolSpec> {
-    let texts: Vec<[HashSet<String>; 3]> = specs
+    let texts: Vec<[HashSet<String>; 4]> = specs
         .iter()
         .map(|s| {
             let said = SAID.iter().find(|x| x.0 == s.name).map_or("", |x| x.1);
             [
-                words(&format!("{} {said}", s.name)),
+                words(said),
+                words(s.name),
                 words(&opening(s.description)),
                 words(&format!("{} {}", s.description, s.input_schema)),
             ]
         })
         .collect();
+    let verbs = words(VERBS);
     let mut scores = vec![0.0; specs.len()];
     for word in words(query) {
-        let in_part = |t: &[HashSet<String>; 3]| t.iter().position(|part| part.contains(&word));
+        let in_part = |t: &[HashSet<String>; 4]| t.iter().position(|part| part.contains(&word));
         let having = texts.iter().filter(|t| in_part(t).is_some()).count();
         let rare = (1.0 + specs.len() as f64 / (1.0 + having as f64)).ln();
+        let says = if verbs.contains(&word) { 0.3 } else { 1.0 };
         for (score, t) in scores.iter_mut().zip(&texts) {
-            *score += in_part(t).map_or(0.0, |part| rare * (3 - part) as f64);
+            *score += in_part(t).map_or(0.0, |part| says * rare * (4 - part) as f64);
         }
     }
     let mut found: Vec<(f64, &ToolSpec)> = scores.into_iter().zip(specs).collect();
@@ -117,6 +142,7 @@ mod tests {
     #[test]
     fn everyday_words_find_the_tool() {
         let specs = agent::specs();
+        let mut missed = Vec::new();
         for (said, tool) in [
             ("mask", "add_mask"),
             ("black and white", "edit_recipe"),
@@ -161,13 +187,67 @@ mod tests {
             ("start over", "list_versions"),
             ("rotate", "rotate_photos"),
             ("make the eyes brighter", "edit_recipe"),
+            ("make the sky more dramatic", "add_mask"),
+            ("bring out the clouds", "add_mask"),
+            ("make it look like golden hour", "edit_recipe"),
+            ("warm it up a little", "edit_recipe"),
+            ("make it black and white", "edit_recipe"),
+            ("brighten her face", "edit_recipe"),
+            ("remove the trash can", "add_spot"),
+            ("remove the power lines", "add_spot"),
+            ("reduce the noise", "edit_recipe"),
+            ("make all the photos match", "match_to_photo"),
+            ("copy this edit to the others", "paste_settings"),
+            ("which photos are the sharpest", "cull_shoot"),
+            ("find the photos of my dog", "search_photos"),
+            ("find duplicates", "stack_bursts"),
+            ("show me only the picks", "list_photos"),
+            ("rename the shoot", "rename_shoot"),
+            ("move these photos to another shoot", "move_photos"),
+            ("delete the rejects", "set_verdict"),
+            ("make a square version for Instagram", "export_photos"),
+            ("export for print", "export_photos"),
+            ("export small jpegs for the web", "export_photos"),
+            ("group photos by person", "list_people"),
+            ("undo everything you did today", "undo_batch"),
+            ("go back to how it looked yesterday", "list_versions"),
+            ("rate these five stars", "set_rating"),
+            ("straighten the building", "propose_framing"),
+            ("fix the lens distortion", "edit_recipe"),
+            ("remove the vignette", "edit_recipe"),
+            ("add a vignette", "edit_recipe"),
+            ("add grain", "edit_recipe"),
+            ("tone down the green grass", "edit_recipe"),
+            ("save this look as a preset", "save_preset"),
+            ("how much disk space is this using", "library_storage"),
+            ("email these to my mom", "export_photos"),
+            ("print these", "export_photos"),
+            ("fix the red eyes", "add_mask"),
+            ("compare before and after", "render_proofs"),
+            ("put the photos from my wedding in one shoot", "move_photos"),
+            ("split this shoot by day", "move_photos"),
+            ("reset this photo", "edit_recipe"),
+            ("whiten her teeth", "add_mask"),
+            ("back up my library now", "run_backup"),
+            ("compare the faces in this burst", "compare_faces"),
+            ("which one has everyone's eyes open", "compare_faces"),
+            ("pick the best one of each burst", "compare_faces"),
+            ("the faces are too dark", "edit_recipe"),
+            ("everything is too bright", "edit_recipe"),
+            ("take out the guy on the left", "add_spot"),
+            ("make the eyes stand out", "add_mask"),
+            ("make it look like the first photo", "match_to_photo"),
+            ("show me what you changed", "list_versions"),
+            ("clean up the dust spots", "add_spot"),
+            ("undo just the last one", "undo_batch"),
+            ("cancel the export", "cancel_job"),
         ] {
             let names: Vec<_> = find(said, &specs).iter().map(|s| s.name).collect();
-            assert!(
-                names[..names.len().min(4)].contains(&tool),
-                "{said:?} found {names:?}"
-            );
+            if !names[..names.len().min(3)].contains(&tool) {
+                missed.push(format!("{said:?} found {names:?}, not {tool}"));
+            }
         }
+        assert!(missed.is_empty(), "{}", missed.join("\n"));
     }
 
     #[test]

@@ -12,6 +12,13 @@ pub(super) fn specs() -> Vec<ToolSpec> {
             read_only: true,
         },
         ToolSpec {
+            name: "compare_faces",
+            description: "Everyone's face across a burst on one board: a strip per Photo, the same person at the same place in each, with their expression, shut eyes and focus. The quickest way to the frame where everybody looks good. Cut from the originals' previews; render_photo with face shows one at 100% with its edits. Call again with the ones in left.",
+            input_schema: json!({ "type": "object", "required": ["photo_ids"], "additionalProperties": false, "properties": {
+                "photo_ids": { "type": "array", "items": id, "minItems": 1 } } }),
+            read_only: true,
+        },
+        ToolSpec {
             name: "read_faces",
             description: "Queue the face models for Photos whose faces aren't read yet (list_people counts them as unread_photos), so they join the People view. Runs in the background Queue at the Compute level.",
             input_schema: json!({ "type": "object", "properties": {} }),
@@ -67,6 +74,14 @@ impl Tools {
     ) -> Result<Vec<Part>> {
         match name {
             "list_people" => one(crate::people::overview(&lib)?),
+            "compare_faces" => {
+                let a: CompareFaces = parse(args)?;
+                let mut seen = crate::compare_faces::compare(&lib, &a.photo_ids)?;
+                let board = seen.board.take().map(Part::Jpeg);
+                let mut parts = one(seen)?;
+                parts.extend(board);
+                Ok(parts)
+            }
             "read_faces" => {
                 let (job, photos) = crate::people::read_faces(&mut lib)?;
                 one(json!({ "job_id": job, "photos": photos }))
@@ -94,6 +109,12 @@ impl Tools {
             other => Err(unknown_tool(other)),
         }
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CompareFaces {
+    photo_ids: Vec<PhotoId>,
 }
 
 #[derive(Deserialize)]

@@ -22,7 +22,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "apply_preset",
-            description: "Apply a Preset (list_presets) to Photos at an Amount, as one undoable batch, like clicking it in Lightroom. Its settings add to each Photo's own edit (so it stacks on Auto); B&W ones set saturation. A Look-style Preset replaces the one applied before; Adaptive ones (Masks) stack. amount 0..200 percent (default 100); applying again with another amount re-scales it; remove takes it off, leaving the person's own changes.",
+            description: "Apply a Preset (list_presets) to Photos at an Amount, as one undoable batch, like clicking it in Lightroom. Its settings add to each Photo's own edit (so it stacks on Auto); B&W ones set saturation. A Look-style Preset replaces the one applied before; Adaptive ones (Masks) stack. amount 0..200 percent (default 100); applying again with another amount re-scales it; remove takes it off, leaving the person's own changes. To try one without saving it, save_draft takes a preset.",
             input_schema: json!({ "type": "object", "required": ["photo_ids", "preset"], "properties": {
                 "photo_ids": ids, "preset": { "type": "string" },
                 "amount": { "type": "number", "minimum": 0, "maximum": 200 },

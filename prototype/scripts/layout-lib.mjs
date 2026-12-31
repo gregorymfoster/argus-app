@@ -100,6 +100,7 @@ export async function layoutProblems(p) {
         const [a, ra] = tiles[i];
         const [b, rb] = tiles[j];
         if (a.contains(b) || b.contains(a)) continue;
+        if (a.closest(SURFACES) !== b.closest(SURFACES)) continue; // a popover lies over the grid
         const x = Math.min(ra.right, rb.right) - Math.max(ra.left, rb.left);
         const y = Math.min(ra.bottom, rb.bottom) - Math.max(ra.top, rb.top);
         if (x > 3 && y > 3 && overlaps++ < 3) out.push(`tiles overlap by ${Math.round(x)}x${Math.round(y)}px: ${say(a)} and ${say(b)}`);
