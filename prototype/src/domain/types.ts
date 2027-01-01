@@ -140,6 +140,8 @@ export interface Adjust {
   vignetteRoundness?: number; // -100..100
   vignetteFeather?: number; // 0..100 [50]
   vignetteHighlights?: number; // 0..100
+  film?: number; // Film color, 0..100
+  halation?: number; // 0..100
   grainSize?: number; // 0..100 [25]
   grainRoughness?: number; // 0..100 [50]
   // Detail

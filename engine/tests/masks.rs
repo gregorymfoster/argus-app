@@ -485,6 +485,88 @@ fn a_person_mask_selects_parts_of_one_person() {
     assert!((at(&eyes, cheek) - at(&base, cheek)).abs() < 2.0);
 }
 
+/// Two Masks over one face: each used to replace the one below it, so a face lifted and then
+/// warmed came out warm and dark again.
+#[test]
+fn normal_layers_that_overlap_add_up() {
+    let img = ramp();
+    let base = develop_rgb8_with(&img, &Recipe::default(), None);
+    let circle = |x: f64| json!({ "kind": "radial", "x": x, "y": 0.5, "rx": 0.25, "ry": 0.3, "feather": 0.1 });
+    // The same circle as a whole plane: added to itself.
+    let plane = |x: f64| {
+        let mut m = circle(x);
+        let mut copy = m.clone();
+        copy["op"] = json!("add");
+        m["components"] = json!([copy]);
+        m
+    };
+    for mask in [&circle as &dyn Fn(f64) -> Value, &plane] {
+        let render = |layers: &[(f64, Value)]| {
+            let local: Vec<Value> = layers
+                .iter()
+                .enumerate()
+                .map(|(i, (x, a))| json!({ "id": format!("l{i}"), "mask": mask(*x), "adjust": a }))
+                .collect();
+            develop_rgb8_with(&img, &recipe(json!({ "local": local })), None)
+        };
+        let (lift, warm) = (json!({ "exposure": 0.5 }), json!({ "temp": 40 }));
+        // The left circle reaches 0.6, the right one starts at 0.4.
+        let (a, b) = ((0.35, lift.clone()), (0.65, warm.clone()));
+        let (both, other) = (render(&[a.clone(), b.clone()]), render(&[b, a]));
+        let worst = both
+            .data
+            .iter()
+            .zip(&other.data)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max();
+        assert!(worst <= Some(1), "the order doesn't matter: {worst:?}");
+        let warmth = |p: [f64; 3]| p[0] - p[2];
+        let at = |img: &RgbImage| rgb(img, 0.47, 0.45, 0.53, 0.55);
+        let (alone, warmed) = (render(&[(0.35, lift.clone())]), render(&[(0.65, warm)]));
+        let [was, lit, hot, sum] = [&base, &alone, &warmed, &both].map(at);
+        assert!(lit[1] > was[1] + 8.0 && warmth(hot) > warmth(was) + 8.0);
+        assert!(
+            sum[1] > lit[1] - 4.0,
+            "the light stays: {was:?} {lit:?} {sum:?}"
+        );
+        assert!(
+            warmth(sum) > warmth(hot) - 4.0,
+            "and the warmth: {hot:?} {sum:?}"
+        );
+        // Nor does one over a blend or over an effect take those away.
+        for below in [
+            json!({ "id": "b", "mask": mask(0.5), "adjust": { "exposure": 0.1 }, "blend": "multiply" }),
+            json!({ "id": "b", "mask": mask(0.5), "adjust": { "dehaze": 80 } }),
+        ] {
+            let top = json!({ "id": "t", "mask": mask(0.5), "adjust": { "temp": 1 } });
+            let with = |l: Value| {
+                luma(
+                    &develop_rgb8_with(&img, &recipe(json!({ "local": l })), None),
+                    0.47,
+                    0.45,
+                    0.53,
+                    0.55,
+                )
+            };
+            let (one, two) = (with(json!([below])), with(json!([below, top])));
+            assert!(
+                (one - luma(&base, 0.47, 0.45, 0.53, 0.55)).abs() > 8.0,
+                "{one}"
+            );
+            assert!((one - two).abs() < 3.0, "{one} then {two}");
+        }
+        // Where one Layer is alone nothing changed, and the same one twice is twice as much.
+        let left = |img: &RgbImage| rgb(img, 0.2, 0.45, 0.3, 0.55);
+        assert_eq!(left(&both), left(&alone));
+        let twice = left(&render(&[(0.35, lift.clone()), (0.35, lift)]))[1];
+        let whole = left(&render(&[(0.35, json!({ "exposure": 1.0 }))]))[1];
+        assert!(
+            (twice - whole).abs() < 6.0,
+            "{twice}, and {whole} from one slider"
+        );
+    }
+}
+
 #[test]
 fn simple_radials_match_full_plane_for_overlaps_and_edges() {
     let img = ramp();

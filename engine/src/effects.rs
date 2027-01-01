@@ -6,20 +6,21 @@
 //! guided filter), noise reduction with the guided filter on luminance and on colour, and
 //! lateral chromatic aberration found by aligning the red and blue planes to green.
 //!
-//! Two stages: [`apply`] before the crop (Optics, Detail, Dehaze, Clarity, Texture, on the
-//! sRGB-encoded floats) and [`post_crop`] after it (Lightroom's post-crop Vignette and
-//! Grain, which follow the cropped frame). `scale` is this image's pixels per pixel of the
-//! original, so pixel-sized settings (sharpening radius, noise) look the same in a small
-//! preview as in a full-size export.
+//! Two stages: [`apply`] before the crop (Optics, Detail, Dehaze, Clarity, Texture, Halation,
+//! on the sRGB-encoded floats) and [`post_crop`] after it (Lightroom's post-crop Vignette and
+//! Grain, [`crate::grain`], which follow the cropped frame). `scale` is this image's pixels
+//! per pixel of the original, so pixel-sized settings (sharpening radius, noise) look the
+//! same in a small preview as in a full-size export.
 
 use crate::color::smooth;
+use crate::grain::Grain;
 use crate::masks::refine::{box_blur, each, guided_filter, resize};
 use crate::pipeline::{srgb_decode, srgb_encode, to8, LUMA};
 use crate::recipe::Adjust;
 use crate::RgbImage;
 use rayon::prelude::*;
 
-/// True when [`apply`] has work: any Optics, Detail, Dehaze, Clarity or Texture setting.
+/// True when [`apply`] has work: a setting of Optics, Detail or the pre-crop Effects.
 pub fn active(a: &Adjust) -> bool {
     PRE_CROP.iter().any(|k| a.more(k) != 0.0)
 }
@@ -28,6 +29,7 @@ const PRE_CROP: &[&str] = &[
     "texture",
     "clarity",
     "dehaze",
+    "halation",
     "sharpen",
     "noise",
     "colorNoise",
@@ -66,7 +68,8 @@ pub fn local_part(delta: &Adjust) -> Option<Adjust> {
 const BASE_EDGE: usize = 2048;
 
 /// The pre-crop stage on an sRGB-encoded image (`w * h * 3`), in Lightroom's order: lens
-/// corrections, noise reduction, Dehaze, Clarity, Texture, then sharpening.
+/// corrections, noise reduction, Dehaze, Clarity, Texture, then sharpening. Halation goes
+/// last, so its glow stays soft.
 pub fn apply(img: &mut Vec<f32>, w: usize, h: usize, a: &Adjust, scale: f32) {
     if !active(a) || w < 4 || h < 4 {
         return;
@@ -130,7 +133,16 @@ pub fn apply(img: &mut Vec<f32>, w: usize, h: usize, a: &Adjust, scale: f32) {
     if dehaze != 0.0 {
         dehaze_image(img, w, h, (dehaze / 100.0) as f32);
     }
-    // These three only change how light a pixel is, so one follows the other on luma alone.
+    crisp(img, w, h, a, scale);
+    let glow = part(a, "halation");
+    if glow > 0.0 {
+        halation(img, w, h, glow);
+    }
+}
+
+/// Clarity, Texture and sharpening. They only change how light a pixel is, so one follows
+/// the other on luma alone.
+fn crisp(img: &mut [f32], w: usize, h: usize, a: &Adjust, scale: f32) {
     let (k, texture) = (part(a, "clarity"), part(a, "texture"));
     let sharpen = part(a, "sharpen").max(0.0) * 1.2;
     if (k, texture, sharpen) == (0.0, 0.0, 0.0) {
@@ -175,6 +187,53 @@ pub fn apply(img: &mut Vec<f32>, w: usize, h: usize, a: &Adjust, scale: f32) {
     });
 }
 
+/// Halation, `k` 0..1: light bright enough to go through the film comes back off its base and
+/// exposes it again around the bright thing, red first, then orange. Only what is next to a
+/// light glows: the light itself, a bright wall or a white shirt stay as they are.
+fn halation(img: &mut [f32], w: usize, h: usize, k: f32) {
+    const TINT: [f32; 3] = [1.0, 0.34, 0.07];
+    let hot: Vec<f32> = img
+        .par_chunks(3)
+        .map(|p| LUMA[0] * p[0] + LUMA[1] * p[1] + LUMA[2] * p[2])
+        .map(|l| match l > 0.80 {
+            true => smooth(0.80, 0.97, l) * srgb_decode(l),
+            false => 0.0,
+        })
+        .collect();
+    let long = w.max(h);
+    let f = (long as f32 / BASE_EDGE as f32).max(1.0);
+    let (sw, sh) = (
+        ((w as f32 / f) as usize).max(1),
+        ((h as f32 / f) as usize).max(1),
+    );
+    // Averaged before it shrinks, so a light smaller than one of its pixels still counts.
+    let small = match f > 1.0 {
+        true => resize(
+            &box_blur(&hot, w, h, (f / 2.0).ceil() as usize),
+            w,
+            h,
+            sw,
+            sh,
+        ),
+        false => hot.clone(),
+    };
+    let spread = |share: f32| gauss(&small, sw, sh, (sw.max(sh) as f32 * share).max(0.3));
+    let glow = each(sw, [&spread(0.0016), &spread(0.006)], |[near, far]| {
+        0.6 * near + 0.4 * far
+    });
+    let glow = resize(&glow, sw, sh, w, h);
+    img.par_chunks_mut(3)
+        .zip(glow.par_iter().zip(&hot))
+        .for_each(|(p, (glow, hot))| {
+            let spill = (glow - hot) * k * 0.7;
+            if spill > 1e-4 {
+                for (v, tint) in p.iter_mut().zip(TINT) {
+                    *v = srgb_encode(srgb_decode(*v) + spill * tint);
+                }
+            }
+        });
+}
+
 /// A slider that runs to 100, as 0..1.
 fn part(a: &Adjust, slider: &str) -> f32 {
     (a.more(slider) / 100.0) as f32
@@ -204,10 +263,7 @@ pub(crate) fn post_crop_window(
     let round = (a.more("vignetteRoundness") / 100.0) as f32;
     let feather = (a.more("vignetteFeather") / 100.0) as f32;
     let protect = (a.more("vignetteHighlights") / 100.0) as f32;
-    let grain = (a.more("grain") / 100.0) as f32;
-    let cell =
-        (w.max(h) as f32 * (0.00015 + 0.0012 * (a.more("grainSize") / 100.0) as f32)).max(1.0);
-    let rough = (a.more("grainRoughness") / 100.0) as f32;
+    let grain = Grain::new(a, w.max(h));
     let dec: Vec<f32> = (0..256).map(|v| srgb_decode(v as f32 / 255.0)).collect();
     img.data
         .par_chunks_mut(img.width * 3)
@@ -228,11 +284,8 @@ pub(crate) fn post_crop_window(
                     }
                 }
                 let mut enc = lin.map(srgb_encode);
-                if grain > 0.0 {
-                    let n = grain_at(x as f32, y as f32, cell, rough);
-                    let luma = LUMA[0] * enc[0] + LUMA[1] * enc[1] + LUMA[2] * enc[2];
-                    let m = (4.0 * luma * (1.0 - luma)).max(0.0) * 0.8 + 0.2;
-                    enc = enc.map(|v| v + n * grain * 0.14 * m);
+                if let Some(g) = &grain {
+                    enc = g.on(x, y, enc);
                 }
                 for c in 0..3 {
                     px[c] = to8(enc[c]);
@@ -269,30 +322,6 @@ fn vignette_weight(
     let centre = 0.35 + 0.75 * mid;
     let width = 0.05 + 0.9 * feather;
     smooth(centre - width * 0.5, centre + width * 0.5, d)
-}
-
-/// Film-like grain, -1..1: value noise at the grain's cell size, roughened with per-pixel
-/// noise. Deterministic, so a render always looks the same.
-fn grain_at(x: f32, y: f32, cell: f32, rough: f32) -> f32 {
-    let (gx, gy) = (x / cell, y / cell);
-    let (x0, y0) = (gx.floor(), gy.floor());
-    let (tx, ty) = (gx - x0, gy - y0);
-    let (tx, ty) = (tx * tx * (3.0 - 2.0 * tx), ty * ty * (3.0 - 2.0 * ty));
-    let n = |i: f32, j: f32| hash(i as i32, j as i32);
-    let a = n(x0, y0) + (n(x0 + 1.0, y0) - n(x0, y0)) * tx;
-    let b = n(x0, y0 + 1.0) + (n(x0 + 1.0, y0 + 1.0) - n(x0, y0 + 1.0)) * tx;
-    let smooth = a + (b - a) * ty;
-    let fine = hash(x as i32 + 7919, y as i32 + 104_729);
-    (smooth * (1.0 - rough * 0.6) + fine * rough * 0.6) * 1.4
-}
-
-/// Integer hash to -1..1.
-fn hash(x: i32, y: i32) -> f32 {
-    let mut h = (x as u32).wrapping_mul(0x8da6_b343) ^ (y as u32).wrapping_mul(0xd816_3841);
-    h ^= h >> 13;
-    h = h.wrapping_mul(0x85eb_ca6b);
-    h ^= h >> 16;
-    (h & 0xffff) as f32 / 32767.5 - 1.0
 }
 
 /// Run `f` on the image's luma and move every channel by the change, so colour stays.
@@ -739,6 +768,15 @@ mod tests {
         serde_json::from_value(v).unwrap()
     }
 
+    /// Integer hash to -1..1.
+    fn hash(x: i32, y: i32) -> f32 {
+        let mut h = (x as u32).wrapping_mul(0x8da6_b343) ^ (y as u32).wrapping_mul(0xd816_3841);
+        h ^= h >> 13;
+        h = h.wrapping_mul(0x85eb_ca6b);
+        h ^= h >> 16;
+        (h & 0xffff) as f32 / 32767.5 - 1.0
+    }
+
     /// A soft gradient with a hard edge in the middle and a little noise.
     fn scene(w: usize, h: usize) -> Vec<f32> {
         let mut out = Vec::with_capacity(w * h * 3);
@@ -842,6 +880,43 @@ mod tests {
         assert!(l0.iter().zip(&l1).all(|(a, b)| (a - b).abs() < 1e-4));
         let chroma: f32 = img.chunks(3).map(|p| (p[0] - p[2]).abs()).sum();
         assert!(chroma / ((w * h) as f32) < 0.05);
+    }
+
+    /// A lamp on a dark wall, next to a white shirt that isn't a light.
+    #[test]
+    fn halation_warms_the_dark_round_a_light_and_nothing_else() {
+        for (w, h) in [(600, 200), (4800, 1600)] {
+            let k = w / 600;
+            let mut img = vec![0.1f32; w * h * 3];
+            let px = |x: usize, y: usize| (y * k * w + x * k) * 3;
+            for y in 0..h {
+                for x in 0..w {
+                    let v = match (x / k, y / k) {
+                        (100..=119, 90..=109) => 1.0,
+                        (400..=439, _) => 0.78,
+                        _ => continue,
+                    };
+                    img[(y * w + x) * 3..][..3].fill(v);
+                }
+            }
+            let was = img.clone();
+            apply(&mut img, w, h, &adjust(json!({ "halation": 100 })), 1.0);
+            let near = &img[px(122, 100)..][..3];
+            assert!(
+                near[0] > 0.16 && near[0] > near[1] && near[1] > near[2],
+                "{near:?}"
+            );
+            assert!(near[0] < 0.5, "a glow, not a smear: {near:?}");
+            for (x, what) in [
+                (110, "the lamp"),
+                (420, "the shirt"),
+                (398, "beside the shirt"),
+                (250, "the wall"),
+            ] {
+                let (a, b) = (img[px(x, 100)], was[px(x, 100)]);
+                assert!((a - b).abs() < 2e-3, "{what} at {w} px: {b} became {a}");
+            }
+        }
     }
 
     #[test]

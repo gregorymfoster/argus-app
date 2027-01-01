@@ -113,12 +113,19 @@ pub fn finish(
         Vec::new()
     };
 
-    let base_rgb = wants_rgb.then(|| out.clone());
+    // A Normal Layer adds its own change to what others made, so the picture before any of
+    // them stays at hand once there are two.
+    let adding = locals
+        .iter()
+        .skip(1)
+        .any(|(_, a, _, l)| l.blend == Blend::Normal && !a.is_tonally_neutral());
+    let base_rgb = (wants_rgb || adding).then(|| out.clone());
+    let before = base_rgb.as_deref().filter(|_| adding);
     let canvas = Canvas {
         width: w,
         height: h,
         guide: &guide,
-        rgb: base_rgb.as_deref(),
+        rgb: base_rgb.as_deref().filter(|_| wants_rgb),
         analysis,
     };
     // Hashed once, so each Layer's Mask comes from the cache when only its sliders moved.
@@ -159,11 +166,9 @@ pub fn finish(
                             if k > 1e-3 {
                                 let j = (y * w + x) * 3;
                                 let t = line.at(x, [cam[j], cam[j + 1], cam[j + 2]]);
-                                let o = &mut pixels[3 * x..3 * x + 3];
-                                let t = layering.over([o[0], o[1], o[2]], t);
-                                for i in 0..3 {
-                                    o[i] += (t[i] - o[i]) * k;
-                                }
+                                let o = &mut pixels.as_chunks_mut::<3>().0[x];
+                                let was = before.map_or(*o, |b| [b[j], b[j + 1], b[j + 2]]);
+                                *o = layering.lay(*o, was, t, k);
                             }
                         }
                     });
@@ -188,15 +193,14 @@ pub fn finish(
                 .enumerate()
                 .for_each(|(y, ((out, cam), weight))| {
                     let line = fin.row(y, w, h);
+                    let before = before.map(|b| b[y * w * 3..][..w * 3].as_chunks::<3>().0);
                     let pixels = out.as_chunks_mut::<3>().0.iter_mut();
                     for (x, ((o, c), &k)) in
                         pixels.zip(cam.as_chunks::<3>().0).zip(weight).enumerate()
                     {
                         if k > 1e-3 {
-                            let t = layering.over(*o, line.at(x, *c));
-                            for i in 0..3 {
-                                o[i] += (t[i] - o[i]) * k;
-                            }
+                            let was = before.map_or(*o, |b| b[x]);
+                            *o = layering.lay(*o, was, line.at(x, *c), k);
                         }
                     }
                 });
@@ -208,10 +212,9 @@ pub fn finish(
                 .zip(e.par_chunks(3))
                 .zip(&weight)
                 .for_each(|((o, t), &k)| {
-                    let t = layering.over([o[0], o[1], o[2]], [t[0], t[1], t[2]]);
-                    for i in 0..3 {
-                        o[i] += (t[i] - o[i]) * k;
-                    }
+                    let was = [o[0], o[1], o[2]];
+                    let now = layering.lay(was, was, [t[0], t[1], t[2]], k);
+                    o.copy_from_slice(&now);
                 });
         }
         if delta.skin > 0.0 {
@@ -296,9 +299,37 @@ impl Default for Layering {
 }
 
 impl Layering {
-    fn over(&self, base: [f32; 3], top: [f32; 3]) -> [f32; 3] {
-        self.blend.mix(base, top)
+    /// `on`, the picture so far, with a Layer laid on it: `top` is what its sliders make of
+    /// `was`, the picture before any Layer, and `k` is how much of it shows. A Normal Layer
+    /// passes on its own change, so two that overlap add up, in either order, as Lightroom's
+    /// Masks do. The other blend modes mix with what's below.
+    fn lay(&self, on: [f32; 3], was: [f32; 3], top: [f32; 3], k: f32) -> [f32; 3] {
+        if self.blend != Blend::Normal {
+            let top = self.blend.mix(on, top);
+            return std::array::from_fn(|i| on[i] + (top[i] - on[i]) * k);
+        }
+        std::array::from_fn(|i| {
+            let now = was[i] + (top[i] - was[i]) * k;
+            if on[i] == was[i] {
+                now
+            } else {
+                add_up(on[i], was[i], now)
+            }
+        })
     }
+}
+
+/// `on` with the change from `was` to `now` on top of its own. What adds up is the odds of
+/// white against black, a little beyond both, so changes add in any order and near black or
+/// white each does less, as light on a print does: no pile of Layers clips a face.
+#[inline]
+fn add_up(on: f32, was: f32, now: f32) -> f32 {
+    const ROOM: f32 = 0.05;
+    let share = |v: f32| ((v + ROOM) / (1.0 + 2.0 * ROOM)).clamp(0.001, 0.999);
+    let (on, was, now) = (share(on), share(was), share(now));
+    let light = on * now * (1.0 - was);
+    let dark = (1.0 - on) * (1.0 - now) * was;
+    light / (light + dark) * (1.0 + 2.0 * ROOM) - ROOM
 }
 
 /// Lens Blur ([`crate::lens_blur`]) over the upright camera RGB, before anything else, with

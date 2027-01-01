@@ -90,7 +90,7 @@ fn mae(a: &[u8], b: &[u8]) -> [f64; 3] {
 }
 
 /// The rendering `fixtures/develop` shows: its version and a digest of the pictures.
-const SHOWS: (u32, &str) = (7, "cb8b84814b735e34");
+const SHOWS: (u32, &str) = (8, "cb8b84814b735e34");
 
 #[test]
 fn new_reference_pictures_come_with_a_new_render_version() {

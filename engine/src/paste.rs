@@ -94,7 +94,7 @@ pub fn group_of(key: &str) -> Option<&'static str> {
             "light"
         }
         "vibrance" | "saturation" | "hsl" | "grading" | "pointColor" => "color",
-        "texture" | "clarity" | "dehaze" | "fade" => "effects",
+        "texture" | "clarity" | "dehaze" | "fade" | "film" | "halation" => "effects",
         k if k.starts_with("vignette") || k.starts_with("grain") => "effects",
         k if k.starts_with("sharpen")
             || k.starts_with("noise")

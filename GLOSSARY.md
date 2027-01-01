@@ -360,7 +360,7 @@ One entry in a Recipe's local list as Deep mode shows it: a Mask, an adjustment,
 _Avoid_: Adjustment layer, local (in UI copy)
 
 **Blend mode**:
-How a Layer's result combines with what's under it: Normal, Multiply, Screen, Overlay, Soft light, Luminosity (its tones only) or Color (its colour only), as in Photoshop.
+How a Layer's result combines with what's under it: Normal, Multiply, Screen, Overlay, Soft light, Luminosity (its tones only) or Color (its colour only), as in Photoshop. Normal Layers that overlap add up in any order, as Lightroom's Masks do; the others act on the picture below them.
 
 **Opacity**:
 How much of a finished Layer shows, 0 to 100%. Different from Amount, which scales the adjustment itself (Lightroom's Mask Amount) and can go to 200%.
@@ -388,6 +388,18 @@ _Avoid_: Noise reduction (that's the manual sliders), enhance, clean up
 **Lens Blur**:
 Lightroom's Lens Blur: a fake shallow depth of field. A depth model (Depth Anything V2 Small) estimates how near each pixel is, once per Photo and only when Lens Blur is first turned on, and the render blurs whatever lies outside the focal range with a bokeh shape (Circle, Bubble, Blade or Ring), more the further from it. The focal range is the Subject's depth by default, or a Custom range picked on the depth bar or by clicking a point. Refine brushes paint what stays sharp (Focus) or goes to the background (Blur). A Recipe setting and a Settings group; it never invents pixels.
 _Avoid_: Portrait mode, bokeh filter, background blur (that's a Mask with negative Sharpness)
+
+**Film color**:
+A slider that shows the finished colours as colour negative film on warm paper would: lights pale toward the paper, reds lean to gold, black and white soften, skin and brightness stay. Last of the colour steps, for the whole Photo.
+_Avoid_: Film look, emulation, filter, LUT
+
+**Halation**:
+The faint red-orange glow film has around a bright light, where light comes back off the film's base. Only what is next to a lamp glows.
+_Avoid_: Bloom, glow effect
+
+**Grain**:
+Film grain: small changes in how dense the picture is, strongest in the midtones, nearly gone in white and black. Its size is a share of the frame, so a Photo has the same grain on screen and in an Export.
+_Avoid_: Noise (that is the camera's, and Denoise removes it)
 
 **Auto**:
 Lightroom's Auto button: Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Temp, Tint and Vibrance set from what a small render of the unedited Photo shows, by the **Edit head** (deterministic, no language model). White balance stays as shot; the white balance menu's own Auto moves a cast a third of the way to grey. It replaces only those sliders and keeps the rest of the Recipe. It also adds the **Quick fixes** (the Edit panel's one-click Enhance sky, Brighten faces, Even skin and Lift shadows) that the Photo clearly needs, each at a gentle Amount (30 to 70%) read off the Photo as Auto left it: Brighten faces for faces sitting in shadow, Even skin for a face close enough for skin to show, Lift shadows for near-black shadows in a bright enough frame (Greg, 2026-11-02). Auto never adds Enhance sky: on Greg's bench edits it took skies away from how he edits them. They show as ticked chips with their Amount, one click takes one off, and a fix already on stays at its Amount (`engine::quick_fixes`).

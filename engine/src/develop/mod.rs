@@ -10,7 +10,8 @@
 //!    holds the profile's contrast, Contrast, Whites, Blacks and the parametric Tone Curve
 //!    ([`tone`]);
 //! 3. colour at that brightness: one 3D table that holds the profile's colours, Vibrance,
-//!    Saturation, HSL, point curves, Point Color and Grading ([`table`]).
+//!    Saturation, HSL, point curves, Point Color, Grading and last Film ([`film`])
+//!    ([`table`]).
 //!
 //! Brightness is worked out once per pixel, not per channel, so tone never moves a hue.
 //!
@@ -19,6 +20,7 @@
 //! it was and the sliders feel the same on both.
 
 mod capture;
+mod film;
 mod lab;
 mod profile;
 mod switch;
@@ -258,6 +260,7 @@ struct Made {
 
 impl Made {
     fn of(raw: bool, primaries: Primaries, a: &Adjust) -> Self {
+        let film = a.other.get_key_value("film");
         let adjust = Adjust {
             vibrance: a.vibrance,
             saturation: a.saturation,
@@ -266,6 +269,10 @@ impl Made {
             grading: a.grading,
             calibration: a.calibration,
             point_color: a.point_color.clone(),
+            other: film
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .into_iter()
+                .collect(),
             ..Adjust::default()
         };
         Made {
@@ -323,6 +330,8 @@ impl Colors {
         let (vibrance, saturation) = (f(adjust.vibrance), f(adjust.saturation));
         let hsl = HslBands::from_recipe(&adjust.hsl);
         let panels = Color::new(adjust);
+        let film = film::Film::new(adjust, *primaries);
+        let printed = |out| film.as_ref().map_or(out, |f| f.print(out));
         Table::build(|tone, rgb| {
             let y: f32 = (0..3).map(|i| PROPHOTO_LUMA[i] * rgb[i]).sum();
             let rgb = rgb.map(|v| v * lab::luminance(tone * 100.0) / y);
@@ -333,7 +342,7 @@ impl Colors {
                 out = profile.on_screen(out, xyz[1]);
             }
             if hsl.is_none() && panels.is_none() {
-                return out;
+                return printed(out);
             }
             let mut out = out.map(srgb_encode);
             if let Some(p) = &panels {
@@ -345,7 +354,7 @@ impl Colors {
             if let Some(p) = &panels {
                 out = p.grade(out);
             }
-            out.map(srgb_decode)
+            printed(out.map(srgb_decode))
         })
     }
 

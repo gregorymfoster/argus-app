@@ -529,7 +529,7 @@ pub fn export_to(
 pub(crate) const PROOF_EDGE: usize = 800;
 /// Raise it when the same Recipe and source can render differently: the grid's previews,
 /// proofs and exports made before are then drawn again.
-pub const RENDER_VERSION: u32 = 7;
+pub const RENDER_VERSION: u32 = 8;
 
 fn preview(img: &crate::RgbImage, full: bool) -> Option<Vec<u8>> {
     let edge = img.width.max(img.height);

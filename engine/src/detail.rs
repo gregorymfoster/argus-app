@@ -174,6 +174,7 @@ fn independent(a: &Adjust) -> bool {
         "dehaze",
         "clarity",
         "texture",
+        "halation",
     ]
     .iter()
     .all(|k| a.more(k) == 0.)

@@ -32,6 +32,10 @@ export const VIGNETTE: Def[] = [
   { key: 'vignetteFeather', label: 'Feather', name: 'Vignette feather', min: 0, max: 100, def: 50 },
   { key: 'vignetteHighlights', label: 'Highlights', name: 'Vignette highlights', min: 0, max: 100 },
 ];
+export const FILM: Def[] = [
+  { key: 'film', label: 'Film color', min: 0, max: 100 },
+  { key: 'halation', label: 'Halation', min: 0, max: 100 },
+];
 export const GRAIN: Def[] = [
   { key: 'grain', label: 'Grain', min: 0, max: 100 },
   { key: 'grainSize', label: 'Size', name: 'Grain size', min: 0, max: 100, def: 25 },
@@ -482,11 +486,12 @@ export function pointFrom([r, g, b]: [number, number, number]): PointColor {
 
 export function Effects({ g, set }: { g: Adjust; set: SetGlobal }) {
   return (
-    <Section id="effects" title="Effects" closed aside={<Note n={changed(g, [...EFFECTS, ...VIGNETTE, ...GRAIN])} />}>
+    <Section id="effects" title="Effects" closed aside={<Note n={changed(g, [...EFFECTS, ...VIGNETTE, ...FILM, ...GRAIN])} />}>
       <Rows g={g} defs={EFFECTS} set={set} />
       <div className="dev-sub faint sub-head">Vignette</div>
       <Rows g={g} defs={VIGNETTE} set={set} dimUnless="vignette" />
-      <div className="dev-sub faint sub-head">Grain</div>
+      <div className="dev-sub faint sub-head">Film</div>
+      <Rows g={g} defs={FILM} set={set} />
       <Rows g={g} defs={GRAIN} set={set} dimUnless="grain" />
     </Section>
   );

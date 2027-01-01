@@ -179,6 +179,8 @@ pub const MORE_SLIDERS: &[More] = &[
     more("texture", -100.0, 100.0, 0.0),
     more("clarity", -100.0, 100.0, 0.0),
     more("dehaze", -100.0, 100.0, 0.0),
+    more("film", 0.0, 100.0, 0.0),
+    more("halation", 0.0, 100.0, 0.0),
     more("vignette", -100.0, 100.0, 0.0),
     more("vignetteMidpoint", 0.0, 100.0, 50.0),
     more("vignetteRoundness", -100.0, 100.0, 0.0),
