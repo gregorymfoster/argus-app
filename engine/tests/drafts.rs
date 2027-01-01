@@ -43,6 +43,20 @@ fn library(n: u32) -> (tempfile::TempDir, Tools, Vec<i64>) {
     (tmp, tools, ids)
 }
 
+/// Six friends on a boat deck, from Greg's 2026-10-10 card (needs `has_bench`).
+pub fn boat() -> (tempfile::TempDir, Tools, Value) {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("2026-10-10_boat");
+    std::fs::create_dir_all(&src).unwrap();
+    let group = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../fixtures/bench/cull/2026-10-10/photos/DSC07782.jpg");
+    std::fs::copy(group, src.join("DSC07782.jpg")).unwrap();
+    let tools = Tools::new(tmp.path().join("Argus.library"));
+    json1(&tools, "import_folder", json!({ "folder": src }));
+    let id = json1(&tools, "list_photos", json!({}))[0]["id"].clone();
+    (tmp, tools, id)
+}
+
 fn call(tools: &Tools, name: &str, args: Value) -> Vec<Part> {
     tools
         .call(name, args)
@@ -611,6 +625,68 @@ fn inspection_does_not_take_film_grain_for_noise() {
     assert!(grainy.is_empty(), "{grainy:?}");
 }
 
+/// Greg, 2027-01-01, on nine edits whose walls were darkened up to people's outlines: "the
+/// people are like masked and then brightened". `inspect_edit` called eight of them a
+/// halo, which softening the Mask's edge only blurs, and had nothing to say about the ninth.
+#[test]
+fn inspection_says_when_a_person_looks_cut_out() {
+    if !crate::has_bench() {
+        return;
+    }
+    let (_tmp, tools, id) = boat();
+    let cut_outs = |name: &str, mask: Value, exposure: f64| {
+        draft(
+            &tools,
+            json!({ "photo_ids": [id], "name": name,
+                "local": [{ "id": "walls", "mask": mask, "adjust": { "exposure": exposure } }] }),
+        );
+        let args = json!({ "photo_id": id, "edit": name });
+        let (v, _) = picture(&tools, "inspect_edit", args);
+        let found = v["findings"].as_array().unwrap().iter();
+        let cut = found.filter(|f| f["kind"] == "cut_out").cloned();
+        cut.collect::<Vec<_>>()
+    };
+    let cut = cut_outs("Cut", json!({ "kind": "background" }), -1.5);
+    assert_eq!(cut.len(), 1, "{cut:?}");
+    assert_eq!(cut[0]["local_id"], "walls");
+    assert!(cut[0]["panel"].is_i64(), "shown on the board: {cut:?}");
+    // The room a touch quieter, and the same darkness falling off across everyone.
+    let quiet = cut_outs("Quiet", json!({ "kind": "background" }), -0.4);
+    assert!(quiet.is_empty(), "{quiet:?}");
+    let fall =
+        json!({ "kind": "linear", "from": { "x": 0.95, "y": 0.5 }, "to": { "x": 0.1, "y": 0.5 } });
+    let fall = cut_outs("Falloff", fall, -1.5);
+    assert!(fall.is_empty(), "{fall:?}");
+}
+
+/// Argus's own Presets keep to it too, or an AI app that starts from one is turned down.
+#[test]
+fn no_preset_of_argus_cuts_a_person_out() {
+    if !crate::has_bench() {
+        return;
+    }
+    let (_tmp, tools, id) = boat();
+    let presets = json1(&tools, "list_presets", json!({}));
+    let all = presets["presets"].as_array().unwrap().iter();
+    let people = all.filter(|p| {
+        p["group"]
+            .as_str()
+            .is_some_and(|g| g.starts_with("Adaptive"))
+    });
+    let names: Vec<&str> = people.map(|p| p["id"].as_str().unwrap()).collect();
+    assert!(names.contains(&"subject-spotlight"), "{names:?}");
+    for name in names {
+        draft(
+            &tools,
+            json!({ "photo_ids": [id], "name": name, "from": "original", "preset": name }),
+        );
+        let args = json!({ "photo_id": id, "edit": name });
+        let (v, _) = picture(&tools, "inspect_edit", args);
+        let found = v["findings"].as_array().unwrap();
+        assert!(found.iter().all(|f| f["kind"] != "cut_out"), "{name}: {v}");
+    }
+}
+
 #[test]
 fn inspection_lines_up_under_a_crop() {
     let (_tmp, tools, ids) = library(1);
@@ -765,5 +841,122 @@ fn a_remove_leaves_no_ring_where_the_thing_was() {
             .iter()
             .all(|f| !["halo", "seam"].contains(&f["kind"].as_str().unwrap_or(""))),
         "{v}"
+    );
+}
+
+/// Pictures for a Reference: dim rooms with one warm lamp.
+fn dim_pictures(dir: &Path) -> Vec<std::path::PathBuf> {
+    std::fs::create_dir_all(dir).unwrap();
+    (0..4u32)
+        .map(|i| {
+            let img = image::RgbImage::from_fn(900, 600, |x, y| {
+                let d = ((x as f32 - 300.0 - i as f32 * 60.0).powi(2) + (y as f32 - 250.0).powi(2))
+                    .sqrt();
+                let v = (150.0 - d * 0.35).max(25.0 + i as f32 * 4.0);
+                image::Rgb([(v * 1.08).min(255.0) as u8, v as u8, (v * 0.8) as u8])
+            });
+            let p = dir.join(format!("ref{i}.png"));
+            img.save(&p).unwrap();
+            p
+        })
+        .collect()
+}
+
+#[test]
+fn a_reference_is_measured_kept_and_fitted_to_each_photo() {
+    let (tmp, t, ids) = library(2);
+    let paths = dim_pictures(&tmp.path().join("loved"));
+    let made = json1(
+        &t,
+        "add_reference",
+        json!({ "name": "Lamp rooms", "note": "one lamp, the room falls away", "paths": paths }),
+    );
+    assert_eq!(made["pictures"], 4);
+    let middle = &made["targets"]["middle"];
+    assert!(middle["high"].as_f64().unwrap() < 45.0, "{made}");
+    // Argus keeps its own copies: the originals can go.
+    std::fs::remove_dir_all(tmp.path().join("loved")).unwrap();
+    let (shown, board) = picture(&t, "show_reference", json!({ "name": "lamp ROOMS" }));
+    assert_eq!(shown["note"], "one lamp, the room falls away");
+    assert!(board.width() > 400);
+    assert_eq!(
+        json1(&t, "list_references", json!({}))["references"][0]["pictures"],
+        4
+    );
+
+    // The bright wall is far lighter than the Reference: read_light says so, and
+    // fit_reference works out settings that bring it into range.
+    let read = json1(
+        &t,
+        "read_light",
+        json!({ "photo_ids": ids, "reference": "Lamp rooms" }),
+    );
+    let first = &read["photos"][0];
+    assert!(first["light"]["middle"].as_f64().unwrap() > 55.0, "{read}");
+    assert_eq!(first["gaps"][0]["measure"], "middle", "{read}");
+    let fit = json1(
+        &t,
+        "fit_reference",
+        json!({ "photo_ids": ids, "reference": "Lamp rooms" }),
+    );
+    for p in fit["photos"].as_array().unwrap() {
+        let after = p["after"]["middle"].as_f64().unwrap();
+        let (lo, hi) = (
+            middle["low"].as_f64().unwrap(),
+            middle["high"].as_f64().unwrap(),
+        );
+        assert!(after > lo - 4.0 && after < hi + 4.0, "{p}");
+        assert!(p["set"]["exposure"].as_f64().unwrap() < -0.5, "{p}");
+        // What it found is a draft away.
+        let mut d = json!({ "photo_ids": [p["photo_id"]], "name": "Lamp", "set": p["set"], "relative": true });
+        d["plan"] = json!({ "leads": "the door", "light_from": "left", "quiet": ["the wall"], "feel": "dim", "middle": after, "reference": "Lamp rooms" });
+        draft(&t, d);
+    }
+    let again = json1(
+        &t,
+        "read_light",
+        json!({ "photo_ids": ids, "edit": "Lamp" }),
+    );
+    let row = &again["photos"][0];
+    assert_eq!(row["reference"], "Lamp rooms", "the plan names it: {again}");
+    assert_eq!(row["plan_check"], json!([]), "{again}");
+    let gone = json1(&t, "remove_reference", json!({ "name": "Lamp rooms" }));
+    assert_eq!(gone["removed"], "Lamp rooms");
+    assert!(err(&t, "show_reference", json!({ "name": "Lamp rooms" })).contains("no Reference"));
+}
+
+/// The first nine New Year's Eve edits quieted nothing: a wall brighter than the faces led
+/// the eye (2027-01-01). read_light names such an area and the side a face is lit from.
+#[test]
+fn light_reading_names_what_outshines_the_faces() {
+    if !crate::has_bench() {
+        return;
+    }
+    let (_tmp, t, id) = boat();
+    let bright = json1(&t, "read_light", json!({ "photo_ids": [id] }));
+    let light = &bright["photos"][0]["light"];
+    assert!(!light["faces"].as_array().unwrap().is_empty(), "{light}");
+    for f in light["faces"].as_array().unwrap() {
+        assert!(f["from"].as_str().unwrap().len() > 3);
+    }
+    // Lift the whole frame: more of it near white.
+    draft(
+        &t,
+        json!({ "photo_ids": [id], "name": "Hot", "set": { "exposure": 1.5 } }),
+    );
+    let hot = json1(
+        &t,
+        "read_light",
+        json!({ "photo_ids": [id], "edit": "Hot" }),
+    );
+    let hot = &hot["photos"][0]["light"];
+    assert!(
+        hot["very_bright"].as_f64() > light["very_bright"].as_f64(),
+        "{light} / {hot}"
+    );
+    let seen = json1(&t, "inspect_edit", json!({ "photo_id": id, "edit": "Hot" }));
+    assert!(
+        seen["light_notes"].is_array() || seen["light_notes"].is_null(),
+        "{seen}"
     );
 }

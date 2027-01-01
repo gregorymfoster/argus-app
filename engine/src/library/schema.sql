@@ -343,6 +343,7 @@ CREATE TABLE drafts (
   parent    TEXT NOT NULL,            -- what it started from: 'saved', 'original', another Draft
   note      TEXT NOT NULL DEFAULT '',
   at        TEXT NOT NULL,
+  plan      TEXT NOT NULL DEFAULT '', -- JSON Plan: what leads, the light, what goes quiet
   UNIQUE (photo_id, name)
 );
 
@@ -351,6 +352,15 @@ CREATE TABLE inspections (
   photo_id INTEGER NOT NULL REFERENCES photos(id),
   edit     TEXT NOT NULL,             -- hash of the Recipe as it renders
   findings TEXT NOT NULL,             -- JSON list
+  at       TEXT NOT NULL,
+  PRIMARY KEY (photo_id, edit)
+);
+
+-- Fresh reviews: a second AI's verdict on one exact edit (crate::critic).
+CREATE TABLE reviews (
+  photo_id INTEGER NOT NULL REFERENCES photos(id),
+  edit     TEXT NOT NULL,             -- hash of the Recipe as it renders
+  review   TEXT NOT NULL,             -- JSON critic::Review
   at       TEXT NOT NULL,
   PRIMARY KEY (photo_id, edit)
 );

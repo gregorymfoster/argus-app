@@ -94,7 +94,8 @@ pub fn group_of(key: &str) -> Option<&'static str> {
             "light"
         }
         "vibrance" | "saturation" | "hsl" | "grading" | "pointColor" => "color",
-        "texture" | "clarity" | "dehaze" | "fade" | "film" | "halation" => "effects",
+        "texture" | "clarity" | "dehaze" | "fade" | "film" | "halation" | "glow" | "quiet"
+        | "lightPools" | "faceLight" | "skinMatch" | "keepSkin" => "effects",
         k if k.starts_with("vignette") || k.starts_with("grain") => "effects",
         k if k.starts_with("sharpen")
             || k.starts_with("noise")
@@ -103,10 +104,10 @@ pub fn group_of(key: &str) -> Option<&'static str> {
         {
             "detail"
         }
-        "removeCA" | "distortion" => "optics",
+        "removeCA" | "distortion" | "upright" => "optics",
         k if k.starts_with("defringe") || k.starts_with("lens") => "optics",
         "calibration" => "calibration",
-        "skin" | "eyes" | "teeth" | "evenTone" => "retouch",
+        "skin" | "eyes" | "teeth" | "evenTone" | "evenLight" | "underEye" => "retouch",
         _ => return None,
     })
 }

@@ -398,3 +398,51 @@ fn light_sliders_keep_the_colour_table() {
         assert!(!Arc::ptr_eq(&at_rest, &table(colour)));
     }
 }
+
+/// Keep skin tone under a dusk grade (Austin Rupp's look, 2027-01-01): skin colours go back
+/// to what they were as shot, blue ones stay as the grade made them.
+#[test]
+fn keep_skin_tone_holds_skin_under_a_blue_grade() {
+    use crate::pipeline::rgb_to_hsl;
+    let rgb = picture(48, 32);
+    let s = scene(Some(camera()), &rgb, 48, 32);
+    let graded = |keep: f64| {
+        let mut a = Adjust {
+            temp: -70.0,
+            ..Default::default()
+        };
+        a.other.insert("keepSkin".into(), keep.into());
+        render(&s, &a, &rgb, 48, 32)
+    };
+    let (plain, blue, kept) = (
+        render(&s, &Adjust::default(), &rgb, 48, 32),
+        graded(0.0),
+        graded(100.0),
+    );
+    let px = |v: &[f32], i: usize| [v[3 * i], v[3 * i + 1], v[3 * i + 2]];
+    let away = |a: [f32; 3], b: [f32; 3]| {
+        let ((ha, sa, _), (hb, sb, _)) = (rgb_to_hsl(a), rgb_to_hsl(b));
+        ((ha - hb + 540.0).rem_euclid(360.0) - 180.0).abs() / 30.0 + (sa - sb).abs()
+    };
+    let (mut skin, mut other) = (0, 0);
+    for i in 0..48 * 32 {
+        let (h, s, _) = rgb_to_hsl(px(&plain, i));
+        if (16.0..44.0).contains(&h) && (0.2..0.7).contains(&s) {
+            skin += 1;
+            assert!(
+                away(px(&kept, i), px(&plain, i)) < 0.5 * away(px(&blue, i), px(&plain, i)),
+                "pixel {i}: {:?} as shot, {:?} graded, {:?} kept",
+                px(&plain, i),
+                px(&blue, i),
+                px(&kept, i)
+            );
+        } else if (190.0..260.0).contains(&h) && s > 0.2 {
+            other += 1;
+            assert_eq!(px(&kept, i), px(&blue, i), "pixel {i} isn't skin");
+        }
+    }
+    assert!(
+        skin > 20 && other > 20,
+        "{skin} skin and {other} blue pixels"
+    );
+}

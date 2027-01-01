@@ -18,11 +18,17 @@ Long edge, Short edge and Megapixels measure the delivered file, after Crop, Str
 
 A sized export of a Photo with Denoise runs the model only on the image it renders (`denoise::for_export`): about 54 tiles for a 2048 px export of a 61 MP frame instead of the full base's 1,080. It uses a cached base instead when one covers that size (the full one, the half one, or the view one up to 1,536 px). Full-size exports still make or read the full base. Shrunk this far, mild noise needs little Denoise and heavy noise cleans up about as well as the full base shrunk (`view_size_base_quality` in `engine/tests/denoise.rs`, 2026-12-14).
 
-## Recommended preset (Greg's A7R V, 2026-11-02)
+## Recommended preset (Greg, 2027-01-01)
 
-**JPEG, quality 85, full size, sRGB, no output sharpening.** It's the first preset and the default for new Libraries.
+**JPEG at full size, as good as fits under 15 MB, sRGB, no output sharpening.** Greg: "targeting 10-15mb while keeping quality and size as good as possible". It's the first preset, the default in the app and the default of `export_photos` (`ExportPhotos::limit_mb`), and it replaced JPEG 85.
 
-We measured it on four A7R V frames (61 MP, 9504×6336) rendered by Argus, comparing each JPEG to a lossless TIFF of the same render:
+The limit is Lightroom's Limit File Size To, for JPEG only. `render::encode_jpeg_within` finds the highest quality whose whole file, metadata included, stays under it: it tries qualities on a sample of the picture, then encodes for real and steps one quality at a time until the next one up wouldn't fit. Given with `quality`, that is the ceiling. It never goes below quality 50 and never shrinks a Photo on its own: an impossible limit fails that Photo with a sentence. Small or smooth Photos come out under 10 MB at quality 100, because there is nothing more to keep. Each exported file reports the `quality` it got.
+
+JPEG stays the format (Greg asked, 2027-01-01): on two grainy party photos HEIC 90 matched JPEG 95 in 8 to 15% fewer bytes, too little to give up a file that opens everywhere.
+
+## Smaller files: JPEG 85 (2026-11-02)
+
+The Smaller files preset is the old Recommended one: JPEG 85, full size. We measured it on four A7R V frames (61 MP, 9504×6336) rendered by Argus, comparing each JPEG to a lossless TIFF of the same render:
 
 | Quality | Size (avg) | Bytes/pixel | SSIM (luma) | PSNR |
 |---|---|---|---|---|
@@ -32,7 +38,7 @@ We measured it on four A7R V frames (61 MP, 9504×6336) rendered by Argus, compa
 | 90 | 7.2 MB | 0.120 | 0.982 | 46.9 dB |
 | 95 | 12.2 MB | 0.203 | 0.987 | 48.4 dB |
 
-Past 85 the file grows fast (85 to 90 is +39% for +1 dB, 90 to 95 is +70% for +1.5 dB) and the gain is invisible at normal viewing. At 85 a full 61 MP frame is only about 5 MB, so there's no reason to shrink it: keep every pixel for cropping and printing later, and let the phone or website downsize. Output sharpening is for downsized exports (the Web and Instagram presets use it); at full size it only adds halos. sRGB stays the default because it looks the same in every app; choose Display P3 for files that stay on Apple devices. Sample: n = 4 frames, one shoot, so treat the bytes/pixel as a rough guide (the Estimate learns real numbers after one export).
+Past 85 the file grows fast (85 to 90 is +39% for +1 dB, 90 to 95 is +70% for +1.5 dB) and the gain is invisible at normal viewing. At 85 a full 61 MP frame is only about 5 MB, so a small file doesn't need fewer pixels. Output sharpening is for downsized exports (the Web and Instagram presets use it); at full size it only adds halos. sRGB stays the default because it looks the same in every app; choose Display P3 for files that stay on Apple devices. Sample: n = 4 frames, one shoot, so treat the bytes/pixel as a rough guide (the Estimate learns real numbers after one export).
 
 ## Display P3
 

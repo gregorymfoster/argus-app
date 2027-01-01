@@ -12,7 +12,7 @@ use super::{db_err, time, Author, BatchId, Library, PhotoId, ShootId};
 use crate::recipe::Recipe;
 use crate::{Error, Result};
 use rusqlite::{params, OptionalExtension, Row};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -27,9 +27,67 @@ pub struct Draft {
     /// What it started from: `saved`, `original`, `auto` or another Draft's name.
     pub parent: String,
     pub note: String,
+    /// What the edit is for, written before any slider: see [`Plan`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan: Option<Plan>,
     /// `inspect_edit` has looked at this Draft as it is now.
     pub inspected: bool,
     pub at: String,
+}
+
+/// A Plan: what an edit of one Photo is for, decided before any slider moves. The nine
+/// New Year's Eve edits Greg liked (2027-01-01) differed from the ones he didn't in exactly
+/// this: each had a plan for where the eye lands and what goes quiet, where the others were
+/// one look adjusted to each photo's light.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Plan {
+    /// What the eye lands on first: "Greg's face, left of centre".
+    pub leads: String,
+    /// Where the light comes from, as it is in the Photo: "the lamp behind the sofa, right".
+    pub light_from: String,
+    /// What has to go quiet: "the mint wall at right", "the exit sign". "nothing" is an answer.
+    pub quiet: Vec<String>,
+    /// What the picture should feel like: "late, warm, close".
+    pub feel: String,
+    /// Where the frame's middle lightness should sit (L*, 5..80): dark rooms 20 to 40.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub middle: Option<f64>,
+    /// The Reference it aims at, by name, when there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+}
+
+impl Plan {
+    /// Refuse a plan that says nothing.
+    pub fn check(&self) -> Result<()> {
+        let said = |s: &str| {
+            let s = s.trim();
+            s.chars().filter(|c| c.is_alphanumeric()).count() >= 3 && s.chars().count() <= 240
+        };
+        let empty = [
+            ("leads", &self.leads),
+            ("light_from", &self.light_from),
+            ("feel", &self.feel),
+        ]
+        .into_iter()
+        .filter(|(_, v)| !said(v))
+        .map(|(k, _)| k)
+        .chain((self.quiet.is_empty() || !self.quiet.iter().all(|q| said(q))).then_some("quiet"))
+        .collect::<Vec<_>>();
+        if !empty.is_empty() {
+            return Err(Error(format!(
+                "a plan says, in a few words each, what leads, where the light comes from, what goes quiet (a list; \"nothing\" is fine) and how it should feel. Missing or empty: {}",
+                empty.join(", ")
+            )));
+        }
+        if self.middle.is_some_and(|m| !(5.0..=80.0).contains(&m)) {
+            return Err(Error(
+                "a plan's middle is the frame's middle lightness, L* 5 to 80".into(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Where a Draft starts: the edit to change, and which saved edits it may replace.
@@ -77,6 +135,10 @@ fn draft(r: &Row) -> rusqlite::Result<(Draft, String)> {
             bases: serde_json::from_str(&bases).unwrap_or_default(),
             parent: r.get(4)?,
             note: r.get(5)?,
+            plan: r
+                .get::<_, String>(7)
+                .ok()
+                .and_then(|p| serde_json::from_str(&p).ok()),
             inspected: false,
             at: r.get(6)?,
         },
@@ -84,7 +146,7 @@ fn draft(r: &Row) -> rusqlite::Result<(Draft, String)> {
     ))
 }
 
-const COLS: &str = "d.photo_id, d.name, d.recipe, d.bases, d.parent, d.note, d.at";
+const COLS: &str = "d.photo_id, d.name, d.recipe, d.bases, d.parent, d.note, d.at, d.plan";
 
 impl Library {
     pub(super) fn saved_hash(&self, photo: PhotoId) -> Result<String> {
@@ -126,7 +188,7 @@ impl Library {
     }
 
     /// Keep `recipe`, made from `start`, as this Photo's Draft `name`, replacing the one
-    /// with that name.
+    /// with that name. Without a `plan` it keeps the one it had.
     pub fn save_draft(
         &self,
         photo: PhotoId,
@@ -134,8 +196,13 @@ impl Library {
         recipe: &Recipe,
         start: &DraftStart,
         note: &str,
+        plan: Option<&Plan>,
     ) -> Result<()> {
         self.check_blur(photo, &recipe.to_value())?;
+        if let Some(p) = plan {
+            p.check()?;
+        }
+        self.check_plan(photo, known_as(name), plan)?;
         let name = known_as(name);
         if name.is_empty() || name.chars().count() > 40 || name.chars().any(char::is_control) {
             return Err(Error("name a Draft in 1 to 40 characters".into()));
@@ -147,10 +214,11 @@ impl Library {
         }
         self.db
             .execute(
-                "INSERT INTO drafts (photo_id, name, recipe, bases, parent, note, at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                "INSERT INTO drafts (photo_id, name, recipe, bases, parent, note, at, plan)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                  ON CONFLICT (photo_id, name) DO UPDATE SET recipe = excluded.recipe,
                    bases = excluded.bases, note = excluded.note, at = excluded.at,
+                   plan = CASE excluded.plan WHEN '' THEN plan ELSE excluded.plan END,
                    parent = CASE excluded.parent WHEN name THEN parent ELSE excluded.parent END",
                 params![
                     photo,
@@ -159,7 +227,9 @@ impl Library {
                     serde_json::json!(start.bases).to_string(),
                     start.parent,
                     note,
-                    time::now()
+                    time::now(),
+                    plan.map(|p| serde_json::json!(p).to_string())
+                        .unwrap_or_default()
                 ],
             )
             .map_err(db_err)?;
@@ -279,6 +349,10 @@ impl Library {
             }
             let drafts = lib.fresh_drafts(list)?;
             lib.check_inspected(&drafts)?;
+            lib.check_cut_outs(&drafts)?;
+            lib.check_reviewed(&drafts)?;
+            let photos: Vec<PhotoId> = drafts.iter().map(|d| d.photo_id).collect();
+            lib.check_samples(&photos)?;
             let label = match drafts.as_slice() {
                 [first, rest @ ..] if rest.iter().all(|d| d.name == first.name) => &first.name,
                 _ => "Assistant edits",

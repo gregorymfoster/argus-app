@@ -13,7 +13,7 @@
 //!
 //! Slider units follow Lightroom's Basic panel: `exposure` in stops (-5..5), every other
 //! slider -100..100 with 0 = unchanged. `temp` and `tint` are relative (+ is warmer / more
-//! magenta), not Kelvin. `skin`, `evenTone`, `eyes` and `teeth` are retouching amounts, 0..100. Each
+//! magenta), not Kelvin. `skin`, `evenTone`, `evenLight`, `eyes` and `teeth` are retouching amounts, 0..100. Each
 //! entry of `local` is a [`Local`]: a Mask ([`crate::masks`]) and slider deltas.
 //!
 //! Beyond the Basic panel, `global` carries the rest of Lightroom's Edit panel: [`Curve`],
@@ -145,6 +145,11 @@ pub struct Adjust {
     /// light and texture. Globally every person's skin; in a local, whatever its Mask covers.
     #[serde(rename = "evenTone", skip_serializing_if = "is_zero")]
     pub even_tone: f64,
+    /// Even light, 0..100: evens the light and dark patches in skin that side light and
+    /// uneven skin make, as a retoucher's dodge and burn does, and keeps pores, fine lines
+    /// and edges. Globally every person's skin; in a local, whatever its Mask covers.
+    #[serde(rename = "evenLight", skip_serializing_if = "is_zero")]
+    pub even_light: f64,
     /// The rendering these values were made for ([`crate::develop::Process`]): 1 for the one
     /// before 2026-12-31, none for today's.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -181,6 +186,13 @@ pub const MORE_SLIDERS: &[More] = &[
     more("dehaze", -100.0, 100.0, 0.0),
     more("film", 0.0, 100.0, 0.0),
     more("halation", 0.0, 100.0, 0.0),
+    more("glow", 0.0, 100.0, 0.0),
+    more("quiet", 0.0, 100.0, 0.0),
+    more("underEye", 0.0, 100.0, 0.0),
+    more("lightPools", 0.0, 100.0, 0.0),
+    more("faceLight", 0.0, 100.0, 0.0),
+    more("skinMatch", 0.0, 100.0, 0.0),
+    more("keepSkin", 0.0, 100.0, 0.0),
     more("vignette", -100.0, 100.0, 0.0),
     more("vignetteMidpoint", 0.0, 100.0, 50.0),
     more("vignetteRoundness", -100.0, 100.0, 0.0),
@@ -206,6 +218,7 @@ pub const MORE_SLIDERS: &[More] = &[
     more("defringePurple", 0.0, 20.0, 0.0),
     more("defringeGreen", 0.0, 20.0, 0.0),
     more("distortion", -100.0, 100.0, 0.0),
+    more("upright", -15.0, 15.0, 0.0),
     more("lensVignette", -100.0, 100.0, 0.0),
     more("lensVignetteMidpoint", 0.0, 100.0, 50.0),
 ];
@@ -498,6 +511,7 @@ impl Adjust {
             &mut self.eyes,
             &mut self.teeth,
             &mut self.even_tone,
+            &mut self.even_light,
         ] {
             *v = if v.is_nan() { 0.0 } else { v.clamp(0.0, 100.0) };
         }
@@ -525,20 +539,25 @@ impl Adjust {
         self
     }
 
-    /// True when any retouch (skin, evenTone, eyes, teeth) is on. Every check that decides
+    /// True when any retouch (skin, evenTone, evenLight, eyes, teeth) is on. Every check that decides
     /// whether a render needs the people models goes through here, so a new retouch can't
     /// be missed by one of them.
     pub fn retouches(&self) -> bool {
-        self.skin > 0.0 || self.even_tone > 0.0 || self.eyes > 0.0 || self.teeth > 0.0
+        self.skin > 0.0
+            || self.even_tone > 0.0
+            || self.even_light > 0.0
+            || self.eyes > 0.0
+            || self.teeth > 0.0
     }
 
-    /// True when only retouch settings (skin, evenTone, eyes, teeth) or nothing at all is set.
+    /// True when only retouch settings (skin, evenTone, evenLight, eyes, teeth) or nothing at all is set.
     pub fn is_tonally_neutral(&self) -> bool {
         let d = Adjust {
             skin: 0.0,
             eyes: 0.0,
             teeth: 0.0,
             even_tone: 0.0,
+            even_light: 0.0,
             other: Map::new(),
             ..self.clone()
         };
@@ -582,6 +601,7 @@ impl Adjust {
             (&mut a.eyes, other.eyes),
             (&mut a.teeth, other.teeth),
             (&mut a.even_tone, other.even_tone),
+            (&mut a.even_light, other.even_light),
         ] {
             *v += o;
         }
@@ -950,6 +970,15 @@ impl Recipe {
             || self.lens_blur.active()
             || self.correction.face != 0.0
             || g.retouches()
+            || crate::light::active(g)
+            || crate::quiet::active(g)
+            || crate::undereye::active(g)
+    }
+
+    /// True when the Analysis needs the depth map: Lens Blur, or a Mask that selects by
+    /// distance.
+    pub fn needs_depth(&self) -> bool {
+        self.lens_blur.active() || self.local.iter().any(|l| !l.hidden && l.mask.needs_depth())
     }
 
     /// The local adjustment with this id.
@@ -1298,6 +1327,7 @@ pub const KNOWN_SLIDERS: &[&str] = &[
     "eyes",
     "teeth",
     "evenTone",
+    "evenLight",
 ];
 
 #[cfg(test)]

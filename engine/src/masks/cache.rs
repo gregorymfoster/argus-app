@@ -21,6 +21,8 @@ pub struct Stamp {
     guide: [u8; 32],
     rgb: Option<[u8; 32]>,
     analysis: Option<[u8; 32]>,
+    /// Whether the analysis carried its depth map: a depth Mask made without it is a guess.
+    depth: bool,
 }
 
 fn hash_f32(v: &[f32]) -> [u8; 32] {
@@ -55,6 +57,7 @@ impl Stamp {
             guide: hash_f32(c.guide),
             rgb: c.rgb.map(hash_f32),
             analysis: c.analysis.map(analysis_key),
+            depth: c.analysis.is_some_and(|a| a.depth.is_some()),
         }
     }
 }

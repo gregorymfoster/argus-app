@@ -55,4 +55,35 @@ impl Library {
     pub fn saved_inspection(&self, photo: PhotoId) -> Result<Option<Value>> {
         self.inspection(photo, &self.current_recipe(photo)?)
     }
+
+    /// Keep a fresh reviewer's verdict on `edit`.
+    pub(crate) fn record_review(
+        &self,
+        photo: PhotoId,
+        edit: &Recipe,
+        review: &crate::critic::Review,
+    ) -> Result<()> {
+        let review = serde_json::to_string(review).map_err(|e| crate::Error(e.to_string()))?;
+        self.db
+            .execute(
+                "INSERT OR REPLACE INTO reviews (photo_id, edit, review, at) VALUES (?1, ?2, ?3, ?4)",
+                params![photo, self.edit_hash(photo, edit)?, review, time::now()],
+            )
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    /// A fresh reviewer's verdict on exactly `edit`, or None when none has seen it.
+    pub fn review(&self, photo: PhotoId, edit: &Recipe) -> Result<Option<crate::critic::Review>> {
+        let found: Option<String> = self
+            .db
+            .query_row(
+                "SELECT review FROM reviews WHERE photo_id = ?1 AND edit = ?2",
+                params![photo, self.edit_hash(photo, edit)?],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_err)?;
+        Ok(found.and_then(|f| serde_json::from_str(&f).ok()))
+    }
 }

@@ -1,7 +1,7 @@
 //! What an edit did to a Photo besides what it meant to: seams where a Mask's edge shows,
-//! halos along edges, texture smoothed away, noise lifted out of the shadows, highlights
-//! newly blown. It compares two aligned renders, so it only points at places to look; it
-//! never judges taste.
+//! halos along edges, people who look cut out of the room, texture smoothed away, noise
+//! lifted out of the shadows, highlights newly blown. It compares two aligned renders, so it
+//! only points at places to look; it never judges taste.
 //!
 //! The idea behind seams and halos: a slider that acts on the whole Photo moves pixels of
 //! the same colour by the same amount. So each pixel's change in lightness is compared with
@@ -42,6 +42,8 @@ pub enum Kind {
     Seam,
     /// A glow or dark line along an outline.
     Halo,
+    /// A person lit apart from what is beside them, so they look masked and pasted in.
+    CutOut,
     /// Fine detail that is gone from a face.
     LostTexture,
     /// Noise that wasn't visible before.
@@ -530,6 +532,107 @@ impl Pair {
     }
 }
 
+/// How far to either side of a Layer's edge the two sides are compared, as a share of the
+/// long edge: past the softness of a feathered edge, and short enough to stay beside it.
+const BESIDE: f32 = 0.015;
+/// How much of that must be Layer on one side and not on the other for it to be an edge. A
+/// clean one reaches 0.125; a gradient across the frame stays near 0.
+const AN_EDGE: f32 = 0.03;
+/// How far apart (L and color together) the Layers may push a person and what is beside them.
+/// Of Greg's New Year's Eve edits (2027-01-01), the nine called "masked and then brightened"
+/// measure 12.9 to 39, and the same nine in the edits Greg liked 11.2 and down.
+const CUT_OUT: f64 = 12.0;
+
+/// People the Layers cut out of their surroundings: a wall darkened up to their outline, or a
+/// face lifted off its neck. Light in a room falls on a person and the wall beside them alike,
+/// so a big difference between the two that the Photo never had looks like a cut-out, however
+/// clean the Mask's edge is. [`Pair::findings`] sees a halo beside the edge at most: at
+/// the outline itself the two sides never had the same color.
+///
+/// `plain` is `after` without its Layers, and `people` how much of a person each pixel is.
+/// At most one Finding per Layer, the strongest first.
+pub fn cut_outs(
+    plain: &RgbImage,
+    after: &RgbImage,
+    people: &[f32],
+    layers: &[Layer],
+) -> Vec<Finding> {
+    let (w, h) = (after.width, after.height);
+    if (plain.width, plain.height) != (w, h) || people.len() != w * h {
+        return Vec::new();
+    }
+    let long = w.max(h);
+    let r = ((long as f32 * BESIDE) as usize).max(2);
+    let blur = |f: &(dyn Fn(usize) -> f32 + Sync)| {
+        let plane: Vec<f32> = (0..w * h).into_par_iter().map(f).collect();
+        box_blur(&plane, w, h, r)
+    };
+    let px = |img: &RgbImage, i: usize| {
+        let p = &img.data[i * 3..i * 3 + 3];
+        lab([p[0] as f32, p[1] as f32, p[2] as f32])
+    };
+    let change: Vec<[f32; 3]> = (0..w * h)
+        .into_par_iter()
+        .map(|i| {
+            let (a, b) = (px(after, i), px(plain, i));
+            std::array::from_fn(|c| a[c] - b[c])
+        })
+        .collect();
+    let near = blur(&|i| people[i]);
+    let mut out: Vec<Finding> = layers
+        .iter()
+        .filter_map(|l| {
+            let mean = box_blur(&l.plane, w, h, r);
+            // How much more, and less, of the Layer each pixel has than its surroundings.
+            let on = |i: usize| (l.plane[i] - mean[i]).max(0.0);
+            let off = |i: usize| (mean[i] - l.plane[i]).max(0.0);
+            let (ons, offs) = (blur(&on), blur(&off));
+            let sides: Vec<(Vec<f32>, Vec<f32>)> = (0..3)
+                .map(|c| {
+                    (
+                        blur(&|i| change[i][c] * on(i)),
+                        blur(&|i| change[i][c] * off(i)),
+                    )
+                })
+                .collect();
+            let mut steps: Vec<(f32, usize)> = (0..w * h)
+                .into_par_iter()
+                .filter(|&i| near[i] > 0.1 && ons[i] > AN_EDGE && offs[i] > AN_EDGE)
+                .map(|i| {
+                    let step = sides
+                        .iter()
+                        .map(|(a, b)| (a[i] / ons[i] - b[i] / offs[i]).powi(2));
+                    (step.sum::<f32>().sqrt(), i)
+                })
+                .collect();
+            // A line as long as a face, not a speck.
+            if steps.len() < r * long / 8 {
+                return None;
+            }
+            steps.par_sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+            let (amount, _) = steps[steps.len() * 9 / 10];
+            if (amount as f64) < CUT_OUT {
+                return None;
+            }
+            let (_, at) = steps[steps.len() * 19 / 20];
+            Some(Finding {
+                kind: Kind::CutOut,
+                x: r3((at % w) as f64 / w as f64),
+                y: r3((at / w) as f64 / h as f64),
+                amount: r3(amount as f64),
+                local_id: Some(l.id.clone()),
+                note: format!(
+                    "{} stops at a person's outline, so they look cut out: make it weaker, or \
+                     let the light fade across them and the room with a linear or radial Mask",
+                    l.name
+                ),
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| b.amount.total_cmp(&a.amount));
+    out
+}
+
 /// Fine detail kept in a 1:1 crop, as a share of what was there (1 = all of it): pores and
 /// fine lines, a few pixels across, so neither grain nor the shape of the face counts.
 /// Measured against how much the edit moved the crop's overall contrast, so a brighter or
@@ -733,6 +836,46 @@ mod tests {
         assert!(rim(324, 17.0).contains(&Kind::Halo), "on the wall");
         assert_eq!(rim(330, 14.0), [], "in the dark door");
         assert!(rim(330, 45.0).contains(&Kind::Halo), "a rim anyone sees");
+    }
+
+    /// The edit Greg called "masked and then brightened" (2027-01-01): a clean Mask edge at a
+    /// person, and the wall behind them two stops darker.
+    #[test]
+    fn a_person_kept_bright_against_a_darkened_wall_is_a_cut_out() {
+        let person = round(3.0);
+        let wall = |soft: f32| Layer {
+            id: "walls".into(),
+            name: "Walls".into(),
+            plane: round(soft).plane.iter().map(|p| 1.0 - p).collect(),
+        };
+        let found = |l: Layer, keeps: f32| {
+            let after = map(&scene(), |x, y, v| {
+                v * (1.0 - (1.0 - keeps) * l.plane[y * W + x])
+            });
+            cut_outs(&scene(), &after, &person.plane, &[l])
+        };
+        let cut = found(wall(3.0), 0.5);
+        assert_eq!(cut.len(), 1, "{cut:?}");
+        assert_eq!(cut[0].kind, Kind::CutOut);
+        assert_eq!(cut[0].local_id.as_deref(), Some("walls"));
+        let d = (cut[0].x * W as f64 - 160.0).hypot(cut[0].y * H as f64 - 160.0);
+        assert!((65.0..95.0).contains(&d), "at their outline, {d} px out");
+        // A third of a stop (sRGB 0.9) is what a printer would burn in.
+        assert!(found(wall(3.0), 0.9).is_empty());
+        // The same two stops falling off across the person and the wall alike.
+        let fall = Layer {
+            plane: (0..W * H).map(|i| (i % W) as f32 / W as f32).collect(),
+            ..wall(3.0)
+        };
+        assert!(found(fall, 0.5).is_empty());
+        // And a door darkened with nobody near it is an ordinary local edit.
+        let door = Layer {
+            plane: (0..W * H)
+                .map(|i| ((330..420).contains(&(i % W)) && i / W > 90) as u8 as f32)
+                .collect(),
+            ..wall(3.0)
+        };
+        assert!(found(door, 0.5).is_empty());
     }
 
     #[test]

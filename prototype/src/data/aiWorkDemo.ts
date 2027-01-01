@@ -9,7 +9,7 @@ const KEY = typeof location === 'undefined' ? null : new URLSearchParams(locatio
 /** `?apps=none`: nothing is connected yet. */
 const NO_APPS = typeof location !== 'undefined' && new URLSearchParams(location.search).get('apps') === 'none';
 
-export const demoRules: Rules = { no_added_blur: true, min_long_edge: 8000, inspect_first: true, ask_style: true };
+export const demoRules: Rules = { no_added_blur: true, min_long_edge: 8000, inspect_first: true, no_cut_outs: true, ask_style: true, plan_first: true, samples_first: true, fresh_review: false };
 
 let apps: AiAppStatus[] | null = null;
 export function demoApps(): AiAppStatus[] {

@@ -32,11 +32,13 @@ fn json_of(r: argus_engine::Result<Vec<Part>>) -> Value {
 }
 
 fn ai(t: &Tools, name: &str, args: Value) -> Value {
-    json_of(t.call_agent(name, args))
+    json_of(t.call_agent(name, crate::rules::planned(name, args)))
 }
 
 fn refused(t: &Tools, name: &str, args: Value) -> String {
-    t.call_agent(name, args).expect_err(name).to_string()
+    t.call_agent(name, crate::rules::planned(name, args))
+        .expect_err(name)
+        .to_string()
 }
 
 fn person(t: &Tools, command: &str, args: Value) -> Value {
@@ -478,4 +480,57 @@ fn how_the_work_stands_is_a_short_answer() {
         let whole = json_of(t.call(tool, json!({})));
         assert_eq!(whole[0]["args"]["photo_ids"], json!(many), "{tool}");
     }
+}
+
+/// The plan Greg said yes to (2027-01-01): show a few finished first. Last night's first 179
+/// edits would have been five.
+#[test]
+fn a_whole_shoot_waits_until_the_person_has_seen_a_few_finished() {
+    let (_tmp, t, ids) = library(8);
+    hand_over(&t, BriefKind::Edit, &ids, "");
+    ai(&t, "start_here", json!({}));
+    let shown = &ids[..3];
+    styles(&t, shown);
+    let asked = ai(
+        &t,
+        "ask_person",
+        json!({ "photo_ids": shown, "edits": ["Natural", "Harbor", "Faded"] }),
+    );
+    person(
+        &t,
+        "answer_ask",
+        json!({ "ask_id": asked["ask_id"], "choice": "Harbor" }),
+    );
+    ai(
+        &t,
+        "save_draft",
+        json!({ "drafts": [{ "photo_ids": ids, "name": "Harbor", "set": { "exposure": -1.2 } }] }),
+    );
+    crate::look(&t, &ids, "Harbor");
+    let commit =
+        |ids: &[i64]| json!({ "drafts": [{ "photo_ids": ids, "name": "Harbor" }], "apply": true });
+
+    let e = refused(&t, "commit_drafts", commit(&ids));
+    assert!(
+        e.contains("a few finished") && e.contains("ask_person"),
+        "{e}"
+    );
+    // A few may be saved; five more at a time doesn't get round it.
+    ai(&t, "commit_drafts", commit(shown));
+    let e = refused(&t, "commit_drafts", commit(&ids[3..]));
+    assert!(e.contains("8 of this Brief's Photos"), "{e}");
+
+    let check = ai(
+        &t,
+        "ask_person",
+        json!({ "photo_ids": shown, "edits": ["Harbor"] }),
+    );
+    let e = refused(&t, "commit_drafts", commit(&ids[3..]));
+    assert!(e.contains("read_answer"), "waiting on them: {e}");
+    person(
+        &t,
+        "answer_ask",
+        json!({ "ask_id": check["ask_id"], "choice": "Harbor" }),
+    );
+    ai(&t, "commit_drafts", commit(&ids[3..]));
 }

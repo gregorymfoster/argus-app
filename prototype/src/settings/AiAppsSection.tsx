@@ -96,8 +96,20 @@ export function AiAppsSection() {
           <Row title="Look at 100% before saving" note="Every edit is checked for halos, mask edges, clipping and plastic skin">
             <Switch checked={rules.inspect_first} onCheckedChange={(c) => void save({ inspect_first: c }).catch(failed)} aria-label="Look at 100% before saving" data-testid="rule-inspect" />
           </Row>
+          <Row title="No outlines around people" note="An edit that lights someone apart from the room around them isn’t saved">
+            <Switch checked={rules.no_cut_outs} onCheckedChange={(c) => void save({ no_cut_outs: c }).catch(failed)} aria-label="No outlines around people" data-testid="rule-cut-outs" />
+          </Row>
           <Row title="Ask me to choose a style first" note="Off means it picks one and carries on">
             <Switch checked={rules.ask_style} onCheckedChange={(c) => void save({ ask_style: c }).catch(failed)} aria-label="Ask me to choose a style first" data-testid="rule-style" />
+          </Row>
+          <Row title="Plan each photo first" note="Before any slider: what leads, where the light comes from, what goes quiet">
+            <Switch checked={rules.plan_first} onCheckedChange={(c) => void save({ plan_first: c }).catch(failed)} aria-label="Plan each photo first" data-testid="rule-plan" />
+          </Row>
+          <Row title="Show me a few finished first" note="No more than 5 photos of a job are saved until you say yes to finished ones">
+            <Switch checked={rules.samples_first} onCheckedChange={(c) => void save({ samples_first: c }).catch(failed)} aria-label="Show me a few finished first" data-testid="rule-samples" />
+          </Row>
+          <Row title="Second look by a fresh AI" note="Another AI, told nothing of the plan, checks each edit at 100% before it is saved">
+            <Switch checked={rules.fresh_review} onCheckedChange={(c) => void save({ fresh_review: c }).catch(failed)} aria-label="Second look by a fresh AI" data-testid="rule-fresh" />
           </Row>
           <Row title="Your edits, flags and originals" note="Never changed by an AI app. This one is always on">
             <ShieldCheck size={15} className="faint" aria-label="Always on" />

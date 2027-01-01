@@ -29,11 +29,11 @@ export function groupOf(key: string): GroupId | null {
   if (key === 'temp' || key === 'tint') return 'wb';
   if (['exposure', 'contrast', 'highlights', 'shadows', 'whites', 'blacks', 'curve'].includes(key)) return 'light';
   if (['vibrance', 'saturation', 'hsl', 'grading', 'pointColor'].includes(key)) return 'color';
-  if (['texture', 'clarity', 'dehaze', 'fade', 'film', 'halation'].includes(key) || key.startsWith('vignette') || key.startsWith('grain')) return 'effects';
+  if (['texture', 'clarity', 'dehaze', 'fade', 'film', 'halation', 'glow', 'quiet', 'lightPools', 'faceLight', 'skinMatch', 'keepSkin'].includes(key) || key.startsWith('vignette') || key.startsWith('grain')) return 'effects';
   if (key.startsWith('sharpen') || key.startsWith('noise') || key.startsWith('colorNoise') || key.startsWith('denoise')) return 'detail';
-  if (key === 'removeCA' || key === 'distortion' || key.startsWith('defringe') || key.startsWith('lens')) return 'optics';
+  if (key === 'removeCA' || key === 'distortion' || key === 'upright' || key.startsWith('defringe') || key.startsWith('lens')) return 'optics';
   if (key === 'calibration') return 'calibration';
-  if (key === 'skin' || key === 'eyes' || key === 'teeth' || key === 'evenTone') return 'retouch';
+  if (key === 'skin' || key === 'eyes' || key === 'teeth' || key === 'evenTone' || key === 'evenLight' || key === 'underEye') return 'retouch';
   return null;
 }
 

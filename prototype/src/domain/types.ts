@@ -121,6 +121,8 @@ export interface Adjust {
   eyes?: number; // 0..100
   teeth?: number; // 0..100
   evenTone?: number; // 0..100, evens blotchy colour in skin
+  evenLight?: number; // 0..100, evens light and dark patches in skin, keeps pores
+  underEye?: number; // 0..100, lifts the dark under each eye toward the cheek
   /** Color mixer, per band, -100..100. */
   hsl?: Partial<Record<HslBand, HslShift>>;
   /** Tone Curve: parametric regions and point curves (engine/src/recipe.rs `Curve`). */
@@ -142,6 +144,12 @@ export interface Adjust {
   vignetteHighlights?: number; // 0..100
   film?: number; // Film color, 0..100
   halation?: number; // 0..100
+  glow?: number; // Glow: soft bloom from the bright parts, 0..100
+  quiet?: number; // Quiet distractions, 0..100
+  lightPools?: number; // Light pools, 0..100
+  faceLight?: number; // Face light, 0..100
+  skinMatch?: number; // Skin match, 0..100
+  keepSkin?: number; // Keep skin tone, 0..100
   grainSize?: number; // 0..100 [25]
   grainRoughness?: number; // 0..100 [50]
   // Detail
@@ -163,6 +171,7 @@ export interface Adjust {
   defringePurple?: number; // 0..20
   defringeGreen?: number; // 0..20
   distortion?: number; // -100..100
+  upright?: number; // -15..15 degrees of converging verticals taken out
   lensVignette?: number; // -100..100
   lensVignetteMidpoint?: number; // 0..100 [50]
   /** Which rendering the values were made for (GLOSSARY: Process); absent = today's. Never set here. */
@@ -232,6 +241,8 @@ export type MaskRef = (
   | { kind: 'brush'; dots: { x: number; y: number; r: number }[]; erase?: { x: number; y: number; r: number }[] }
   | { kind: 'luminance'; lo: number; hi: number; smooth?: number }
   | { kind: 'color'; points: { x: number; y: number }[]; range?: number }
+  /** Depth range: 0 the farthest thing in the Photo, 1 the nearest. */
+  | { kind: 'depth'; lo: number; hi: number; smooth?: number }
   | { kind: 'select'; points?: { x: number; y: number; keep?: boolean }[]; box?: { x0: number; y0: number; x1: number; y1: number } }
   | { kind: 'words'; text: string }
 ) & { invert?: boolean; components?: MaskComponent[]; edge?: MaskEdge };

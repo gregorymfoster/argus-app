@@ -167,7 +167,10 @@ impl Tokens {
     fn get(&self, account: &str) -> Result<Option<String>> {
         match self {
             Tokens::File(f) => Ok(read_json::<TokenFile>(f).accounts.remove(account)),
-            Tokens::Keychain { .. } => keychain::get(KEYCHAIN_SERVICE, account),
+            Tokens::Keychain { .. } => {
+                released_build()?;
+                keychain::get(KEYCHAIN_SERVICE, account)
+            }
         }
     }
 
@@ -179,6 +182,7 @@ impl Tokens {
                 write_private(f, &t)
             }
             Tokens::Keychain { index } => {
+                released_build()?;
                 keychain::set(KEYCHAIN_SERVICE, account, refresh)?;
                 clear_session(account);
                 let mut list: Vec<String> = read_json(index);
@@ -198,6 +202,7 @@ impl Tokens {
                 write_private(f, &t)
             }
             Tokens::Keychain { index } => {
+                released_build()?;
                 clear_session(account);
                 keychain::delete(KEYCHAIN_SERVICE, account);
                 let mut list: Vec<String> = read_json(index);
@@ -205,6 +210,41 @@ impl Tokens {
                 write_private(index, &list)
             }
         }
+    }
+}
+
+/// Only a released Argus (built by `scripts/release/local.sh`, Developer ID signed) may touch
+/// the person's "Argus Google Drive" Keychain item. A development build is ad-hoc signed, so
+/// macOS doesn't know it and asks for the login password: Greg got that prompt on 2027-01-01
+/// from the release watcher's `target/fast/argus`. Dev builds and tests use
+/// `ARGUS_GOOGLE_DRIVE_TOKENS` (a file store) instead.
+fn released_build() -> Result<()> {
+    keychain_allowed(option_env!("ARGUS_RELEASE_VERSION").is_some())
+}
+
+fn keychain_allowed(released: bool) -> Result<()> {
+    if released {
+        Ok(())
+    } else {
+        Err(Error(format!(
+            "{PRODUCT}: this development build of Argus doesn't use your saved sign-in in Keychain, so macOS never asks you for it. Use the installed Argus, or set ARGUS_GOOGLE_DRIVE_TOKENS to a test file."
+        )))
+    }
+}
+
+#[test]
+fn a_development_build_never_reaches_the_keychain() {
+    assert!(keychain_allowed(true).is_ok());
+    let err = keychain_allowed(false).unwrap_err();
+    assert!(err.0.contains("development build") && err.0.contains("ARGUS_GOOGLE_DRIVE_TOKENS"));
+    // This test binary is a development build, so the real gate refuses too.
+    if option_env!("ARGUS_RELEASE_VERSION").is_none() {
+        let t = Tokens::Keychain {
+            index: std::env::temp_dir().join("argus-no-such-index.json"),
+        };
+        assert!(t.get("someone@example.com").is_err());
+        assert!(t.put("someone@example.com", "x").is_err());
+        assert!(t.forget("someone@example.com").is_err());
     }
 }
 

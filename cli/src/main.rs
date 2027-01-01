@@ -348,9 +348,21 @@ enum Cmd {
         /// Save a Draft only after inspect_edit has looked at it.
         #[arg(long, value_parser = on_off, action = clap::ArgAction::Set)]
         inspect_first: Option<bool>,
+        /// Refuse to save a Draft that makes someone look cut out of the picture.
+        #[arg(long, value_parser = on_off, action = clap::ArgAction::Set)]
+        no_cut_outs: Option<bool>,
         /// In a job handed to an AI app, save nothing until you've chosen a style.
         #[arg(long, value_parser = on_off, action = clap::ArgAction::Set)]
         ask_style: Option<bool>,
+        /// Keep an AI app's Draft only with a plan: what leads, the light, what goes quiet.
+        #[arg(long, value_parser = on_off, action = clap::ArgAction::Set)]
+        plan_first: Option<bool>,
+        /// In a job handed to an AI app, save more than 5 Photos only after you say yes to finished ones.
+        #[arg(long, value_parser = on_off, action = clap::ArgAction::Set)]
+        samples_first: Option<bool>,
+        /// Keep an AI app's Draft only once a second AI, shown it fresh, said keep.
+        #[arg(long, value_parser = on_off, action = clap::ArgAction::Set)]
+        fresh_review: Option<bool>,
     },
     /// Set a Verdict (pick, reject, unflagged) on Photos by id, as the AI (or --person).
     Flag {
@@ -414,6 +426,18 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             });
             if let Some(dir) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
                 std::fs::create_dir_all(dir)?;
+            }
+            // Masks, Spots and the Light sliders need the app's whole render path.
+            if r.needs_masks() || !r.spots.is_empty() {
+                let t0 = Instant::now();
+                let photo = argus_engine::library::Photo::loose(&file);
+                let img = argus_engine::render::render_photo(&photo, &r, long_edge, None)?;
+                write_image(&out, &img)?;
+                println!(
+                    "{}",
+                    serde_line(&file, img.width, img.height, &[("total_ms", ms(t0))])
+                );
+                return Ok(());
             }
             let t0 = Instant::now();
             let raw = decode(&file)?.made_for(&r);
@@ -557,12 +581,13 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 };
                 let t = std::time::Instant::now();
                 let scene = framing::scene(&img)?;
-                let gated = level::find(&img, Some(&scene));
+                let lean = level::measure(&img, Some(&scene));
+                let gated = lean.level;
                 let ms = t.elapsed().as_millis() as u64;
                 let plain = level::find(&img, None);
                 let crop = framing::crop_rect(&img)?
                     .map(|r| serde_json::json!({ "x": r.x, "y": r.y, "w": r.w, "h": r.h }));
-                let mut row = serde_json::json!({ "file": f, "turn": show(gated), "plain": show(plain), "crop": crop, "ms": ms });
+                let mut row = serde_json::json!({ "file": f, "turn": show(gated), "plain": show(plain), "crop": crop, "keystone": lean.keystone, "ms": ms });
                 // Bench only: ARGUS_LEVEL_GATES="g1|g2" scores other gate settings on the same scene.
                 if let Ok(list) = std::env::var("ARGUS_LEVEL_GATES") {
                     for (k, g) in list.split('|').enumerate() {
@@ -685,7 +710,11 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             no_added_blur,
             min_long_edge,
             inspect_first,
+            no_cut_outs,
             ask_style,
+            plan_first,
+            samples_first,
+            fresh_review,
         } => {
             if !Library::is_library(&library) {
                 return Err(format!("No existing Argus Library at {}", library.display()).into());
@@ -694,7 +723,11 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let mut rules = lib.rules()?;
             rules.no_added_blur = no_added_blur.unwrap_or(rules.no_added_blur);
             rules.inspect_first = inspect_first.unwrap_or(rules.inspect_first);
+            rules.no_cut_outs = no_cut_outs.unwrap_or(rules.no_cut_outs);
             rules.ask_style = ask_style.unwrap_or(rules.ask_style);
+            rules.plan_first = plan_first.unwrap_or(rules.plan_first);
+            rules.samples_first = samples_first.unwrap_or(rules.samples_first);
+            rules.fresh_review = fresh_review.unwrap_or(rules.fresh_review);
             if let Some(edge) = min_long_edge {
                 rules.min_long_edge = (edge > 0).then_some(edge);
             }

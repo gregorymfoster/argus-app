@@ -169,12 +169,16 @@ fn padded(r: Window, (w, h): Size, pad: usize) -> Window {
 fn independent(a: &Adjust) -> bool {
     [
         "distortion",
+        "upright",
         "removeCA",
         "lensVignette",
         "dehaze",
         "clarity",
         "texture",
         "halation",
+        "glow",
+        "quiet",
+        "underEye",
     ]
     .iter()
     .all(|k| a.more(k) == 0.)
@@ -182,6 +186,8 @@ fn independent(a: &Adjust) -> bool {
         && a.eyes == 0.
         && a.teeth == 0.
         && a.even_tone == 0.
+        && a.even_light == 0.
+        && !crate::light::active(a)
 }
 
 fn window_recipe(recipe: &Recipe, r: Window, (w, h): Size) -> Recipe {
@@ -275,7 +281,7 @@ pub(crate) fn render(
     }
     let scene =
         if recipe.correction.face != 0. || recipe.local.iter().any(|l| l.mask.needs_analysis()) {
-            Some(crate::render::analysis(lib, p)?)
+            Some(crate::render::analysis_with(lib, p, recipe.needs_depth())?)
         } else {
             None
         };

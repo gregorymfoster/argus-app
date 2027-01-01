@@ -106,7 +106,11 @@ export interface Rules {
   no_added_blur: boolean;
   min_long_edge: number | null;
   inspect_first: boolean;
+  no_cut_outs: boolean;
   ask_style: boolean;
+  plan_first: boolean;
+  samples_first: boolean;
+  fresh_review: boolean;
 }
 
 const EVERY_MS = 2000;

@@ -49,7 +49,7 @@ pub use backup::Backup;
 pub use briefs::{
     Answer, Ask, AskId, Brief, BriefId, BriefKind, LastAnswer, NewAsk, Offer, Shown, Step, StepKind,
 };
-pub use drafts::{Draft, DraftStart};
+pub use drafts::{Draft, DraftStart, Plan};
 pub(crate) use facts::FactRow;
 pub(crate) use import::{decode_rgb, open_kind, read_rgb_upright, ImportFailure};
 pub use import::{ImportOptions, ImportReport, ImportResume, DISK_FULL};
@@ -187,6 +187,51 @@ pub struct Photo {
     pub stars_by: Option<Author>,
     /// Rank in the Shoot's Best Photos (1 = best), if the AI put it there.
     pub best: Option<i64>,
+}
+
+impl Photo {
+    /// A file on disk as a Photo with no Library behind it (id 0), so the CLI and
+    /// experiments can render it with Masks, Spots and Effects exactly as the app does.
+    pub fn loose(path: &std::path::Path) -> Photo {
+        let ext = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let kind = match ext.as_str() {
+            "jpg" | "jpeg" => "jpeg",
+            "png" => "png",
+            "heic" => "heic",
+            "tif" | "tiff" => "tiff",
+            _ => "raw",
+        };
+        Photo {
+            id: 0,
+            shoot_id: 0,
+            file_name: path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            path: path.to_string_lossy().into_owned(),
+            in_library: false,
+            in_drive: false,
+            kind: kind.into(),
+            captured_at: String::new(),
+            width: 0,
+            height: 0,
+            camera: String::new(),
+            exposure: Exposure::default(),
+            preview: std::path::PathBuf::new(),
+            verdict: Verdict::Unflagged,
+            verdict_by: None,
+            reason: None,
+            stack: None,
+            stack_rank: None,
+            jpeg: None,
+            stars: 0,
+            stars_by: None,
+            best: None,
+        }
+    }
 }
 
 /// The exposure settings in a Photo's EXIF, each missing when the camera didn't record it

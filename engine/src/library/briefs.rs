@@ -479,6 +479,23 @@ impl Library {
         Ok(None)
     }
 
+    /// The person has seen finished Photos of this Brief in an Ask with one edit and said
+    /// yes to it (fixes may come with the yes).
+    pub fn samples_approved(&self, brief: BriefId) -> Result<bool> {
+        let mut q = self
+            .db
+            .prepare(&format!("{ASK} WHERE brief_id = ?1 AND answer IS NOT NULL"))
+            .map_err(db_err)?;
+        let asks = q.query_map([brief], ask).map_err(db_err)?;
+        for a in asks {
+            let a = a.map_err(db_err)?;
+            if !a.is_choice() && a.answer.as_ref().is_some_and(|x| x.choice.is_some()) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Note what the AI app just did, for the person watching. Keeps the last few.
     pub(crate) fn log_step(&self, brief: BriefId, step: &Step) -> Result<()> {
         self.db

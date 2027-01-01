@@ -118,6 +118,41 @@ fn read_exif(path: &Path) -> exif::Exif {
         .unwrap()
 }
 
+/// Greg, 2027-01-01: every export as good as fits in 10 to 15 MB. The metadata counts too.
+#[test]
+fn a_jpeg_is_as_good_as_fits_under_its_limit() {
+    let l = library("Boat trip");
+    let export = |name: &str, settings: Value| {
+        let mut args = json!({ "photo_ids": [l.ids[0]], "folder": l.tmp.path().join(name) });
+        args.as_object_mut()
+            .unwrap()
+            .extend(settings.as_object().unwrap().clone());
+        json1(&l.tools, "export_photos", args)
+    };
+    let of = |r: &Value| {
+        assert_eq!(r["failed"], json!([]));
+        let x = &r["exported"][0];
+        (x["bytes"].as_u64().unwrap(), x["quality"].as_u64().unwrap())
+    };
+    let (full, q) = of(&export("default", json!({})));
+    assert_eq!(q, 100, "a small Photo has room to spare under 15 MB");
+    let (bytes, q) = of(&export("half", json!({ "max_mb": full as f64 / 2e6 })));
+    assert!(bytes <= full / 2, "{bytes} of {full}");
+    assert!((60..100).contains(&q), "{q}");
+    let next = export("next", json!({ "quality": q + 1 }));
+    assert!(of(&next).0 > full / 2, "one step better didn't fit");
+    let r = export("tiny", json!({ "max_mb": 0.001 }));
+    assert_eq!(r["exported"], json!([]));
+    assert!(r["failed"][0]["error"]
+        .as_str()
+        .unwrap()
+        .contains("can't fit"));
+    assert_eq!(
+        names(&l.tmp.path().join("tiny").join("2026-10-18_Boat-trip")),
+        [""; 0]
+    );
+}
+
 #[test]
 fn jpegs_are_named_by_shoot_keep_capture_metadata_and_drop_location() {
     let l = library("Boat trip");

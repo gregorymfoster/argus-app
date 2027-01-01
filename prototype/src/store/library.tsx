@@ -377,7 +377,7 @@ function cap(k: string) {
 }
 
 /** Sliders that only go up from 0: shown without a sign. */
-const UNSIGNED = new Set(['fade', 'film', 'halation', 'grain', 'skin', 'eyes', 'teeth', 'evenTone', 'vignetteMidpoint', 'vignetteFeather', 'vignetteHighlights', 'grainSize', 'grainRoughness', 'denoise', 'sharpen', 'sharpenDetail', 'sharpenMasking', 'noise', 'noiseDetail', 'noiseContrast', 'colorNoise', 'colorNoiseDetail', 'colorNoiseSmoothness', 'defringePurple', 'defringeGreen', 'lensVignetteMidpoint', 'sat', 'hue°', 'blending', 'refineSat', 'split']);
+const UNSIGNED = new Set(['fade', 'film', 'halation', 'glow', 'quiet', 'lightPools', 'faceLight', 'skinMatch', 'keepSkin', 'grain', 'skin', 'eyes', 'teeth', 'evenTone', 'evenLight', 'underEye', 'vignetteMidpoint', 'vignetteFeather', 'vignetteHighlights', 'grainSize', 'grainRoughness', 'denoise', 'sharpen', 'sharpenDetail', 'sharpenMasking', 'noise', 'noiseDetail', 'noiseContrast', 'colorNoise', 'colorNoiseDetail', 'colorNoiseSmoothness', 'defringePurple', 'defringeGreen', 'lensVignetteMidpoint', 'sat', 'hue°', 'blending', 'refineSat', 'split']);
 
 export function fmt(key: keyof Adjust | string, v: number) {
   const sign = v > 0 ? '+' : v < 0 ? '−' : '';

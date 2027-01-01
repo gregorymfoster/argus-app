@@ -9,7 +9,7 @@ import { useHotkeys } from '@/ui/hotkeys';
 import { FolderOpen, Layers, Plus, X } from 'lucide-react';
 import { LIVE } from '../data/live';
 import { call, pickFolder } from '../data/backend';
-import { BUILT_IN, ColorSpace, Corner, summary, estimate, example, isCustom, exportSettings, rememberSettings, matches, pixelsOf, Preset, PRESET_KEYS, PRESETS_KEY, read, Settings, shootFolder, Size, write } from '../data/export';
+import { BUILT_IN, ColorSpace, Corner, DEFAULT_MB, limited, savedPresets, summary, estimate, example, isCustom, exportSettings, rememberSettings, matches, pixelsOf, Preset, PRESET_KEYS, PRESETS_KEY, Settings, shootFolder, Size, write } from '../data/export';
 
 import type { Photo } from '../domain/types';
 import { SavedTray } from './Empty';
@@ -173,7 +173,7 @@ export function ExportModeBody({ mode }: { mode: ExportMode }) {
   const photos = mode.photos;
   const expected = useExportReview(photos, mode.scope);
   const [s, setS] = useState<Settings>(exportSettings);
-  const [mine, setMine] = useState<Preset[]>(() => read<Preset[]>(PRESETS_KEY, []));
+  const [mine, setMine] = useState<Preset[]>(savedPresets);
   const [naming, setNaming] = useState<string | null>(null);
   const running = !!useRun() && !run?.finished;
   const plan = useExportPlan(photos, s, expected, running);
@@ -421,7 +421,34 @@ export function ExportModeBody({ mode }: { mode: ExportMode }) {
                   <span className="ex-note trunc">{s.colorSpace === 'srgb' ? 'Safe everywhere' : 'Wider color on Apple screens'}</span>
                 </div>
               )}
-              {(s.format === 'jpeg' || s.format === 'heic') && (
+              {s.format === 'jpeg' && (
+                <div className="ex-row">
+                  <span className="k">File size</span>
+                  <label className="ex-row shrink-0">
+                    <Checkbox data-testid="export-limit-size" checked={limited(s)} onCheckedChange={(c) => set({ maxMb: c === true ? DEFAULT_MB : 0 })} />
+                    Limit to
+                  </label>
+                  <input
+                    className="ex-path ex-num mono"
+                    style={{ width: 56 }}
+                    type="number"
+                    min={1}
+                    max={500}
+                    step={1}
+                    key={limited(s) ? 'on' : 'off'}
+                    defaultValue={s.maxMb || DEFAULT_MB}
+                    disabled={!limited(s)}
+                    aria-label="Most megabytes a file may take"
+                    data-testid="export-max-mb"
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      if (v >= 1 && v <= 500) set({ maxMb: v });
+                    }}
+                  />
+                  <span className="ex-note trunc">{limited(s) ? 'MB, as good as fits' : 'MB'}</span>
+                </div>
+              )}
+              {(s.format === 'heic' || (s.format === 'jpeg' && !limited(s))) && (
                 <div className="ex-row">
                   <span className="k">Quality</span>
                   <Slider className="export-quality" style={{ width: 220 }} min={50} max={100} step={1} value={[s.quality]} onValueChange={([q]) => set({ quality: q })} aria-label="Quality" />

@@ -30,7 +30,7 @@ SCRIPT = [
     {"type": "tool_search_call", "execution": "client", "status": "completed", "arguments": {"query": "edit photos in Argus"}},
     call("start_here"),
     call("start_brief", photo_ids=[1, 2, 3]),
-    call("save_draft", drafts=[{"photo_ids": [1, 2, 3], "name": n, "set": {"exposure": e}, "note": n} for n, e in (("Natural", 0.2), ("Dark", -0.8))]),
+    call("save_draft", drafts=[{"photo_ids": [1, 2, 3], "name": n, "set": {"exposure": e}, "note": n, "plan": {"leads": "the people", "light_from": "the window", "quiet": ["nothing"], "feel": "calm"}} for n, e in (("Natural", 0.2), ("Dark", -0.8))]),
     call("render_proofs", photo_ids=[1, 2], edits=["Natural", "Dark"]),
     call("ask_person", photo_ids=[1, 2, 3], edits=["Natural", "Dark"], suggested="Natural"),
     call("run_tool", name="drop_drafts", arguments={"photo_ids": [1], "name": "Dark"}),

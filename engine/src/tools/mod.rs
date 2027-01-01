@@ -32,6 +32,8 @@ mod people;
 mod presets;
 mod previews;
 mod queue;
+mod reading;
+mod review;
 mod runs;
 mod settings;
 mod suggestions;
@@ -102,6 +104,8 @@ pub struct Tools {
     variant: Option<PathBuf>,
     /// The name an MCP client gave itself, for `call_agent`.
     client: String,
+    /// Who gives an edit a fresh look (`review_edits`).
+    reviewer: Box<dyn crate::critic::Reviewer>,
 }
 
 /// Library setting naming the Ollama model chosen in Settings.
@@ -127,7 +131,14 @@ impl Tools {
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from),
             client: String::new(),
+            reviewer: Box::new(crate::critic::ClaudeCodeReviewer),
         }
+    }
+
+    /// Swap who gives edits a fresh look (tests use a script).
+    pub fn with_reviewer(mut self, r: impl crate::critic::Reviewer + 'static) -> Self {
+        self.reviewer = Box::new(r);
+        self
     }
 
     /// These calls come from the MCP client that calls itself `name`.
@@ -304,6 +315,8 @@ const AREAS: &[(Specs, Call)] = &[
     (culling::specs, Tools::call_culling),
     (edit::specs, Tools::call_edit),
     (drafts::specs, Tools::call_drafts),
+    (reading::specs, Tools::call_reading),
+    (review::specs, Tools::call_review),
     (briefs::specs, Tools::call_briefs),
     (previews::specs, Tools::call_preview),
     (presets::specs, Tools::call_presets),

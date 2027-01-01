@@ -33,8 +33,22 @@ fn first(r: argus_engine::Result<Vec<Part>>) -> Value {
     }
 }
 
+/// Every Draft an AI app saves here comes with a plan, as the `plan_first` Rule asks; the
+/// Rule itself is tested in rules.rs.
+pub(crate) fn planned(name: &str, mut args: Value) -> Value {
+    if name == "save_draft" {
+        for d in args["drafts"].as_array_mut().into_iter().flatten() {
+            if d.get("plan").is_none() {
+                d["plan"] = json!({ "leads": "the people", "light_from": "the window, left",
+                    "quiet": ["nothing"], "feel": "calm" });
+            }
+        }
+    }
+    args
+}
+
 fn ai(t: &Tools, name: &str, args: Value) -> Value {
-    match t.call_agent(name, args) {
+    match t.call_agent(name, planned(name, args)) {
         Ok(mut parts) => match parts.remove(0) {
             Part::Json(v) => v,
             p => panic!("{name}: expected JSON first, got {p:?}"),
@@ -161,6 +175,43 @@ fn drafts_are_looked_at_before_they_are_saved() {
     assert_eq!(progress(&t)["inspected"], 3);
 }
 
+/// Greg, 2027-01-01: "the people are like masked and then brightened", then "let's save this
+/// rule so we don't make this same error again", into Argus itself.
+#[test]
+fn an_edit_that_cuts_someone_out_is_not_saved_until_it_is_fixed_or_the_rule_is_off() {
+    if !crate::has_bench() {
+        return;
+    }
+    let (_tmp, t, id) = crate::drafts::boat();
+    let try_walls = |exposure: f64| {
+        ai(
+            &t,
+            "save_draft",
+            json!({ "drafts": [{ "photo_ids": [id], "name": "Moody",
+                "local": [{ "id": "walls", "mask": { "kind": "background" }, "adjust": { "exposure": exposure } }] }] }),
+        );
+        ai(
+            &t,
+            "inspect_edit",
+            json!({ "photo_ids": [id], "edit": "Moody" }),
+        )
+    };
+    let commit = json!({ "apply": true, "drafts": [{ "photo_ids": [id], "name": "Moody" }] });
+
+    let seen = try_walls(-1.5);
+    let found = &seen["photos"][0]["findings"];
+    assert_eq!(found[0]["kind"], "cut_out", "said first: {seen}");
+    let e = refused(&t, "commit_drafts", commit.clone());
+    assert!(e.contains("Rule") && e.contains("walls"), "{e}");
+    try_walls(-0.4);
+    ai(&t, "commit_drafts", commit.clone());
+
+    // The person can want it: a picture made to look like a cut-out.
+    try_walls(-1.5);
+    dispatch(&t, "set_ai_rules", json!({ "no_cut_outs": false })).unwrap();
+    ai(&t, "commit_drafts", commit);
+}
+
 #[test]
 fn many_at_once_says_what_it_could_not_look_at() {
     let (_tmp, t, ids) = library(9);
@@ -245,7 +296,7 @@ fn an_ai_apps_exports_reach_the_smallest_size_and_the_persons_do_not_change() {
 #[test]
 fn a_tool_can_read_the_rules_but_only_the_person_changes_them() {
     let (_tmp, t, _) = library(1);
-    let start = json!({ "no_added_blur": true, "min_long_edge": null, "inspect_first": true, "ask_style": true });
+    let start = json!({ "no_added_blur": true, "min_long_edge": null, "inspect_first": true, "no_cut_outs": true, "ask_style": true, "plan_first": true, "samples_first": true, "fresh_review": false });
     assert_eq!(ai(&t, "agent_status", json!({}))["rules"], start);
     for name in ["set_ai_rules", "ai_rules"] {
         assert!(refused(&t, name, json!({})).contains("unknown tool"));
@@ -253,7 +304,115 @@ fn a_tool_can_read_the_rules_but_only_the_person_changes_them() {
     for bad in [json!({ "min_long_edge": 90 }), json!({ "blur": true })] {
         assert!(dispatch(&t, "set_ai_rules", bad).is_err());
     }
-    let mine = json!({ "no_added_blur": true, "min_long_edge": 8000, "inspect_first": true, "ask_style": false });
+    let mine = json!({ "no_added_blur": true, "min_long_edge": 8000, "inspect_first": true, "no_cut_outs": true, "ask_style": false, "plan_first": true, "samples_first": true, "fresh_review": false });
     assert_eq!(dispatch(&t, "set_ai_rules", mine.clone()).unwrap(), mine);
     assert_eq!(ai(&t, "agent_status", json!({}))["rules"], mine);
+}
+
+/// The nine edits Greg liked each had a plan; the ones he didn't were one look adjusted to
+/// each photo's light (2027-01-01).
+#[test]
+fn a_draft_needs_a_plan_which_it_keeps() {
+    let (_tmp, t, ids) = library(2);
+    let bare =
+        json!({ "drafts": [{ "photo_ids": ids, "name": "Natural", "set": { "contrast": 5 } }] });
+    let e = refused(&t, "save_draft", bare.clone());
+    assert!(e.contains("plan each edit") && e.contains("leads"), "{e}");
+    let mut thin = bare.clone();
+    thin["drafts"][0]["plan"] =
+        json!({ "leads": " ", "light_from": "the lamp", "quiet": [], "feel": "warm" });
+    let e = refused(&t, "save_draft", thin);
+    assert!(e.ends_with("empty: leads, quiet"), "{e}");
+
+    // One plan for the rest, one of its own for the hero.
+    let mut shared = bare.clone();
+    shared["drafts"][0]["plan"] = json!({ "leads": "the couple", "light_from": "window, left",
+        "quiet": ["the exit sign"], "feel": "quiet morning", "middle": 38 });
+    shared["drafts"][0]["plans"] = json!({ ids[1].to_string(): { "leads": "her laugh",
+        "light_from": "window, left", "quiet": ["the bright table"], "feel": "joy" } });
+    t.call_agent("save_draft", shared).unwrap();
+    let plan =
+        |id: i64| ai(&t, "list_drafts", json!({ "photo_ids": [id] }))["drafts"][0]["plan"].clone();
+    assert_eq!(plan(ids[0])["middle"], 38.0);
+    assert_eq!(plan(ids[1])["leads"], "her laugh");
+
+    // Refining keeps it, and a new plan replaces it.
+    t.call_agent("save_draft", json!({ "drafts": [{ "photo_ids": [ids[0]], "name": "Natural", "set": { "contrast": 8 } }] }))
+        .unwrap();
+    let kept = ai(&t, "list_drafts", json!({ "photo_ids": [ids[0]] }))["drafts"][0].clone();
+    assert_eq!(kept["plan"]["leads"], "the couple");
+    let e = refused(
+        &t,
+        "save_draft",
+        json!({ "drafts": [{ "photo_ids": [ids[0]], "name": "Other", "plans": { "999": { "leads": "her", "light_from": "lamp", "quiet": ["nothing"], "feel": "warm" } } }] }),
+    );
+    assert!(e.contains("999"), "{e}");
+
+    // The person's own Drafts need none, and the person can turn it off.
+    first(t.call(
+        "save_draft",
+        json!({ "drafts": [{ "photo_ids": ids, "name": "Mine" }] }),
+    ));
+    dispatch(&t, "set_ai_rules", json!({ "plan_first": false })).unwrap();
+    t.call_agent(
+        "save_draft",
+        json!({ "drafts": [{ "photo_ids": ids, "name": "Quick" }] }),
+    )
+    .unwrap();
+}
+
+/// A reviewer that answers from a script and checks it was shown every picture.
+struct Scripted(std::sync::Mutex<Vec<&'static str>>);
+
+impl argus_engine::critic::Reviewer for Scripted {
+    fn review(&self, prompt: &str, dir: &std::path::Path) -> argus_engine::Result<String> {
+        for name in ["R01.jpg", "R01-closeup.jpg", "R02.jpg", "R02-closeup.jpg"] {
+            assert!(prompt.contains(name) && dir.join(name).exists(), "{name}");
+        }
+        Ok(self.0.lock().unwrap().remove(0).to_string())
+    }
+}
+
+/// A second AI, shown only the finished edit and a close up, agreed with Greg on 8 of 8 of
+/// the New Year's Eve edits (2027-01-01). Its verdict is kept per edit; the Rule is off
+/// until it earns trust.
+#[test]
+fn a_fresh_review_is_kept_per_edit_and_the_rule_holds_a_redo() {
+    let (_tmp, t, ids) = library(2);
+    let t = t.with_reviewer(Scripted(std::sync::Mutex::new(vec![
+        "{\"id\":\"R01\",\"verdict\":\"redo\",\"reads_as_edited\":[\"glow at his shoulder\"],\"fix\":\"stop darkening the wall around him\"}\n{\"id\":\"R02\",\"verdict\":\"keep\"}",
+        "{\"id\":\"R01\",\"verdict\":\"keep\"}\n{\"id\":\"R02\",\"verdict\":\"keep\"}",
+    ])));
+    let save = |contrast: i64| {
+        ai(
+            &t,
+            "save_draft",
+            json!({ "drafts": [{ "photo_ids": ids, "name": "Natural", "set": { "contrast": contrast } }] }),
+        );
+        ai(
+            &t,
+            "inspect_edit",
+            json!({ "photo_ids": ids, "edit": "Natural" }),
+        );
+    };
+    save(9);
+    let commit = json!({ "apply": true, "drafts": [{ "photo_ids": ids, "name": "Natural" }] });
+    let review = json!({ "photo_ids": ids, "edit": "Natural" });
+    let out = ai(&t, "review_edits", review.clone());
+    assert_eq!(out["reviews"][0]["verdict"], "redo", "{out}");
+    assert_eq!(out["reviews"][0]["photo_id"], ids[0]);
+    assert_eq!(out["reviews"][1]["verdict"], "keep");
+
+    dispatch(&t, "set_ai_rules", json!({ "fresh_review": true })).unwrap();
+    let e = refused(&t, "commit_drafts", commit.clone());
+    assert!(
+        e.contains("second AI") && e.contains("stop darkening the wall"),
+        "{e}"
+    );
+    // A changed edit is unseen again.
+    save(6);
+    let e = refused(&t, "commit_drafts", commit.clone());
+    assert!(e.contains("hasn't seen"), "{e}");
+    ai(&t, "review_edits", review);
+    ai(&t, "commit_drafts", commit);
 }

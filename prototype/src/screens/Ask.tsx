@@ -275,6 +275,7 @@ function Strip({ ask, offer, photos, at, pick }: { ask: Ask; offer: Offer; photo
 const FOUND: Record<string, string> = {
   seam: 'a mask edge',
   halo: 'a halo',
+  cut_out: 'people who look cut out',
   lost_texture: 'soft skin',
   lifted_noise: 'some noise',
   clipped: 'blown highlights',

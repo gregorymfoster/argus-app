@@ -31,7 +31,7 @@ import { EditPanel, GLOBAL, LIGHT, PRESENCE, WB } from '../ui/EditPanel';
 import { MaskingPanel, maskPart, withPart } from '../ui/MaskingPanel';
 import { LayersPanel } from '../ui/LayersPanel';
 import { MaskHandles, toFrame } from '../ui/MaskHandles';
-import { COLOR_NOISE, DEFRINGE, DENOISE, EFFECTS, FILM, GRAIN, LENS, NOISE, PickOverlay, SHARPEN, VIGNETTE, type Picked } from '../ui/EditSections';
+import { COLOR_NOISE, DEFRINGE, DENOISE, EFFECTS, FILM, FACE_LIGHT, GRAIN, LENS, NOISE, PickOverlay, SHARPEN, VIGNETTE, type Picked } from '../ui/EditSections';
 import { CropOverlay, CropPanel, FULL, rulerOut, setRuler } from '../ui/CropPanel';
 import { HEAL_BRUSH, HealOverlay, HealPanel, SPOT_R, newSpotId, spotsOf, type HealBrush } from '../ui/HealPanel';
 import { Button } from '@/components/ui/button';
@@ -47,7 +47,7 @@ import { DriveDownloadBar } from '../ui/DriveDownload';
 import { useDownload } from '../data/cloud';
 
 // Every slider's panel name, so a take's diff says "Clarity" and "Vignette midpoint", not the Recipe key.
-const SLIDERS = [...GLOBAL, ...EFFECTS, ...VIGNETTE, ...FILM, ...GRAIN, ...DENOISE, ...SHARPEN, ...NOISE, ...COLOR_NOISE, ...DEFRINGE, ...LENS];
+const SLIDERS = [...GLOBAL, ...EFFECTS, ...FACE_LIGHT, ...VIGNETTE, ...FILM, ...GRAIN, ...DENOISE, ...SHARPEN, ...NOISE, ...COLOR_NOISE, ...DEFRINGE, ...LENS];
 const labelOf = (k: string) => {
   const d = SLIDERS.find((d) => d.key === k);
   return d ? (d.name ?? d.label) : k;

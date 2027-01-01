@@ -68,6 +68,9 @@ function maskImage(mask: MaskRef, photo: Photo): string {
 
 function shapeImage(mask: MaskRef, photo: Photo): string {
   switch (mask.kind) {
+    case 'depth':
+      // Far things sit high in most frames: a soft top-down wash stands in for the depth map.
+      return 'linear-gradient(#000 20%, transparent 80%)';
     case 'luminance':
     case 'color':
       // Tones and colours need the pixels: a soft wash stands in for them.

@@ -291,8 +291,12 @@ One labelled image that sets edits side by side, a row per Photo and a column pe
 _Avoid_: Contact sheet (that shows a Shoot before editing), collage
 
 **Finding**:
-A place in an edit worth a second look, with where it is and what probably caused it: a seam or halo at a Mask's edge, skin smoothed over, noise lifted out of the shadows, highlights newly blown. It is measured, not a judgment of taste (`engine/src/edit_check.rs`).
+A place in an edit worth a second look, with where it is and what probably caused it: a person who looks cut out, a seam or halo at a Mask's edge, skin smoothed over, noise lifted out of the shadows, highlights newly blown. It is measured, not a judgment of taste (`engine/src/edit_check.rs`).
 _Avoid_: Error, defect, issue, warning
+
+**Cut-out**:
+Someone who looks masked and pasted in, because a Layer that stops at their outline lights them apart from the wall or person beside them: the wall darkened right up to their hair, or a face lifted off its neck. A clean Mask edge doesn't prevent it; light in a room falls on both alike. `inspect_edit` measures it, and a Rule keeps an AI app from saving one (`engine/src/edit_check.rs`).
+_Avoid_: Halo (a glow along the edge), sticker, selective edit
 
 **Adaptive layer**:
 What every fresh Suggestion starts from on top of Auto, like Lightroom's Adaptive presets: a little presence (Clarity, Texture, Dehaze) and, through the AI Masks for what the Photo has, the people lifted, the background let down a touch and a bright sky held.
@@ -347,8 +351,20 @@ _Avoid_: Wrap up, close Shoot
 The full-screen mode (⌘5) for all background work, the Queue and the work running beside it (Import, Export, AI culls): Prepare's stages and when it will be ready, a timeline, what the Mac is doing, the running and waiting jobs, Run it all and Finish. The Status bar's Background work popover is its quick look.
 _Avoid_: Queue screen, activity, jobs view
 
+**Plan**:
+What an AI app's edit of one Photo is for, written before any slider moves: what leads, where the light comes from, what goes quiet, how it should feel, and where the frame's middle lightness sits. Kept with its Draft; the `plan_first` Rule asks for one (`engine/src/library/drafts.rs`).
+
+**Light reading**:
+What an edit's light does, measured on its render in CIELAB lightness (L*, 0 black to 100 white): the frame's middle and brightest, the share near white, each face's lightness and light side, and rivals, areas brighter than every face (`engine/src/light_read.rs`, tool `read_light`).
+
+**Fresh review**:
+A second AI's verdict on one finished edit, keep or redo, given without the plan or the editor's reasons: it sees only the whole frame and a 100% close up of the main face and its edges. Kept per exact edit, like an inspection (`engine/src/critic.rs`, tool `review_edits`, Rule `fresh_review`).
+
+**Reference**:
+A few pictures the person loves, by a photographer or of their own, kept in the Library and measured into Targets: the range their light and color span. An AI app edits toward it Photo by Photo (`fit_reference`); it is never trained on and never becomes a Preset (`engine/src/references.rs`).
+
 **Mask**:
-A region of a Photo (subject, face, skin, hair, sky, background, chosen parts of one person, or one drawn by the person as a brush, linear or radial shape) that a local adjustment applies to. A Recipe stores how a Mask is made, never its pixels. A People Mask is Lightroom's Select People: any of face skin, body skin, eyes, teeth, hair or the whole person, for one person or everyone. A Mask can also be a range: the tones (Luminance range) or colours (Color range) of the Photo as it renders. Like Lightroom's, a Mask combines more Masks into itself as components, each one added, subtracted or intersected, and has an Amount (0 to 200%) that scales its whole local adjustment.
+A region of a Photo (subject, face, skin, hair, sky, background, chosen parts of one person, or one drawn by the person as a brush, linear or radial shape) that a local adjustment applies to. A Recipe stores how a Mask is made, never its pixels. A People Mask is Lightroom's Select People: any of face skin, body skin, eyes, teeth, hair or the whole person, for one person or everyone. A Mask can also be a range: the tones (Luminance range) or colours (Color range) of the Photo as it renders, or its distances (Depth range: far to near, from the depth map). Like Lightroom's, a Mask combines more Masks into itself as components, each one added, subtracted or intersected, and has an Amount (0 to 200%) that scales its whole local adjustment.
 _Avoid_: Selection (in Deep mode each one is a Layer)
 
 **Deep mode**:
@@ -374,8 +390,47 @@ One circle of Lightroom's Heal or Clone tool: pixels copied over a small blemish
 _Avoid_: Healing brush, patch, object removal
 
 **Retouch**:
-Natural people fixes that never move a pixel: skin smoothing, **Even tone** (blotchy colour in skin evened out, light and texture kept), brighter eyes, whiter teeth and light on faces.
+Natural people fixes that never move a pixel: skin smoothing, **Even tone** (blotchy colour in skin evened out, light and texture kept), **Even light** (the light and dark patches in skin evened out, as a retoucher's dodge and burn does, with pores, lines, stubble and grain kept), brighter eyes, whiter teeth and light on faces.
 _Avoid_: Beautify, filter, face tune
+
+**Prescription**:
+The few techniques one Photo calls for, each with the reading behind it, a place to start and what to check after (a falloff for a window brighter than every face, Quiet for named distractions, a depth Mask for haze, retouch on a close face, Glow when backlit). read_light returns it as `prescribe`; a technique with no reading behind it is left to the style or the person.
+_Avoid_: Recipe (that is the saved edit), suggestion, auto
+
+**Blemish finder**:
+Proposes Heal Spots for passing marks on a close face (a spot, a red bump), found as small round places redder and darker than the skin around them. What is only darker and brown is a mole or a freckle, part of the person, and is never proposed; nor is anything on eyes, brows, nose or lips, or a line that carries on (a crease, a beard's edge). The find_blemishes tool; it proposes, the person or AI adds.
+_Avoid_: Auto retouch, skin cleanup
+
+**Under-eye**:
+Lifting the dark, often violet crescent under each eye toward the cheek below, as a retoucher's dodge does, keeping lines, pores and lashes. Each pixel is lifted only as far as it is darker than the cheek and only where its colour is the cheek's, in a soft ellipse that fades out before the lash line. A Retouch slider, 0..100 (Under eyes).
+_Avoid_: Eye bags, concealer
+
+**Upright**:
+Standing up verticals that converge because the camera was tipped up at a building or down at a room, as Lightroom's Transform › Vertical does. An Optics slider in degrees, the keystone: how far the verticals at the frame's two edges lean apart, + when they meet above the frame. Auto straighten measures it from architecture on both sides of the frame, and a Prescription starts at most of it.
+_Avoid_: Perspective, keystone (the measurement, not the tool), transform
+
+**Quiet**:
+Taking the shout out of what pulls the eye from the subject (a white sign, a red cup, a lit window at an edge). Each thing is pulled toward its own surroundings in light and colour, most near the frame's edges and not at all by the faces and the subject, so nothing around it darkens and there is no smudge. An Effects slider, 0..100 (Quiet distractions); read_light names what it would quiet.
+_Avoid_: Declutter, remove distractions (that is Remove), burn
+
+**Glow**:
+Light spreading softly from the bright parts of a Photo into what is around them, as a diffusion filter or an Orton print does: subtle on backlight and window light, dreamy when high. Made in linear light and laid on with Screen, so it never clips. An Effects slider, 0..100. Not Halation, which is film's red fringe round lamps only.
+_Avoid_: Bloom, soft focus, Orton (as a name)
+
+**Light pools**:
+A wide, warm pool of light around the faces of a Photo while the rest of the room falls darker and a little less colourful, as a lamp would light it. It spreads over about four face widths and crosses people and walls alike, so nobody looks cut out (Greg, 2027-01-01: masking around people "looks a little bit too fake"). An Effects slider, 0..100.
+_Avoid_: Spotlight, subject brighten, vignette
+
+**Face light**:
+The light already falling across each face, made stronger: the lit side a little brighter and the shaded side a little darker, fading out over about a face width into hair and wall. It never adds light from a direction that wasn't there. An Effects slider, 0..100.
+_Avoid_: Relight, contour, dodge and burn (that is done by hand with Masks)
+
+**Keep skin tone**:
+A slider (`keepSkin`) that gives skin-coloured pixels back their own hue and saturation, as shot, under the person's colour moves (white balance, calibration, the mixer, curves colour, grading, film), keeping the grade's lightness. A colour range, like the Color mixer on orange, so no Mask and no outline (`pipeline::keep_skin`).
+
+**Skin match**:
+Every face's skin colour moved a little towards the group's, for people lit by different lamps. Brightness and texture stay; skin far from a face changes with it. Different from **Even tone**, which evens blotches within one face. An Effects slider, 0..100.
+_Avoid_: Even skin (the Quick fix), skin tone correction
 
 **Analysis**:
 What the local Mask models found in a Photo (people, skin, hair, sky, faces with their eyes and mouths), made once from its preview and cached.

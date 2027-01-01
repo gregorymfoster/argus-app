@@ -45,7 +45,11 @@ impl Small {
             .iter()
             .any(|l| !l.hidden && l.mask.needs_analysis())
         {
-            Some(crate::render::analysis(lib, photo)?)
+            Some(crate::render::analysis_with(
+                lib,
+                photo,
+                recipe.needs_depth(),
+            )?)
         } else {
             None
         };

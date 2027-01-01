@@ -104,6 +104,9 @@ pub struct Develop {
     curve: Curve,
     colors: Colors,
     window: [f32; 4],
+    /// Keep skin tone: its amount (0..1), and the same photo as shot with none of the
+    /// colour moves (white balance, calibration, mixer, curves colour, grading, film).
+    own: Option<Box<(f32, Input, Colors)>>,
 }
 
 /// Step 1: the image's numbers to linear ProPhoto and stops of light.
@@ -226,6 +229,19 @@ impl Develop {
             }),
             colors: Colors::new(profile, scene.camera.is_some(), adjust, primaries),
             window: scene.window,
+            own: (adjust.more("keepSkin") > 0.0).then(|| {
+                let own = Adjust {
+                    exposure: adjust.exposure,
+                    vibrance: adjust.vibrance,
+                    saturation: adjust.saturation,
+                    ..Adjust::default()
+                };
+                Box::new((
+                    f(adjust.more("keepSkin")).min(1.0),
+                    Input::new(profile, scene.camera.as_ref(), &own),
+                    Colors::new(profile, scene.camera.is_some(), &own, primaries),
+                ))
+            }),
         }
     }
 
@@ -397,7 +413,15 @@ impl Row<'_> {
         let around = self.surround.run(at, &stops);
         let lift = d.lift.run(around);
         let stops = std::array::from_fn(|i| stops[i] + lift[i] + d.detail * (stops[i] - around[i]));
-        d.colors.run(d.curve.run(stops), &rgb)
+        let tones = d.curve.run(stops);
+        let out = d.colors.run(tones, &rgb);
+        let Some(own) = &d.own else {
+            return out;
+        };
+        let (k, input, colors) = own.as_ref();
+        // Only its hue and saturation are kept, so the grade's lightness stands.
+        let own = colors.run(tones, &input.run(px).0);
+        std::array::from_fn(|i| crate::pipeline::keep_skin(out[i], own[i], *k))
     }
 
     /// The pixel at column `x`.

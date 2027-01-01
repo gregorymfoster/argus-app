@@ -49,6 +49,12 @@ pub fn list(compact: bool) -> Vec<ToolSpec> {
         {
             s.input_schema["properties"]["compact"]["default"] = json!(true);
         }
+        if s.name == "save_draft" {
+            // The plan's full schema is in describe; the listing names its fields.
+            let d = &mut s.input_schema["properties"]["drafts"]["items"]["properties"];
+            d["plan"] = json!({"type":"object"});
+            d["plans"] = json!({"type":"object"});
+        }
         if s.name == "review_selection" && s.input_schema["properties"]["short"].is_object() {
             s.input_schema["properties"]["short"]["default"] = json!(true);
         }

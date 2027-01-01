@@ -335,7 +335,7 @@ fn chatgpt_is_known_and_asks_the_person_only_about_what_undo_cant_take_back() {
     let paint = json!({ "id": "burn", "mask": { "kind": "brush", "dots": dots }, "adjust": { "exposure": -0.3 } });
     call(
         "save_draft",
-        json!({ "drafts": [{ "photo_ids": [1], "name": "Painted", "local": [paint] }] }),
+        json!({ "drafts": [{ "photo_ids": [1], "name": "Painted", "local": [paint], "plan": plan() }] }),
     )
     .unwrap();
     let drafts = call(
@@ -349,7 +349,7 @@ fn chatgpt_is_known_and_asks_the_person_only_about_what_undo_cant_take_back() {
     );
     let copied = call(
         "save_draft",
-        json!({ "drafts": [{ "photo_ids": [1], "name": "Copied", "recipe": recipe }] }),
+        json!({ "drafts": [{ "photo_ids": [1], "name": "Copied", "recipe": recipe, "plan": plan() }] }),
     );
     let refused = copied.unwrap_err();
     assert!(refused.contains("left out"), "{refused}");
@@ -527,8 +527,8 @@ async fn compact_agent_finishes_a_shoot_and_leaves_a_verified_handoff() {
     call(
         "save_draft",
         json!({"drafts":[
-            {"photo_ids":[1],"name":"Natural","set":{"exposure":0.2}},
-            {"photo_ids":[2],"name":"Natural","set":{"contrast":10}}]}),
+            {"photo_ids":[1],"name":"Natural","set":{"exposure":0.2},"plan":plan()},
+            {"photo_ids":[2],"name":"Natural","set":{"contrast":10},"plan":plan()}]}),
     )
     .await;
     let proofs = call("render_proofs", json!({"photo_ids":[1,2]})).await;
@@ -698,4 +698,9 @@ async fn claudes_extension_follows_the_library_open_in_argus() {
     let apps = cli(&["connect"]);
     assert_eq!(apps["apps"][0]["connected"], true, "it has called: {apps}");
     client.cancel().await.unwrap();
+}
+
+/// What an AI app says before it edits: the `plan_first` Rule asks for one with every Draft.
+fn plan() -> serde_json::Value {
+    serde_json::json!({ "leads": "the people", "light_from": "the window, left", "quiet": ["nothing"], "feel": "calm" })
 }

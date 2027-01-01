@@ -24,6 +24,8 @@ export const EFFECTS: Def[] = [
   { key: 'texture', label: 'Texture', min: -100, max: 100 },
   { key: 'clarity', label: 'Clarity', min: -100, max: 100 },
   { key: 'dehaze', label: 'Dehaze', min: -100, max: 100 },
+  { key: 'glow', label: 'Glow', min: 0, max: 100 },
+  { key: 'quiet', label: 'Quiet distractions', min: 0, max: 100 },
 ];
 export const VIGNETTE: Def[] = [
   { key: 'vignette', label: 'Vignette', min: -100, max: 100 },
@@ -31,6 +33,12 @@ export const VIGNETTE: Def[] = [
   { key: 'vignetteRoundness', label: 'Roundness', name: 'Vignette roundness', min: -100, max: 100 },
   { key: 'vignetteFeather', label: 'Feather', name: 'Vignette feather', min: 0, max: 100, def: 50 },
   { key: 'vignetteHighlights', label: 'Highlights', name: 'Vignette highlights', min: 0, max: 100 },
+];
+export const FACE_LIGHT: Def[] = [
+  { key: 'lightPools', label: 'Light pools', min: 0, max: 100 },
+  { key: 'faceLight', label: 'Face light', min: 0, max: 100 },
+  { key: 'skinMatch', label: 'Skin match', min: 0, max: 100 },
+  { key: 'keepSkin', label: 'Keep skin tone', min: 0, max: 100 },
 ];
 export const FILM: Def[] = [
   { key: 'film', label: 'Film color', min: 0, max: 100 },
@@ -64,6 +72,7 @@ export const DEFRINGE: Def[] = [
 ];
 export const LENS: Def[] = [
   { key: 'distortion', label: 'Distortion', min: -100, max: 100 },
+  { key: 'upright', label: 'Upright', name: 'Upright verticals', min: -15, max: 15, step: 0.1 },
   { key: 'lensVignette', label: 'Vignetting', name: 'Lens vignetting', min: -100, max: 100 },
   { key: 'lensVignetteMidpoint', label: 'Midpoint', name: 'Lens vignetting midpoint', min: 0, max: 100, def: 50 },
 ];
@@ -486,8 +495,10 @@ export function pointFrom([r, g, b]: [number, number, number]): PointColor {
 
 export function Effects({ g, set }: { g: Adjust; set: SetGlobal }) {
   return (
-    <Section id="effects" title="Effects" closed aside={<Note n={changed(g, [...EFFECTS, ...VIGNETTE, ...FILM, ...GRAIN])} />}>
+    <Section id="effects" title="Effects" closed aside={<Note n={changed(g, [...EFFECTS, ...FACE_LIGHT, ...VIGNETTE, ...FILM, ...GRAIN])} />}>
       <Rows g={g} defs={EFFECTS} set={set} />
+      <div className="dev-sub faint sub-head">Light</div>
+      <Rows g={g} defs={FACE_LIGHT} set={set} />
       <div className="dev-sub faint sub-head">Vignette</div>
       <Rows g={g} defs={VIGNETTE} set={set} dimUnless="vignette" />
       <div className="dev-sub faint sub-head">Film</div>

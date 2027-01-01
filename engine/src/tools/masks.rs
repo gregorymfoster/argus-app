@@ -113,6 +113,13 @@ pub(super) fn specs() -> Vec<ToolSpec> {
             read_only: false,
         },
         ToolSpec {
+            name: "find_blemishes",
+            description: "Passing marks on each close face (a spot, a red bump, a scratch) to heal, found at full detail: each comes as add_spot arguments. Moles, freckles and scars are never proposed; look at each one close up before adding it. Saves nothing.",
+            input_schema: json!({ "type": "object", "required": ["photo_ids"], "additionalProperties": false, "properties": {
+                "photo_ids": ids } }),
+            read_only: true,
+        },
+        ToolSpec {
             name: "edit_spot",
             description: "Change one Heal or Clone Spot: move it (x, y), resize it (r), move its source (from {x, y}) or pick a different source (repick), switch mode, or change feather and opacity. Ids are in read_recipe's spots list.",
             input_schema: json!({ "type": "object", "required": ["photo_id", "spot_id"], "properties": {
@@ -197,6 +204,7 @@ impl Tools {
             "match_layer" => match_layer(&mut lib, parse(args)?, batch),
             "view_depth" => view_depth(&lib, parse(args)?),
             "add_spot" => add_spot(&mut lib, parse(args)?, batch),
+            "find_blemishes" => find_blemishes(&lib, parse(args)?),
             "edit_spot" => edit_spot(&mut lib, parse(args)?, batch),
             "remove_spot" => remove_spot(&mut lib, parse(args)?, batch),
             "pick_spot_source" => {
@@ -244,6 +252,7 @@ Drawn, 0..1 on the uncropped upright image: {\"kind\": \"radial\", \"x\": 0.5, \
 {\"kind\": \"linear\", \"from\": {\"x\": 0.5, \"y\": 0}, \"to\": {\"x\": 0.5, \"y\": 0.4}} (full at from, gone at to); {\"kind\": \"gradient\", \"side\": \"left\" | \"right\" | \"bottom\", \"extent\": 0.4}; {\"kind\": \"brush\", \"dots\": [{\"x\", \"y\", \"r\"}], \"erase\": []}. \
 By tone or color: {\"kind\": \"luminance\", \"lo\": 0.7, \"hi\": 1, \"smooth\": 0.25} (tones as they render, 0 black to 1 white: render_photo's `light` numbers over 100. \
 It fades out past lo and hi, by 0.06 here and not at all with smooth 0. In a dark picture that is a lot: most of it can sit under 0.2); {\"kind\": \"color\", \"points\": [{\"x\", \"y\"}], \"range\": 0.5}. \
+By distance: {\"kind\": \"depth\", \"lo\": 0, \"hi\": 0.35} (0 the farthest thing, 1 the nearest; far layers lighter, softer and cooler for depth, a near band darker, a deep room behind people, with no outline). \
 What you point at: {\"kind\": \"select\", \"points\": [{\"x\": 0.5, \"y\": 0.4}, {\"x\": 0.2, \"y\": 0.3, \"keep\": false}], \"box\": {\"x0\", \"y0\", \"x1\", \"y1\"}} (clicks to keep or leave out, a box around it, or both); {\"kind\": \"words\", \"text\": \"the red car\"}. \
 invert: true turns it round. components: [{\"op\": \"add\" | \"subtract\" | \"intersect\", \"kind\": ...}] combines it with others.";
 
@@ -358,6 +367,56 @@ struct ViewMask {
     /// The whole upright frame, before the Photo's rotate, straighten and crop.
     #[serde(default)]
     whole: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FindBlemishes {
+    photo_ids: Vec<PhotoId>,
+}
+
+/// Each close face's marks, read on the upright uncropped edit (Spots already there count)
+/// at a size where a face is [`blemish::READ_FACE_PX`] wide.
+fn find_blemishes(lib: &Library, a: FindBlemishes) -> Result<Vec<Part>> {
+    use crate::blemish;
+    use crate::masks::models::SEG_SIZE;
+    let mut rows = Vec::new();
+    for &id in &a.photo_ids {
+        let photo = lib.find_photo(id)?;
+        let analysis = render::analysis_with(lib, &photo, false)?;
+        let widest = analysis.faces.iter().map(|f| f.w).fold(0.0f32, f32::max);
+        if widest < blemish::CLOSE_FACE {
+            rows.push(json!({ "photo_id": id, "blemishes": [], "note": "no face close enough to retouch" }));
+            continue;
+        }
+        let edge = (blemish::READ_FACE_PX / widest).clamp(1024.0, 4096.0) as usize;
+        let whole = Recipe {
+            crop: Default::default(),
+            ..lib.current_recipe(id)?
+        };
+        let img = render::render_in(lib, &photo, &whole, Some(edge))?;
+        let rgb: Vec<f32> = img.data.iter().map(|&v| v as f32 / 255.0).collect();
+        let face_skin = analysis.class("face_skin");
+        let skin = |x: f32, y: f32| {
+            let at = |v: f32| ((v * SEG_SIZE as f32) as usize).min(SEG_SIZE - 1);
+            if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
+                return 0.0;
+            }
+            face_skin[at(y) * SEG_SIZE + at(x)]
+        };
+        let found = blemish::find(&rgb, img.width, img.height, &analysis.faces, &skin);
+        let spots: Vec<Value> = found
+            .iter()
+            .map(|b| json!({ "add_spot": { "photo_ids": [id], "x": round4(b.x), "y": round4(b.y), "r": round4(b.r), "mode": "heal" },
+                "face": b.face, "redder": b.redder, "darker": b.darker }))
+            .collect();
+        rows.push(json!({ "photo_id": id, "blemishes": spots }));
+    }
+    one(json!({ "photos": rows }))
+}
+
+fn round4(v: f64) -> f64 {
+    (v * 10_000.0).round() / 10_000.0
 }
 
 #[derive(Deserialize)]
@@ -535,6 +594,7 @@ fn default_name(m: &Mask) -> String {
         Shape::Radial { .. } => "Radial",
         Shape::Luminance { .. } => "Luminance range",
         Shape::Color { .. } => "Color range",
+        Shape::Depth { .. } => "Depth range",
         Shape::Select { .. } => "Selection",
         Shape::Words { ref text } => return capitalise(text.trim()),
     };
@@ -627,7 +687,8 @@ pub(super) fn weights(
         .map(|p| (0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32) / 255.0)
         .collect();
     let analysis = if masks.iter().any(|m| m.needs_analysis()) {
-        Some(render::analysis(lib, photo)?)
+        let depth = masks.iter().any(|m| m.needs_depth());
+        Some(render::analysis_with(lib, photo, depth)?)
     } else {
         None
     };
@@ -1144,7 +1205,7 @@ impl Base {
             .iter()
             .any(|l| !l.hidden && l.mask.needs_analysis())
         {
-            Some(render::analysis(lib, photo)?)
+            Some(render::analysis_with(lib, photo, stack.needs_depth())?)
         } else {
             None
         };

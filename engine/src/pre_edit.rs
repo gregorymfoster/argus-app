@@ -227,7 +227,14 @@ pub fn sync_base(hero: &Recipe) -> Recipe {
 pub fn finds_its_own(m: &crate::masks::Mask) -> bool {
     use crate::masks::Shape::*;
     let own = match &m.shape {
-        Subject | Background | Skin | Hair | Sky | Luminance { .. } | Gradient { .. } => true,
+        Subject
+        | Background
+        | Skin
+        | Hair
+        | Sky
+        | Luminance { .. }
+        | Gradient { .. }
+        | Depth { .. } => true,
         Faces { face } => face.is_none(),
         Person { person, .. } => person.is_none(),
         Words { text } => crate::masks::owl::plan(text).is_ok(),

@@ -108,7 +108,7 @@ const neutral = (path: string[]) => NEUTRAL[path.join('.')] ?? 0;
 
 /** Ranges the engine clamps to (engine Adjust::clamped); everything else is -100..100. */
 const RANGE: Record<string, [number, number]> = {
-  exposure: [-5, 5], fade: [0, 100], skin: [0, 100], eyes: [0, 100], teeth: [0, 100], evenTone: [0, 100], film: [0, 100], halation: [0, 100], grain: [0, 100], grainSize: [0, 100], grainRoughness: [0, 100],
+  exposure: [-5, 5], fade: [0, 100], skin: [0, 100], eyes: [0, 100], teeth: [0, 100], evenTone: [0, 100], evenLight: [0, 100], underEye: [0, 100], film: [0, 100], halation: [0, 100], glow: [0, 100], quiet: [0, 100], lightPools: [0, 100], faceLight: [0, 100], skinMatch: [0, 100], keepSkin: [0, 100], grain: [0, 100], grainSize: [0, 100], grainRoughness: [0, 100],
   vignetteMidpoint: [0, 100], vignetteFeather: [0, 100], vignetteHighlights: [0, 100], sharpen: [0, 150], sharpenRadius: [0.5, 3],
   sharpenDetail: [0, 100], sharpenMasking: [0, 100], noise: [0, 100], noiseDetail: [0, 100], noiseContrast: [0, 100], colorNoise: [0, 100],
   colorNoiseDetail: [0, 100], colorNoiseSmoothness: [0, 100], removeCA: [0, 1], defringePurple: [0, 20], defringeGreen: [0, 20], lensVignetteMidpoint: [0, 100],

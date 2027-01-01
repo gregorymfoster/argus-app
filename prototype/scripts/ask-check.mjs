@@ -50,7 +50,9 @@ try {
   await ai('start_brief', { photo_ids: ids, note: 'Warm, but keep skin natural.' });
   await p.goto('http://localhost:5204/?library=live#/cull');
   await p.getByTestId('status-ai').waitFor();
-  const style = (name, note, set) => ({ photo_ids: shown, name, note, set });
+  // The plan_first Rule: every AI Draft says what leads, where the light comes from, what goes quiet.
+  const plan = { leads: 'the people', light_from: 'the low sun, left', quiet: ['the bright sky'], feel: 'a warm evening' };
+  const style = (name, note, set) => ({ photo_ids: shown, name, note, set, plan });
   await ai('save_draft', { drafts: [
     style('Natural', 'True to the day\nFaces a little brighter', { exposure: 0.2, shadows: 15 }),
     style('Harbor', 'Cool and deep\nDark edges\nMuted color', { exposure: -0.5, temp: -18, contrast: 20, saturation: -15 }),

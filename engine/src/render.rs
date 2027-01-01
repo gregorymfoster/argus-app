@@ -54,7 +54,7 @@ pub fn masks_for(lib: &Library, photo: &Photo, recipe: &Recipe) -> Option<Arc<An
     if !recipe.needs_masks() {
         return None;
     }
-    match analysis_with(lib, photo, recipe.lens_blur.active()) {
+    match analysis_with(lib, photo, recipe.needs_depth()) {
         Ok(a) => Some(a),
         Err(e) => {
             eprintln!("masks: {e}; analysing the render instead");
@@ -498,10 +498,8 @@ fn provisional_denoise_reuses_only_the_current_view_without_inflating_a_cold_fil
     assert!(warm_denoised(&file).unwrap().is_none());
 }
 
-/// Encode as JPEG (4:2:0, as cameras do), in strips on every core. JPEG's restart markers are
-/// made for this: a decoder starts afresh at each, so the strips join into one file whose
-/// pixels are the same as encoding it whole.
-pub fn encode_jpeg(img: &RgbImage, quality: u8) -> Result<Vec<u8>> {
+/// Every `every`th strip of a Photo's JPEG, each a whole JPEG of its own.
+fn jpeg_strips(img: &RgbImage, quality: u8, every: usize) -> Result<Vec<Vec<u8>>> {
     use rayon::prelude::*;
     const BLOCK: usize = 16;
     const BLOCK_ROWS: usize = 8;
@@ -521,11 +519,61 @@ pub fn encode_jpeg(img: &RgbImage, quality: u8) -> Result<Vec<u8>> {
         .map_err(|e| Error(format!("jpeg encode: {e}")))?;
         Ok(out)
     };
-    let strips: Vec<Vec<u8>> = img
-        .data
+    img.data
         .par_chunks((img.width * 3 * BLOCK * BLOCK_ROWS).max(1))
-        .map(encode)
-        .collect::<Result<_>>()?;
+        .enumerate()
+        .filter(|(i, _)| i % every == 0)
+        .map(|(_, rgb)| encode(rgb))
+        .collect()
+}
+
+/// The best JPEG of `img` that fits in `bytes`, with the quality it came out at, no higher than
+/// `most`. A few strips say where to look, so it costs about two encodes, not seven. An error
+/// when even [`LEAST_QUALITY`] is too big.
+pub fn encode_jpeg_within(img: &RgbImage, bytes: usize, most: u8) -> Result<(Vec<u8>, u8)> {
+    let strips = img.height.div_ceil(128).max(1);
+    let every = (strips / 8).max(1);
+    let guess = |q: u8| -> Result<usize> {
+        let some: usize = jpeg_strips(img, q, every)?.iter().map(Vec::len).sum();
+        Ok(some * strips / strips.div_ceil(every))
+    };
+    let (mut low, mut high) = (LEAST_QUALITY, most.max(LEAST_QUALITY));
+    while low < high {
+        let middle = (low + high).div_ceil(2);
+        if guess(middle)? <= bytes {
+            low = middle;
+        } else {
+            high = middle - 1;
+        }
+    }
+    let mut best = (encode_jpeg(img, low)?, low);
+    while best.0.len() > bytes {
+        if best.1 == LEAST_QUALITY {
+            return Err(Error(format!(
+                "It can't fit under {:.1} MB at this size. Allow a bigger file, or export it smaller.",
+                bytes as f64 / 1e6
+            )));
+        }
+        best = (encode_jpeg(img, best.1 - 1)?, best.1 - 1);
+    }
+    while best.1 < most {
+        let next = encode_jpeg(img, best.1 + 1)?;
+        if next.len() > bytes {
+            break;
+        }
+        best = (next, best.1 + 1);
+    }
+    Ok(best)
+}
+
+/// The lowest quality Export offers.
+pub const LEAST_QUALITY: u8 = 50;
+
+/// Encode as JPEG (4:2:0, as cameras do), in strips on every core. JPEG's restart markers are
+/// made for this: a decoder starts afresh at each, so the strips join into one file whose
+/// pixels are the same as encoding it whole.
+pub fn encode_jpeg(img: &RgbImage, quality: u8) -> Result<Vec<u8>> {
+    let strips = jpeg_strips(img, quality, 1)?;
     let mut out = Vec::with_capacity(strips.iter().map(Vec::len).sum());
     for (i, strip) in strips.iter().enumerate() {
         // Segments (marker, length, body) up to the scan's own, then its data up to the end marker.
@@ -648,6 +696,20 @@ mod tests {
             assert_eq!(strips.dimensions(), (w as u32, h as u32));
             assert!(strips == read(&whole), "{w} x {h}");
         }
+    }
+
+    /// Export's file-size limit: as good as fits, and no better is left on the table.
+    #[test]
+    fn a_jpeg_within_a_limit_is_the_best_that_fits() {
+        let img = noise(1200, 800);
+        for best in [50, 63, 88, 99] {
+            let limit = encode_jpeg(&img, best).unwrap().len();
+            let (jpeg, quality) = encode_jpeg_within(&img, limit, 100).unwrap();
+            assert!(jpeg.len() <= limit);
+            assert_eq!(quality, best);
+        }
+        assert_eq!(encode_jpeg_within(&img, usize::MAX, 92).unwrap().1, 92);
+        assert!(encode_jpeg_within(&img, 2_000, 100).is_err());
     }
 
     /// Every slider step on a JPEG used to read the whole file again (435 ms at 24 MP, found

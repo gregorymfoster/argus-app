@@ -46,6 +46,8 @@ const STEPS: &[Step] = &[
     v22_new_rendering,
     v23_version_names,
     v24_import_progress,
+    v25_draft_plans,
+    v26_reviews,
 ];
 
 /// The schema version this Argus writes.
@@ -390,6 +392,31 @@ fn v24_import_progress(tx: &Transaction, _root: &Path) -> Result<()> {
     sql(
         tx,
         "ALTER TABLE runs ADD COLUMN files_done INTEGER NOT NULL DEFAULT 0",
+    )
+}
+
+/// A Draft keeps the Plan it was made to.
+fn v25_draft_plans(tx: &Transaction, _root: &Path) -> Result<()> {
+    if has_column(tx, "drafts", "plan")? {
+        return Ok(());
+    }
+    sql(
+        tx,
+        "ALTER TABLE drafts ADD COLUMN plan TEXT NOT NULL DEFAULT ''",
+    )
+}
+
+/// A second AI's verdict on an edit is kept, like an inspection.
+fn v26_reviews(tx: &Transaction, _root: &Path) -> Result<()> {
+    sql(
+        tx,
+        "CREATE TABLE IF NOT EXISTS reviews (
+           photo_id INTEGER NOT NULL REFERENCES photos(id),
+           edit     TEXT NOT NULL,
+           review   TEXT NOT NULL,
+           at       TEXT NOT NULL,
+           PRIMARY KEY (photo_id, edit)
+         )",
     )
 }
 

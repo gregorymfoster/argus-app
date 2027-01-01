@@ -30,7 +30,8 @@ pub(super) fn specs() -> Vec<ToolSpec> {
                 "megapixels": { "type": "number", "exclusiveMinimum": 0, "description": "Size by megapixels instead; never upscales" },
                 "min_long_edge": { "type": "integer", "minimum": 64, "description": "Every file is at least this many pixels on the long edge after cropping: smaller Photos are enlarged (enlarged in the reply)" },
                 "sharpen": { "enum": ["low", "standard", "high"], "description": "Output sharpening for screen, as Lightroom's Export; off if omitted" },
-                "quality": { "type": "integer", "minimum": 50, "maximum": 100, "description": "JPEG and HEIC quality, default 90" },
+                "max_mb": { "type": "number", "exclusiveMinimum": 0, "description": "JPEG: each file gets the best quality that keeps it under this many megabytes, as Lightroom's Limit File Size To. Default 15 when neither this nor quality is given" },
+                "quality": { "type": "integer", "minimum": 50, "maximum": 100, "description": "JPEG and HEIC quality. Leave it out for the default: JPEG as good as fits in max_mb, HEIC 90" },
                 "naming": { "enum": ["shoot", "sequence", "original"],
                     "description": "shoot (default): 2026-10-18_Boat-Trip_DSC08005; sequence: 2026-10-18_Boat-Trip_001; original: DSC08005" },
                 "shoot_folder": { "type": "boolean", "description": "Put files in a folder named after their Shoot inside folder (default true)" },
@@ -230,7 +231,10 @@ fn export_photos(lib: &Library, a: ExportPhotos, frozen: Option<&Value>) -> Resu
         format: a.format.unwrap_or_default(),
         size: a.size(),
         sharpen: a.sharpen,
-        quality: a.quality.unwrap_or(90),
+        quality: a
+            .quality
+            .unwrap_or(if a.limit_mb().is_some() { 100 } else { 90 }),
+        max_bytes: a.limit_mb().map(|mb| (mb * 1e6) as usize),
         naming: a.naming.unwrap_or_default(),
         sequence_start: a.sequence_start.unwrap_or(1).max(1),
         keep_location: a.keep_location.unwrap_or(false),
@@ -319,6 +323,7 @@ fn export_photos(lib: &Library, a: ExportPhotos, frozen: Option<&Value>) -> Resu
                     width,
                     height,
                     enlarged: false,
+                    quality: None,
                     bytes: std::fs::metadata(path).map_or(0, |m| m.len()),
                     digest: None,
                     proof: None,
@@ -370,7 +375,7 @@ fn export_photos(lib: &Library, a: ExportPhotos, frozen: Option<&Value>) -> Resu
                         json!({ "recipe": recipe.to_value(), "path": x.path, "format": opts.format,
                                 "revision":info["revision"],"destination":destination,"digest":x.digest,"bytes":x.bytes,
                                 "inputs":inputs(info,&settings),"position":[index,count],
-                                "long_edge": opts.size.long_edge, "quality": opts.quality,
+                                "long_edge": opts.size.long_edge, "quality": x.quality,
                                 "naming": opts.naming, "verdict": photo.verdict.as_str(),
                                 "stars": photo.stars }),
                     );
@@ -520,6 +525,8 @@ pub(super) struct ExportPhotos {
     min_long_edge: Option<usize>,
     sharpen: Option<export::Sharpen>,
     quality: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_mb: Option<f64>,
     naming: Option<export::Naming>,
     shoot_folder: Option<bool>,
     sequence_start: Option<usize>,
@@ -564,9 +571,21 @@ impl ExportPhotos {
         }
     }
 
+    /// Greg, 2027-01-01: "10-15mb while keeping quality and size as good as possible".
+    fn limit_mb(&self) -> Option<f64> {
+        const DEFAULT_MB: f64 = 15.;
+        let jpeg = self.format.unwrap_or_default() == export::Format::Jpeg;
+        let unset = self.quality.is_none().then_some(DEFAULT_MB);
+        jpeg.then_some(self.max_mb.or(unset)).flatten()
+    }
+
     fn settings_hash(&self) -> String {
         let mut settings = json!(self);
         if let Some(map) = settings.as_object_mut() {
+            // A default that changes makes new files.
+            if let Some(mb) = self.limit_mb() {
+                map.insert("max_mb".into(), json!(mb));
+            }
             for key in [
                 "photo_ids",
                 "run_id",

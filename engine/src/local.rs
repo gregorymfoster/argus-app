@@ -1,5 +1,6 @@
 //! The Mask path of a render: the global finish, then each local adjustment blended in
-//! by its Mask, then natural retouching (skin, eyes, teeth, light on faces), then the global
+//! by its Mask, then natural retouching (skin, eyes, teeth, light on faces), then the light fields
+//! ([`crate::light`]), then the global
 //! neighbourhood effects ([`crate::effects`]). Only taken
 //! when a Recipe needs it ([`Recipe::needs_masks`]), so plain renders stay on the fast path
 //! and the golden images don't move.
@@ -75,6 +76,9 @@ pub fn finish(
     let g = &recipe.global;
     let wants_ai = locals.iter().any(|(m, _, _, _)| m.needs_analysis())
         || g.retouches()
+        || crate::light::active(g)
+        || crate::quiet::active(g)
+        || crate::undereye::active(g)
         || locals
             .iter()
             .any(|(_, a, _, _)| a.eyes > 0.0 || a.teeth > 0.0);
@@ -87,7 +91,15 @@ pub fn finish(
                 height: h,
                 data: out.iter().map(|&v| to8(v)).collect(),
             };
-            made = Analysis::of(&img);
+            made = Analysis::of(&img).map(|mut a| {
+                // A depth Mask on a render with no Photo behind it: read depth from the
+                // render itself, in colour, as Lens Blur does.
+                if locals.iter().any(|(m, _, _, _)| m.needs_depth()) {
+                    let small = crate::masks::shrink(&img, crate::analyzers::SMALL_EDGE);
+                    a.depth = crate::analyzers::depth::estimate(&small).ok();
+                }
+                a
+            });
             match &made {
                 Ok(a) => Some(a),
                 Err(e) => {
@@ -137,6 +149,8 @@ pub fn finish(
     let mut eyes = plane(g.eyes > 0.0 || locals.iter().any(|(_, a, _, _)| a.eyes > 0.0));
     let mut teeth = plane(g.teeth > 0.0 || locals.iter().any(|(_, a, _, _)| a.teeth > 0.0));
     let mut tone = plane(g.even_tone > 0.0 || locals.iter().any(|(_, a, _, _)| a.even_tone > 0.0));
+    let mut patches =
+        plane(g.even_light > 0.0 || locals.iter().any(|(_, a, _, _)| a.even_light > 0.0));
     let add = |dst: &mut [f32], src: &[f32], k: f32| {
         dst.par_iter_mut().zip(src).for_each(|(d, s)| *d += s * k);
     };
@@ -223,6 +237,9 @@ pub fn finish(
         if delta.even_tone > 0.0 {
             add(&mut tone, &weight, (delta.even_tone / 100.0) as f32);
         }
+        if delta.even_light > 0.0 {
+            add(&mut patches, &weight, (delta.even_light / 100.0) as f32);
+        }
         // Eyes and teeth inside a local follow the Mask loosely: a faces Mask covers the
         // skin around the eyes, not the eyes themselves.
         // The loose Mask is widened before the Amount and opacity scale it, so a Layer at
@@ -244,13 +261,16 @@ pub fn finish(
             }
         }
     }
-    if g.skin > 0.0 || g.even_tone > 0.0 {
+    if g.skin > 0.0 || g.even_tone > 0.0 || g.even_light > 0.0 {
         if let Ok(p) = canvas.plane(&Mask::new(Shape::Skin)) {
             if g.skin > 0.0 {
                 add(&mut skin, &p, (g.skin / 100.0) as f32);
             }
             if g.even_tone > 0.0 {
                 add(&mut tone, &p, (g.even_tone / 100.0) as f32);
+            }
+            if g.even_light > 0.0 {
+                add(&mut patches, &p, (g.even_light / 100.0) as f32);
             }
         }
     }
@@ -269,15 +289,26 @@ pub fn finish(
     if tone.iter().any(|&v| v > 0.0) {
         even_tone(&mut out, w, h, &tone, face_px);
     }
+    if patches.iter().any(|&v| v > 0.0) {
+        even_light(&mut out, w, h, &patches, face_px);
+    }
     if skin.iter().any(|&v| v > 0.0) {
         smooth_skin(&mut out, w, h, &skin, face_px);
     }
     if eyes.iter().any(|&v| v > 0.0) {
         brighten_eyes(&mut out, w, h, &eyes, face_px);
     }
+    if let Some(a) = analysis {
+        let k = g.more(crate::undereye::SLIDER) / 100.0;
+        crate::undereye::apply(&mut out, w, h, &a.faces, k as f32);
+    }
     if teeth.iter().any(|&v| v > 0.0) {
         whiten_teeth(&mut out, &teeth);
     }
+    if let Some(a) = analysis {
+        crate::light::apply(&mut out, w, h, &a.faces, g);
+    }
+    crate::quiet::apply(&mut out, w, h, analysis, g);
     crate::effects::apply(&mut out, w, h, &global, scale);
     out.into_par_iter().map(to8).collect()
 }
@@ -545,6 +576,54 @@ pub fn even_tone(img: &mut [f32], w: usize, h: usize, amount: &[f32], face_px: f
     });
 }
 
+/// Even light: the light and dark patches in skin (side light raking across it, uneven
+/// skin) even out, as a retoucher's dodge and burn does, and pores, stubble, fine lines and
+/// grain stay exactly as they are. Works on log luma in one band: finer than about 1.5% of a
+/// face's width is texture and is kept; wider than about 5% is the face's own shape and
+/// light and is kept. Between them, differences are pulled towards zero. A big difference
+/// in that band is an edge (brow, lash line, lips, a nostril), not a patch, so it is kept.
+/// Colour is untouched, each pixel scaled as a whole. `amount` is 0..1 per pixel; 1 takes
+/// away about 80% of a patch.
+pub fn even_light(img: &mut [f32], w: usize, h: usize, amount: &[f32], face_px: f32) {
+    const EPS: f32 = 1e-4;
+    let fine = ((face_px * 0.015).round() as usize).clamp(1, 40);
+    let wide = ((face_px * 0.06).round() as usize).clamp(2, 160);
+    let Some(a) = Area::around(amount, w, h, 2 * wide + 2) else {
+        return;
+    };
+    let n = a.w * a.h;
+    let at = |k: usize| (a.y + k / a.w) * w + a.x + k % a.w;
+    let luma = |p: &[f32]| LUMA[0] * p[0] + LUMA[1] * p[1] + LUMA[2] * p[2];
+    let log: Vec<f32> = (0..n)
+        .into_par_iter()
+        .map(|k| luma(&img[3 * at(k)..3 * at(k) + 3]).max(EPS).log2())
+        .collect();
+    // Two box passes make a tent, close enough to a Gaussian of about the same width.
+    let tent = |p: &[f32], r| refine::box_blur(&refine::box_blur(p, a.w, a.h, r), a.w, a.h, r);
+    let f = tent(&log, fine);
+    // The face's own shape: an edge-keeping smooth, so a brow or a lip line bends it and
+    // the skin beside them gets no halo. Patches (a tenth of a stop) fall under `eps`.
+    let s = refine::guided_filter(&f, &f, a.w, a.h, wide, 0.15 * 0.15);
+    img.par_chunks_mut(3).enumerate().for_each(|(i, p)| {
+        let (x, y) = (i % w, i / w);
+        if x < a.x || x >= a.x + a.w || y < a.y || y >= a.y + a.h {
+            return;
+        }
+        let k = (y - a.y) * a.w + (x - a.x);
+        let t = amount[i].clamp(0.0, 1.0) * 0.8;
+        if t <= TRACE {
+            return;
+        }
+        // Patches are a tenth to a fifth of a stop; shading, brows and lips are more.
+        let band = f[k] - s[k];
+        let keep_edge = (-(band / 0.3).powi(2)).exp();
+        let gain = (-t * keep_edge * band).exp2();
+        for v in p.iter_mut() {
+            *v *= gain;
+        }
+    });
+}
+
 /// A retouch weaker than this changes nothing anyone could see (an AI Mask is rarely exactly
 /// zero anywhere).
 const TRACE: f32 = 2e-3;
@@ -665,6 +744,59 @@ pub fn whiten_teeth(img: &mut [f32], amount: &[f32]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A face 300 px wide: pores are a 2 px checker, patches a 48 px wave, and a dark
+    /// brow sits on the right.
+    fn skin_with_patches_pores_and_a_brow() -> (usize, usize, Vec<f32>) {
+        let (w, h) = (240, 120);
+        let mut img = vec![0f32; w * h * 3];
+        for y in 0..h {
+            for x in 0..w {
+                let pore = if (x + y) % 2 == 0 { 1.03 } else { 0.97 };
+                let patch = 1.0 + 0.12 * (x as f32 * std::f32::consts::TAU / 48.0).sin();
+                let v = if x < 190 { 0.5 * pore * patch } else { 0.08 };
+                img[(y * w + x) * 3..(y * w + x) * 3 + 3].copy_from_slice(&[v, v * 0.78, v * 0.65]);
+            }
+        }
+        (w, h, img)
+    }
+
+    #[test]
+    fn even_light_calms_patches_and_keeps_pores_and_edges() {
+        let (w, h, img) = skin_with_patches_pores_and_a_brow();
+        // Patches: the mean over each 2x2 pore cell along a row; pores: each pixel against it.
+        let split = |img: &[f32]| {
+            let (mut patch, mut pore) = (Vec::new(), Vec::new());
+            for x in (40..150).step_by(2) {
+                let at = |x: usize, y: usize| img[(y * w + x) * 3];
+                let cell = (at(x, 60) + at(x + 1, 60) + at(x, 61) + at(x + 1, 61)) / 4.0;
+                patch.push(cell);
+                pore.push((at(x, 60) / cell - 1.0).abs());
+            }
+            let m = patch.iter().sum::<f32>() / patch.len() as f32;
+            let spread =
+                patch.iter().map(|v| (v / m - 1.0).abs()).sum::<f32>() / patch.len() as f32;
+            (spread, pore.iter().sum::<f32>() / pore.len() as f32)
+        };
+        let (patch0, pore0) = split(&img);
+        let mut out = img.clone();
+        even_light(&mut out, w, h, &vec![1.0; w * h], 300.0);
+        let (patch1, pore1) = split(&out);
+        assert!(patch1 < patch0 * 0.6, "patches {patch0} -> {patch1}");
+        assert!(pore1 > pore0 * 0.9, "pores {pore0} -> {pore1}");
+        // The brow stays dark and the skin beside it stays skin: no glow at the edge.
+        assert!(
+            out[(60 * w + 200) * 3] < 0.1,
+            "brow {}",
+            out[(60 * w + 200) * 3]
+        );
+        // Colour is untouched: each pixel keeps its ratios.
+        let p = &out[(60 * w + 100) * 3..][..3];
+        assert!((p[1] / p[0] - 0.78).abs() < 1e-3 && (p[2] / p[0] - 0.65).abs() < 1e-3);
+        let mut same = img.clone();
+        even_light(&mut same, w, h, &vec![0.0; w * h], 300.0);
+        assert_eq!(same, img);
+    }
 
     #[test]
     fn skin_smoothing_evens_blotches_and_keeps_strong_edges() {

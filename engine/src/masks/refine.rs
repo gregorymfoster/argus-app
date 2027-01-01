@@ -241,10 +241,89 @@ pub fn refine(
     let mut q = guided_filter(&g, &p, rw, rh, r, 1e-3);
     q.par_iter_mut().for_each(|v| *v = v.clamp(0.0, 1.0));
     if (rw, rh) == (w, h) {
-        q
-    } else {
-        resize(&q, rw, rh, w, h)
+        return q;
     }
+    // Upsampled, the edge is as soft as a pixel at REFINE_EDGE: several pixels of a full-size
+    // export, a glow round hair and jaws. Snap it again at full size, only where it is soft.
+    let up = resize(&q, rw, rh, w, h);
+    let r = ((w as f32 / rw as f32).ceil() as usize * 3).max(2);
+    sharpen_edges(guide, &up, w, h, r)
+}
+
+fn smoothstep(lo: f32, hi: f32, v: f32) -> f32 {
+    let t = ((v - lo) / (hi - lo)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Local variance of the guide (0..1 units) at which [`sharpen_edges`] trusts it half: about
+/// the step between a face and a wall a stop darker, well above a dim room's noise.
+const EDGE_VARIANCE: f32 = 0.004;
+
+/// Side of the square tiles [`sharpen_edges`] works in.
+const TILE: usize = 128;
+
+/// A second guided filter pass of radius `r` over `mask`'s soft band only: the tiles holding
+/// a value between 0 and 1, each with a margin so no seam shows. Costs what the edge is long,
+/// not what the frame is big.
+fn sharpen_edges(guide: &[f32], mask: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
+    let (tx, ty) = (w.div_ceil(TILE), h.div_ceil(TILE));
+    let soft = |v: f32| v > 0.02 && v < 0.98;
+    let tiles: Vec<(usize, usize)> = (0..ty)
+        .flat_map(|j| (0..tx).map(move |i| (i, j)))
+        .collect::<Vec<_>>()
+        .into_par_iter()
+        .filter(|&(i, j)| {
+            (j * TILE..((j + 1) * TILE).min(h)).any(|y| {
+                mask[y * w + i * TILE..y * w + ((i + 1) * TILE).min(w)]
+                    .iter()
+                    .any(|&v| soft(v))
+            })
+        })
+        .collect();
+    let m = 3 * r;
+    let done: Vec<((usize, usize), Vec<f32>)> = tiles
+        .into_par_iter()
+        .map(|(i, j)| {
+            let (x0, y0) = ((i * TILE).saturating_sub(m), (j * TILE).saturating_sub(m));
+            let (x1, y1) = (((i + 1) * TILE + m).min(w), ((j + 1) * TILE + m).min(h));
+            let (cw, ch) = (x1 - x0, y1 - y0);
+            let cut = |src: &[f32]| -> Vec<f32> {
+                (y0..y1)
+                    .flat_map(|y| src[y * w + x0..y * w + x1].iter().copied())
+                    .collect()
+            };
+            let g = cut(guide);
+            // The soft mask only says which side a pixel is on; the guide says where the
+            // side changes. Snap, decide each pixel's side, then filter again so the edge is
+            // as soft as the guide's own: crisp on a sharp jaw, gradual on an out of focus
+            // shoulder, where a hard Mask edge would show as an outline.
+            // Only where the guide has an edge to snap to: on flat cloth or a shadow, where the
+            // Mask is unsure, deciding a side would draw a line that isn't in the picture.
+            let snapped = guided_filter(&g, &cut(mask), cw, ch, r, 1e-3);
+            let mean = box_blur(&g, cw, ch, r);
+            let sq = box_blur(&each(cw, [&g], |[v]| v * v), cw, ch, r);
+            let sided = each(cw, [&snapped, &mean, &sq], |[v, m, s]| {
+                let edge = ((s - m * m) / (s - m * m + EDGE_VARIANCE)).clamp(0.0, 1.0);
+                v + (smoothstep(0.35, 0.65, v) - v) * edge
+            });
+            let q = guided_filter(&g, &sided, cw, ch, r, 1e-3);
+            (
+                (i, j),
+                q.into_iter().map(|v| v.clamp(0.0, 1.0)).collect::<Vec<_>>(),
+            )
+        })
+        .collect();
+    let mut out = mask.to_vec();
+    for ((i, j), q) in done {
+        let (x0, y0) = ((i * TILE).saturating_sub(m), (j * TILE).saturating_sub(m));
+        let cw = (((i + 1) * TILE + m).min(w)) - x0;
+        for y in j * TILE..((j + 1) * TILE).min(h) {
+            for x in i * TILE..((i + 1) * TILE).min(w) {
+                out[y * w + x] = q[(y - y0) * cw + (x - x0)];
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -310,6 +389,105 @@ mod tests {
             .collect();
         let q = guided_filter(&guide, &p, w, h, 4, 1e-4);
         assert!(q[28] < 0.3 && q[36] > 0.7, "{} {}", q[28], q[36]);
+    }
+
+    /// What `refine` gave before [`sharpen_edges`]: the REFINE_EDGE result upsampled.
+    fn upsampled(
+        coarse: &[f32],
+        (cw, ch): (usize, usize),
+        guide: &[f32],
+        w: usize,
+        h: usize,
+    ) -> Vec<f32> {
+        let s = REFINE_EDGE as f32 / w.max(h) as f32;
+        let (rw, rh) = (
+            (w as f32 * s).round() as usize,
+            (h as f32 * s).round() as usize,
+        );
+        let p = resize(coarse, cw, ch, rw, rh);
+        let r = ((rw.max(rh) as f32 * 1.5 / 256.0).round() as usize).max(1);
+        let q = guided_filter(&resize(guide, w, h, rw, rh), &p, rw, rh, r, 1e-3);
+        let q: Vec<f32> = q.iter().map(|v| v.clamp(0.0, 1.0)).collect();
+        resize(&q, rw, rh, w, h)
+    }
+
+    /// Mean error within 20 px of the outline, new and before.
+    fn band_error(truth: &[f32], w: usize, h: usize) -> (f32, f32) {
+        let guide: Vec<f32> = truth.iter().map(|t| 0.25 + 0.5 * t).collect();
+        let (cw, ch) = (256, 16);
+        let coarse = resize(&box_blur(truth, w, h, 18), w, h, cw, ch);
+        let now = refine(&coarse, cw, ch, &guide, w, h, 1.5 / 256.0);
+        let before = upsampled(&coarse, (cw, ch), &guide, w, h);
+        let err = |m: &[f32]| {
+            let band = (0..w * h).filter(|i| ((i % w) as f32 - 4750.0).abs() < 20.0);
+            let (n, sum) = band.fold((0, 0.0), |(n, s), i| (n + 1, s + (m[i] - truth[i]).abs()));
+            sum / n as f32
+        };
+        assert!(
+            now[10] > 0.99 && now[w - 10] < 0.01,
+            "away from the outline nothing changes"
+        );
+        (err(&now), err(&before))
+    }
+
+    /// An outline that wiggles finer than a pixel at REFINE_EDGE, like hair against a wall,
+    /// at the size of Greg's A7R V files: upsampled alone it stayed several pixels soft.
+    #[test]
+    fn a_full_size_outline_follows_detail_finer_than_the_refine_size() {
+        let (w, h) = (9504usize, 600usize);
+        let edge = |y: usize| 4750.0 + 5.0 * (y as f32 / 3.0).sin();
+        let truth: Vec<f32> = (0..w * h)
+            .map(|i| {
+                if ((i % w) as f32) < edge(i / w) {
+                    1.0
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        let (now, before) = band_error(&truth, w, h);
+        assert!(
+            now < before * 0.35,
+            "band error {now} against {before} upsampled"
+        );
+    }
+
+    /// An out of focus edge stays as soft as it is: a crisp Mask on a blurred shoulder would
+    /// show as an outline, the thing Greg asked never to see (2027-01-01).
+    #[test]
+    fn a_soft_outline_stays_soft() {
+        let (w, h) = (9504usize, 200usize);
+        let truth: Vec<f32> = (0..w * h)
+            .map(|i| (((4750.0 - (i % w) as f32) / 24.0) + 0.5).clamp(0.0, 1.0))
+            .collect();
+        let (now, before) = band_error(&truth, w, h);
+        assert!(
+            now <= before * 1.1,
+            "band error {now} against {before} upsampled"
+        );
+    }
+
+    /// Where the Mask is unsure over something flat (a shadowed skirt on a dim floor), the
+    /// sharper pass leaves it unsure instead of flipping the patch to one side: on a real
+    /// photo (2027-01-01) a flip darkened a 400 px patch by a stop.
+    #[test]
+    fn an_unsure_mask_over_flat_ground_is_left_alone() {
+        let (w, h) = (9504usize, 300usize);
+        let guide: Vec<f32> = (0..w * h)
+            .map(|i| 0.3 + (i * 7919 % 100) as f32 / 2000.0)
+            .collect();
+        let (cw, ch) = (256, 8);
+        let coarse: Vec<f32> = (0..cw * ch)
+            .map(|i| 0.5 + 0.15 * ((i % cw) as f32 / cw as f32 - 0.5))
+            .collect();
+        let now = refine(&coarse, cw, ch, &guide, w, h, 1.5 / 256.0);
+        let before = upsampled(&coarse, (cw, ch), &guide, w, h);
+        let worst = now
+            .iter()
+            .zip(&before)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f32::max);
+        assert!(worst < 0.05, "moved by {worst}");
     }
 
     #[test]

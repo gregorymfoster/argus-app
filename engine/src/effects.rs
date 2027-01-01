@@ -30,6 +30,7 @@ const PRE_CROP: &[&str] = &[
     "clarity",
     "dehaze",
     "halation",
+    "glow",
     "sharpen",
     "noise",
     "colorNoise",
@@ -37,6 +38,7 @@ const PRE_CROP: &[&str] = &[
     "defringePurple",
     "defringeGreen",
     "distortion",
+    "upright",
     "lensVignette",
 ];
 
@@ -134,10 +136,13 @@ pub fn apply(img: &mut Vec<f32>, w: usize, h: usize, a: &Adjust, scale: f32) {
         dehaze_image(img, w, h, (dehaze / 100.0) as f32);
     }
     crisp(img, w, h, a, scale);
+    crate::glow::apply(img, w, h, part(a, "glow"));
     let glow = part(a, "halation");
     if glow > 0.0 {
         halation(img, w, h, glow);
     }
+    // Last, so the light, Masks and effects above move with the frame.
+    crate::upright::apply(img, w, h, a.more(crate::upright::SLIDER));
 }
 
 /// Clarity, Texture and sharpening. They only change how light a pixel is, so one follows

@@ -23,6 +23,9 @@ export interface Settings {
   naming: Naming;
   format: Format;
   quality: number;
+  /** Lightroom's "Limit File Size To", JPEG only: each file as good as fits under this many
+   *  megabytes, in place of `quality`. 0 is off. */
+  maxMb: number;
   size: Size;
   sharpen: Sharpen;
   reveal: boolean;
@@ -48,21 +51,24 @@ export interface Preset {
   set: Partial<Settings>;
 }
 
+/** The engine's default too (engine/src/tools/exports.rs). */
+export const DEFAULT_MB = 15;
+
 export const BUILT_IN: Preset[] = [
-  // Measured on Greg's A7R V frames (2026-11-02, docs/export.md): past quality 85 the file
-  // grows fast for little visible gain, and a full 61 MP frame at 85 is still only ~6 MB.
-  { id: 'recommended', label: 'Recommended · JPEG 85', set: { format: 'jpeg', size: 'full', quality: 85, sharpen: 'off', colorSpace: 'srgb' } },
-  { id: 'full', label: 'Best quality · JPEG 92', set: { format: 'jpeg', size: 'full', quality: 92 } },
-  { id: 'web', label: 'Web · 2048 px', set: { format: 'jpeg', size: '2048', quality: 85 } },
-  { id: 'social', label: 'Instagram · 1080 short edge', set: { format: 'jpeg', size: 'short-1080', quality: 85, sharpen: 'standard' } },
+  // Greg, 2027-01-01: "targeting 10-15mb while keeping quality and size as good as possible".
+  { id: 'recommended', label: 'Recommended · under 15 MB', set: { format: 'jpeg', size: 'full', maxMb: DEFAULT_MB, sharpen: 'off', colorSpace: 'srgb' } },
+  // Past quality 85 the file grows fast for little visible gain (docs/export.md).
+  { id: 'small', label: 'Smaller files · JPEG 85', set: { format: 'jpeg', size: 'full', maxMb: 0, quality: 85, sharpen: 'off', colorSpace: 'srgb' } },
+  { id: 'web', label: 'Web · 2048 px', set: { format: 'jpeg', size: '2048', maxMb: 0, quality: 85 } },
+  { id: 'social', label: 'Instagram · 1080 short edge', set: { format: 'jpeg', size: 'short-1080', maxMb: 0, quality: 85, sharpen: 'standard' } },
   { id: 'phone', label: 'Phone · HEIC 12 MP', set: { format: 'heic', size: 'mp-12', quality: 85, sharpen: 'low' } },
   { id: 'print', label: 'Print · TIFF', set: { format: 'tiff', size: 'full' } },
   { id: 'lightroom', label: 'To Lightroom · RAW + XMP', set: { format: 'original' } },
 ];
 // What a preset carries: file settings, never where the files go.
-export const PRESET_KEYS: (keyof Settings)[] = ['format', 'size', 'quality', 'naming', 'sharpen', 'colorSpace'];
+export const PRESET_KEYS: (keyof Settings)[] = ['format', 'size', 'quality', 'maxMb', 'naming', 'sharpen', 'colorSpace'];
 
-const DEFAULTS: Settings = { folder: '~/Pictures/Argus/Exports', shootFolder: true, naming: 'shoot', format: 'jpeg', quality: 85, size: 'full', sharpen: 'off', reveal: false, removeLocation: true, customEdge: 6000, colorSpace: 'srgb', watermark: { on: false, text: '©', corner: 'bottom_right', size: 3, opacity: 0.6 }, addToPhotos: false, toGoogle: false };
+const DEFAULTS: Settings = { folder: '~/Pictures/Argus/Exports', shootFolder: true, naming: 'shoot', format: 'jpeg', quality: 85, maxMb: DEFAULT_MB, size: 'full', sharpen: 'off', reveal: false, removeLocation: true, customEdge: 6000, colorSpace: 'srgb', watermark: { on: false, text: '©', corner: 'bottom_right', size: 3, opacity: 0.6 }, addToPhotos: false, toGoogle: false };
 export const KEY = 'argus-export';
 export const PRESETS_KEY = 'argus-export-presets';
 
@@ -85,8 +91,13 @@ export function write(key: string, v: unknown) {
 
 export const load = (): Settings => {
   const saved = read<Partial<Settings>>(KEY, {});
-  return { ...DEFAULTS, ...saved, watermark: { ...DEFAULTS.watermark, ...saved.watermark } };
+  // Saved before the limit existed: the old default (JPEG 85, full size) takes the new one, and
+  // settings the person chose stay as they were.
+  const chosen = saved.format !== undefined && !(saved.format === 'jpeg' && saved.size === 'full' && saved.quality === 85);
+  return { ...DEFAULTS, ...(chosen ? { maxMb: 0 } : {}), ...saved, watermark: { ...DEFAULTS.watermark, ...saved.watermark } };
 };
+/** A limit only means something for a JPEG. */
+export const limited = (s: Partial<Pick<Settings, 'format' | 'maxMb'>>) => s.format === 'jpeg' && Boolean(s.maxMb);
 
 // Keep changes while going back and forth between Edit and Export. Never
 // inherit a previous Shoot's delivery apps, watermark or Original preset.
@@ -113,13 +124,14 @@ export const exportPlace = (): ExportPlace => {
   return { folder: s.folder, shootFolder: s.shootFolder, reveal: s.reveal, addToPhotos: s.addToPhotos, toGoogle: s.toGoogle };
 };
 export const setExportPlace = (patch: Partial<ExportPlace>) => write(KEY, { ...load(), ...patch });
-/** Your own presets, saved from the Export dialog. */
+/** Your own presets, saved from the Export dialog. One saved before the file-size limit has none. */
+export const savedPresets = () => read<Preset[]>(PRESETS_KEY, []).map((p) => ({ ...p, set: { maxMb: 0, ...p.set } }));
 export const savedExportPresets = (): { id: string; label: string; summary: string }[] =>
-  read<Preset[]>(PRESETS_KEY, []).map((p) => ({ id: p.id, label: p.label, summary: summary(p.set) }));
+  savedPresets().map((p) => ({ id: p.id, label: p.label, summary: summary(p.set) }));
 export const deleteExportPreset = (id: string) => write(PRESETS_KEY, read<Preset[]>(PRESETS_KEY, []).filter((p) => p.id !== id));
 
 export function summary(s: Partial<Settings>): string {
-  const format = s.format === 'tiff' ? 'TIFF' : s.format === 'original' ? 'Original' : `${s.format === 'heic' ? 'HEIC' : 'JPEG'}${s.quality ? ` ${s.quality}` : ''}`;
+  const format = s.format === 'tiff' ? 'TIFF' : s.format === 'original' ? 'Original' : `${s.format === 'heic' ? 'HEIC' : 'JPEG'}${limited(s) ? ` under ${s.maxMb} MB` : s.quality ? ` ${s.quality}` : ''}`;
   const size = !s.size || s.size === 'full' ? 'full size' : sizeLabel(s.size);
   const sharp = s.sharpen && s.sharpen !== 'off' ? ` · sharpen ${s.sharpen}` : '';
   const p3 = s.colorSpace === 'display_p3' ? ' · P3' : '';
@@ -169,17 +181,19 @@ function outPixels(size: Size, [w, h]: [number, number]): [number, number] {
 /** Bytes per pixel the last real export of this format and quality came out at, so
  *  estimates match this person's Photos after one export. */
 const LEARNED_KEY = 'argus-export-bpp';
-const learnedKey = (s: Pick<Settings, 'format' | 'quality'>) => (s.format === 'jpeg' || s.format === 'heic' ? `${s.format}-${s.quality}` : s.format);
+type Weight = Pick<Settings, 'format' | 'quality' | 'maxMb'>;
+const learnedKey = (s: Weight) => (limited(s) ? `jpeg-under-${s.maxMb}` : s.format === 'jpeg' || s.format === 'heic' ? `${s.format}-${s.quality}` : s.format);
 /** Rough size and time for one Photo, before anything has run. */
-export function estimate(s: Pick<Settings, 'format' | 'quality' | 'size'>, pixels: [number, number]): { bytes: number | null; secs: number; out: [number, number] } {
+export function estimate(s: Weight & Pick<Settings, 'size'>, pixels: [number, number]): { bytes: number | null; secs: number; out: [number, number] } {
   const out = outPixels(s.size, pixels);
   const px = out[0] * out[1];
   const secs = 0.35 + (px / 1e6) * 0.02 + (s.format === 'heic' ? 0.4 : 0);
   if (s.format === 'original') return { bytes: null, secs: 0.3, out: pixels };
   const learned = read<Record<string, number>>(LEARNED_KEY, {})[learnedKey(s)];
-  if (learned) return { bytes: px * learned, secs, out };
+  const most = limited(s) ? s.maxMb * 1e6 : Infinity;
+  if (learned) return { bytes: Math.min(most, px * learned), secs, out };
   if (s.format === 'tiff') return { bytes: px * 3, secs: secs + 0.3, out };
-  const jpeg = px * jpegBpp(s.quality);
+  const jpeg = Math.min(most, px * jpegBpp(limited(s) ? 100 : s.quality));
   return { bytes: s.format === 'heic' ? jpeg * 0.6 : jpeg, secs, out };
 }
 /** Bytes per pixel of Argus JPEGs by quality, measured on A7R V frames (docs/export.md). */
@@ -206,7 +220,7 @@ export function exportArgs(s: Settings, photoId: number, n: number, total: numbe
           shoot_folder: s.shootFolder,
           format: s.format,
           naming: s.naming,
-          ...(s.format === 'jpeg' || s.format === 'heic' ? { quality: s.quality } : {}),
+          ...(limited(s) ? { max_mb: s.maxMb } : s.format === 'jpeg' || s.format === 'heic' ? { quality: s.quality } : {}),
           ...(s.format === 'original' ? {} : sizeArgs(s.size)),
           ...(s.format !== 'original' && s.sharpen !== 'off' ? { sharpen: s.sharpen } : {}),
           ...(s.format !== 'original' && !s.removeLocation ? { keep_location: true } : {}),

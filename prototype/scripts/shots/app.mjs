@@ -156,6 +156,16 @@ await check('smoke-modes', async () => {
   await loc.click();
   const est = () => p.getByTestId('export-estimate').textContent();
   const full = await est();
+  // A limit stands in for Quality, as Lightroom's Limit File Size To (Greg 2027-01-01).
+  const quality = p.getByRole('slider', { name: 'Quality' });
+  if (!full?.includes('15 MB') || (await quality.count())) throw new Error(`Export should start at full size under 15 MB: ${full}`);
+  await p.getByTestId('export-max-mb').fill('8');
+  await settled(p, 100, async () => {
+    if (!(await est())?.includes('about 8 MB')) throw new Error(`The file-size limit did not reach the Estimate: ${await est()}`);
+  });
+  await p.locator('.ex-form').screenshot({ path: `${out}05j-export-file-size.png` });
+  await p.getByTestId('export-limit-size').click();
+  await quality.waitFor();
   await p.getByRole('combobox', { name: 'Size' }).click();
   await p.getByRole('option', { name: /7680/ }).click();
   await settled(p, 100, async () => {

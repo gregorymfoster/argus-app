@@ -737,12 +737,16 @@ pub struct Finish {
     pub hsl: Option<HslBands>,
     /// Point curves, Point Color, Color Grading and the Calibration shadow tint.
     pub color: Option<crate::color::Color>,
+    /// Keep skin tone: how far skin keeps its own colour under the grade (0..1), and the
+    /// camera matrix as shot, before white balance and calibration.
+    pub keep_skin: Option<(f32, [[f32; 3]; 3])>,
 }
 
 impl Finish {
     /// `adjust` is the Recipe's global settings (see [`crate::recipe::Recipe::render_adjust`]).
     pub fn new(matrix: [[f32; 3]; 3], look: &Look, adjust: &crate::recipe::Adjust) -> Self {
         let f = |v: f64| (v / 100.0) as f32;
+        let own = matrix;
         let gains = wb_gains(f(adjust.temp), f(adjust.tint));
         let matrix = match crate::color::calibration_matrix(&adjust.calibration) {
             Some(c) => mul33(&c, &matrix),
@@ -770,6 +774,8 @@ impl Finish {
             vibrance: f(adjust.vibrance),
             hsl: HslBands::from_recipe(&adjust.hsl),
             color: crate::color::Color::new(adjust),
+            keep_skin: (adjust.more("keepSkin") > 0.0)
+                .then(|| (f(adjust.more("keepSkin")).min(1.0), own)),
         }
     }
 
@@ -814,8 +820,41 @@ impl Finish {
         if let Some(c) = &self.color {
             t = c.grade(t);
         }
+        if let Some((k, own)) = &self.keep_skin {
+            // The same pixel with the Look, tone and saturation but none of the colour
+            // moves: no white balance change, calibration, mixer, curves colour or grading.
+            let mut o = [0, 1, 2].map(|i| q(own[i][0] * r + own[i][1] * g + own[i][2] * b));
+            if self.vibrance != 0.0 {
+                o = vibrance(o, self.vibrance);
+            }
+            if self.saturation != 1.0 {
+                o = saturate(o, self.saturation);
+            }
+            t = keep_skin(t, o, *k);
+        }
         t
     }
+}
+
+/// Keep skin tone on one pixel: `graded` takes back some of the hue and saturation of
+/// `own`, the same pixel as shot, by `k` (0..1) times how much `own` looks like skin. Its
+/// lightness stays the grade's. A colour range, like Lightroom's Color mixer on orange, so
+/// there is no Mask edge to see; walls of skin's colour move too, as they would there.
+pub fn keep_skin(graded: [f32; 3], own: [f32; 3], k: f32) -> [f32; 3] {
+    let (ho, so, _) = rgb_to_hsl(own);
+    // Skin is orange: 12..48 degrees, with 8 degrees of fade each side, and neither grey
+    // nor neon.
+    let band = |h: f32| ((h - 4.0) / 8.0).clamp(0.0, 1.0) * ((56.0 - h) / 8.0).clamp(0.0, 1.0);
+    let sat = ((so - 0.08) / 0.1).clamp(0.0, 1.0) * ((0.9 - so) / 0.15).clamp(0.0, 1.0);
+    let w = k * band(ho) * sat;
+    if w <= 0.0 {
+        return graded;
+    }
+    let (ht, st, lt) = rgb_to_hsl(graded);
+    let dh = ((ho - ht + 540.0).rem_euclid(360.0)) - 180.0;
+    // A grey from the grade has no hue of its own to keep.
+    let h = if st < 1e-4 { ho } else { ht + dh * w };
+    hsl_to_rgb(h, st + (so - st) * w, lt)
 }
 
 /// The RGB primaries a render comes out in. Everything in Argus is sRGB except a Display P3
@@ -1291,5 +1330,49 @@ mod tests {
             let l = i as f32 / (LUT_SIZE - 1) as f32;
             assert!((srgb_decode(lut[i]) - l).abs() < 1e-4);
         }
+    }
+}
+
+#[cfg(test)]
+mod keep_skin_tests {
+    use super::*;
+    use crate::recipe::Adjust;
+
+    const EYE: [[f32; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+
+    fn finish(temp: f64, keep: f64) -> Finish {
+        let mut a = Adjust {
+            temp,
+            ..Default::default()
+        };
+        a.other.insert("keepSkin".into(), keep.into());
+        Finish::new(EYE, &Look::DEFAULT, &a)
+    }
+
+    /// Austin Rupp's dusk look, 2027-01-01: the whole frame pushed to blue, skin held warm.
+    #[test]
+    fn skin_keeps_its_own_hue_under_a_blue_grade_and_the_sky_does_not() {
+        let skin = [0.45, 0.25, 0.16];
+        let (ho, so, _) = rgb_to_hsl(finish(0.0, 0.0).px(skin));
+        let (hg, sg, _) = rgb_to_hsl(finish(-70.0, 0.0).px(skin));
+        let kept = finish(-70.0, 100.0).px(skin);
+        let (hk, sk, _) = rgb_to_hsl(kept);
+        assert!(
+            (so - sg).abs() > 0.1,
+            "the grade drains skin: {so} to {sg}, hue {ho} to {hg}"
+        );
+        assert!(
+            (hk - ho).abs() < 1.0 && (sk - so).abs() < 0.02,
+            "{ho}/{so} kept as {hk}/{sk}"
+        );
+        // Lightness stays the grade's.
+        let l = |p: [f32; 3]| rgb_to_hsl(p).2;
+        assert!((l(kept) - l(finish(-70.0, 0.0).px(skin))).abs() < 0.01);
+
+        let sky = [0.18, 0.3, 0.55];
+        assert_eq!(finish(-70.0, 100.0).px(sky), finish(-70.0, 0.0).px(sky));
+        let grey = [0.3, 0.3, 0.3];
+        assert_eq!(finish(-70.0, 100.0).px(grey), finish(-70.0, 0.0).px(grey));
+        assert!(finish(-70.0, 0.0).keep_skin.is_none());
     }
 }

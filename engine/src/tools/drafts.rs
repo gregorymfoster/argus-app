@@ -6,7 +6,7 @@ use super::*;
 use crate::board::{self, Cell};
 use crate::edit_check::{self, FaceBox, Finding, Kind, Layer, Pair};
 use crate::geometry::{to_original, to_visible};
-use crate::library::DraftStart;
+use crate::library::{DraftStart, Plan};
 use crate::RgbImage;
 
 pub(super) fn specs() -> Vec<ToolSpec> {
@@ -39,7 +39,9 @@ pub(super) fn specs() -> Vec<ToolSpec> {
                     "spots": { "type": "array", "description": "Spots to add, or change by id: a circle (x, y, r) or a stroke (dots), mode heal, clone or remove", "items": { "type": "object" } },
                     "remove": { "type": "array", "items": { "type": "string" }, "description": "Ids of local adjustments and Spots to take out" },
                     "recipe": { "type": "object", "description": "A whole Recipe instead of from" },
-                    "note": { "type": "string", "description": "Shown to the person: the idea, then up to three short lines" } } } } } }),
+                    "note": { "type": "string", "description": "Shown to the person: the idea, then up to three short lines" },
+                    "plan": plan_schema(),
+                    "plans": { "type": "object", "description": "A plan per Photo, as plan, keyed by photo id: heroes get their own, the rest take plan" } } } } } }),
             read_only: false,
         },
         ToolSpec {
@@ -87,11 +89,10 @@ pub(super) fn specs() -> Vec<ToolSpec> {
 
 const SAVE_DRAFT_DOC: &str = "Keep a named edit beside a Photo, its saved edit unchanged: sliders, Masks and Spots, many Photos in one call. \
 The same name again refines it. \
-e.g. {\"drafts\": [{\"photo_ids\": [7, 9], \"name\": \"Editorial\", \"set\": {\"contrast\": 12}, \"local\": [{\"id\": \"face\", \"mask\": {\"kind\": \"faces\"}, \"adjust\": {\"exposure\": 0.3}}]}]}, \
-then {\"photo_ids\": [9], \"name\": \"Editorial\", \"set\": {\"local.face.exposure\": 0.15}}.";
+e.g. {\"drafts\": [{\"photo_ids\": [7, 9], \"name\": \"Lamp\", \"set\": {\"exposure\": -0.4}, \"plan\": {\"leads\": \"her face\", \"light_from\": \"lamp, left\", \"quiet\": [\"white wall\"], \"feel\": \"close\"}}]}.";
 
 const INSPECT_DOC: &str = "See what an edit did to a Photo: a board (before and after, faces at 100%, each new Spot, each suspicious place), \
-findings (Mask seams, halos, smoothed skin, lifted noise, new clipping; each with its panel and local_id), and light, color and detail_kept (0..1) per face and local adjustment. \
+findings (cut_out: someone lit apart from the room, Mask seams, halos, smoothed skin, lifted noise, new clipping; each with its panel and local_id), and light, color and detail_kept (0..1) per face and local adjustment. \
 Findings are places to look, not verdicts. None can still mean a wrong Mask, so read the board.";
 
 #[derive(Deserialize)]
@@ -119,6 +120,28 @@ struct DraftEdit {
     remove: Vec<String>,
     recipe: Option<Value>,
     note: Option<String>,
+    plan: Option<Plan>,
+    #[serde(default)]
+    plans: BTreeMap<String, Plan>,
+}
+
+impl DraftEdit {
+    /// The plan for one of its Photos: its own, else the shared one.
+    fn plan_for(&self, id: PhotoId) -> Option<&Plan> {
+        self.plans.get(&id.to_string()).or(self.plan.as_ref())
+    }
+}
+
+fn plan_schema() -> Value {
+    json!({ "type": "object", "required": ["leads", "light_from", "quiet", "feel"], "additionalProperties": false,
+        "description": "Decided before any slider, from the Photo and read_light",
+        "properties": {
+            "leads": { "type": "string", "description": "What the eye lands on first" },
+            "light_from": { "type": "string" },
+            "quiet": { "type": "array", "items": { "type": "string" }, "description": "What must go quiet; \"nothing\" is an answer" },
+            "feel": { "type": "string" },
+            "middle": { "type": "number", "description": "Frame's middle lightness to aim for, L* 5-80" },
+            "reference": { "type": "string" } } })
 }
 
 #[derive(Deserialize)]
@@ -274,6 +297,15 @@ impl Tools {
         let yours = crate::presets::yours(lib)?;
         let mut ready = Vec::new();
         for d in &a.drafts {
+            if let Some(k) = d
+                .plans
+                .keys()
+                .find(|k| !d.photo_ids.iter().any(|id| id.to_string() == **k))
+            {
+                return Err(Error(format!(
+                    "plans has {k:?}, which isn't one of this Draft's photo_ids"
+                )));
+            }
             settings::read_heads(lib, &d.photo_ids, &d.set);
             for &id in &d.photo_ids {
                 ready.push((id, d, self.work_out(lib, id, d, &yours)));
@@ -285,7 +317,7 @@ impl Tools {
         lib.atomic(|lib| {
             for (id, d, draft) in ready {
                 let saved = draft.and_then(|(start, r, note)| {
-                    lib.save_draft(id, &d.name, &r, &start, &note)?;
+                    lib.save_draft(id, &d.name, &r, &start, &note, d.plan_for(id))?;
                     Ok(json!({ "name": d.name.trim(), "local": locals(&r), "spots": r.spots.len() }))
                 });
                 match saved {
@@ -413,7 +445,7 @@ fn locals(r: &Recipe) -> Value {
 }
 
 /// The Recipe an edit's name stands for, its Look folded in.
-fn edit_named(lib: &Library, photo: &Photo, name: &str) -> Result<Recipe> {
+pub(super) fn edit_named(lib: &Library, photo: &Photo, name: &str) -> Result<Recipe> {
     let own = match name.trim() {
         "version 0" => lib.draft_start(photo.id, "original")?.recipe,
         v if v
@@ -434,7 +466,7 @@ fn edit_named(lib: &Library, photo: &Photo, name: &str) -> Result<Recipe> {
 
 /// The faces of a Photo on its visible image, left to right as `analyze_photo` numbers them.
 /// Ones the crop leaves out are missing.
-fn faces_on(lib: &Library, photo: &Photo, r: &Recipe) -> Result<Vec<FaceBox>> {
+pub(super) fn faces_on(lib: &Library, photo: &Photo, r: &Recipe) -> Result<Vec<FaceBox>> {
     use crate::analyzers::{faces, facts};
     let matrix = to_original(photo.width, photo.height, &r.crop);
     let boxes = faces::read(&facts(lib, photo, &["faces"])?["faces"]);
@@ -840,7 +872,12 @@ fn inspect_many(lib: &Library, ids: &[PhotoId], name: &str, other: &str) -> Resu
             f.as_object_mut().map(|f| f.remove("panel"));
         }
         let mut row = json!({ "photo_id": id, "findings": findings });
-        for key in ["simulated_blur", "local_with_no_area"] {
+        for key in [
+            "simulated_blur",
+            "local_with_no_area",
+            "plan_check",
+            "light_notes",
+        ] {
             if !seen.info[key].is_null() {
                 row[key] = seen.info[key].clone();
             }
@@ -939,9 +976,17 @@ fn inspect(lib: &Library, id: PhotoId, name: &str, other: &str) -> Result<Inspec
         board::shrink(&img_a, edit_check::EDGE),
         board::shrink(&img_b, edit_check::EDGE),
     );
-    let layers = layers_on(lib, &photo, &after, &small_a)?;
+    let (layers, people) = layers_on(lib, &photo, &after, &small_a)?;
     let pair = Pair::new(&small_b, &small_a)?;
     let mut findings = pair.findings(&layers, 2);
+    if people.iter().any(|p| *p > 0.5) {
+        let plain = draw(&Recipe {
+            local: Vec::new(),
+            ..after.clone()
+        })?;
+        let plain = board::shrink(&plain.0, edit_check::EDGE);
+        findings.extend(edit_check::cut_outs(&plain, &small_a, &people, &layers));
+    }
     let long = img_a.width.max(img_a.height) as f64;
     // Close ups worth showing: every kind of finding, the biggest faces, more findings.
     let mut panels: Vec<(CloseUp, String)> = Vec::new();
@@ -997,7 +1042,11 @@ fn inspect(lib: &Library, id: PhotoId, name: &str, other: &str) -> Result<Inspec
     }
     let most = PANELS + spot_rows.len();
     let mut shown: Vec<Kind> = Vec::new();
-    findings.sort_by_key(|f| !matches!(f.kind, Kind::Seam | Kind::Halo | Kind::LostTexture));
+    findings.sort_by_key(|f| match f.kind {
+        Kind::CutOut => 0,
+        Kind::Seam | Kind::Halo | Kind::LostTexture => 1,
+        _ => 2,
+    });
     for repeat in [false, true] {
         for f in &findings {
             if shown.contains(&f.kind) != repeat {
@@ -1067,6 +1116,17 @@ fn inspect(lib: &Library, id: PhotoId, name: &str, other: &str) -> Result<Inspec
         "light": crate::signals::light(&small_a).line(), "light_before": crate::signals::light(&small_b).line(),
         "denoise": denoise,
     });
+    // What the light does now, and where it departs from the Draft's plan.
+    let reading = crate::light_read::read(&small_a, &faces);
+    if let Some(plan) = lib.draft(photo.id, name).ok().and_then(|d| d.plan) {
+        let check = super::reading::plan_check(&plan, &reading);
+        if !check.is_empty() {
+            info["plan_check"] = json!(check);
+        }
+    }
+    if !reading.notes.is_empty() {
+        info["light_notes"] = json!(reading.notes);
+    }
     if !empty.is_empty() {
         info["local_with_no_area"] = json!(empty);
     }
@@ -1090,8 +1150,14 @@ fn inspect(lib: &Library, id: PhotoId, name: &str, other: &str) -> Result<Inspec
     })
 }
 
-/// Each active local adjustment's weight on the visible frame, the size of `frame`.
-fn layers_on(lib: &Library, photo: &Photo, r: &Recipe, frame: &RgbImage) -> Result<Vec<Layer>> {
+/// Each active local adjustment's weight on the visible frame, the size of `frame`, and how
+/// much of a person is where (empty without local adjustments).
+fn layers_on(
+    lib: &Library,
+    photo: &Photo,
+    r: &Recipe,
+    frame: &RgbImage,
+) -> Result<(Vec<Layer>, Vec<f32>)> {
     let active: Vec<&Local> = r
         .local
         .iter()
@@ -1103,7 +1169,7 @@ fn layers_on(lib: &Library, photo: &Photo, r: &Recipe, frame: &RgbImage) -> Resu
         })
         .collect();
     if active.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Default::default());
     }
     // Masks are drawn on the whole frame before any local adjustment, then cropped.
     let whole = Recipe {
@@ -1112,13 +1178,27 @@ fn layers_on(lib: &Library, photo: &Photo, r: &Recipe, frame: &RgbImage) -> Resu
         ..r.clone()
     };
     let img = render::render_in(lib, photo, &whole, Some(1024))?;
-    let masks: Vec<&Mask> = active.iter().map(|l| &l.mask).collect();
-    let planes = weights(lib, photo, &img, &masks)?;
+    let subject = Mask::new(Shape::Subject);
+    let masks: Vec<&Mask> = active.iter().map(|l| &l.mask).chain([&subject]).collect();
+    let mut planes = weights(lib, photo, &img, &masks)?;
     let [a, b, c, d, tx, ty] = to_original(photo.width, photo.height, &r.crop);
     let (w, h) = (frame.width, frame.height);
-    Ok(active
+    let on_frame = |plane: &[f32]| -> Vec<f32> {
+        (0..w * h)
+            .into_par_iter()
+            .map(|i| {
+                let u = ((i % w) as f64 + 0.5) / w as f64;
+                let v = ((i / w) as f64 + 0.5) / h as f64;
+                let x = ((a * u + c * v + tx) * img.width as f64) as usize;
+                let y = ((b * u + d * v + ty) * img.height as f64) as usize;
+                plane[y.min(img.height - 1) * img.width + x.min(img.width - 1)]
+            })
+            .collect()
+    };
+    let people = on_frame(&planes.pop().unwrap_or_default());
+    let layers = active
         .into_iter()
-        .zip(planes)
+        .zip(&planes)
         .map(|(l, plane)| Layer {
             id: l.id.clone(),
             name: if l.name.is_empty() {
@@ -1126,16 +1206,8 @@ fn layers_on(lib: &Library, photo: &Photo, r: &Recipe, frame: &RgbImage) -> Resu
             } else {
                 l.name.clone()
             },
-            plane: (0..w * h)
-                .into_par_iter()
-                .map(|i| {
-                    let u = ((i % w) as f64 + 0.5) / w as f64;
-                    let v = ((i / w) as f64 + 0.5) / h as f64;
-                    let x = ((a * u + c * v + tx) * img.width as f64) as usize;
-                    let y = ((b * u + d * v + ty) * img.height as f64) as usize;
-                    plane[y.min(img.height - 1) * img.width + x.min(img.width - 1)]
-                })
-                .collect(),
+            plane: on_frame(plane),
         })
-        .collect())
+        .collect();
+    Ok((layers, people))
 }

@@ -6,7 +6,7 @@
 // with handles on the photo (MaskHandles), a Color range by picking colours on it.
 
 import { useEffect, useState } from 'react';
-import { Brush, MousePointerClick, TextCursorInput, Circle, Cloud, Eye, Mountain, PersonStanding, Pipette, Rows3, SquaresIntersect, SquaresSubtract, SquaresUnite, SunMedium, Users, Wind, X } from 'lucide-react';
+import { Binoculars, Brush, MousePointerClick, TextCursorInput, Circle, Cloud, Eye, Mountain, PersonStanding, Pipette, Rows3, SquaresIntersect, SquaresSubtract, SquaresUnite, SunMedium, Users, Wind, X } from 'lucide-react';
 import type { LocalAdjust, MaskComponent, MaskEdge, MaskOp, MaskRef, NumKey, PersonPart, Photo, Recipe } from '../domain/types';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/menu';
 import type { Picked } from './EditSections';
@@ -45,6 +45,7 @@ const DEEP_EXTRA: Def[] = [
 const PEOPLE_EXTRA: Def[] = [
   { key: 'skin', label: 'Skin smooth', min: 0, max: 100 },
   { key: 'evenTone', label: 'Even tone', min: 0, max: 100 },
+  { key: 'evenLight', label: 'Even light', min: 0, max: 100 },
   { key: 'eyes', label: 'Eyes', min: 0, max: 100 },
   { key: 'teeth', label: 'Teeth', min: 0, max: 100 },
 ];
@@ -58,7 +59,7 @@ const PARTS: { part: PersonPart; label: string; short: string }[] = [
   { part: 'whole', label: 'Whole person', short: 'Person' },
 ];
 
-type Kind = 'subject' | 'sky' | 'background' | 'people' | 'linear' | 'radial' | 'hair' | 'luminance' | 'color';
+type Kind = 'subject' | 'sky' | 'background' | 'people' | 'linear' | 'radial' | 'hair' | 'luminance' | 'color' | 'depth';
 const CREATE: { kind: Kind | 'brush'; label: string; icon: typeof Users; title?: string }[] = [
   { kind: 'subject', label: 'Subject', icon: PersonStanding },
   { kind: 'sky', label: 'Sky', icon: Cloud },
@@ -70,17 +71,18 @@ const CREATE: { kind: Kind | 'brush'; label: string; icon: typeof Users; title?:
   { kind: 'radial', label: 'Radial', icon: Circle },
   { kind: 'color', label: 'Color', icon: Pipette, title: 'Color range: pick a colour on the photo' },
   { kind: 'luminance', label: 'Luminance', icon: SunMedium, title: 'Luminance range: a band of tones' },
+  { kind: 'depth', label: 'Depth', icon: Binoculars, title: 'Depth range: near or far things, for depth and haze' },
 ];
 
 /** What Add, Subtract and Intersect offer: the kinds that need no setup of their own. */
-type PartKind = 'subject' | 'sky' | 'background' | 'linear' | 'radial' | 'color' | 'luminance';
-const PART_KINDS: PartKind[] = ['subject', 'sky', 'background', 'linear', 'radial', 'color', 'luminance'];
+type PartKind = 'subject' | 'sky' | 'background' | 'linear' | 'radial' | 'color' | 'luminance' | 'depth';
+const PART_KINDS: PartKind[] = ['subject', 'sky', 'background', 'linear', 'radial', 'color', 'luminance', 'depth'];
 const OPS: { op: MaskOp; label: string; icon: typeof Users }[] = [
   { op: 'add', label: 'Add', icon: SquaresUnite },
   { op: 'subtract', label: 'Subtract', icon: SquaresSubtract },
   { op: 'intersect', label: 'Intersect', icon: SquaresIntersect },
 ];
-const KIND_LABEL: Record<string, string> = { select: 'Selection', words: 'Words', subject: 'Subject', sky: 'Sky', background: 'Background', linear: 'Linear', radial: 'Radial', color: 'Color range', luminance: 'Luminance range', hair: 'Hair', faces: 'Faces', skin: 'Skin', person: 'People', brush: 'Brush', gradient: 'Gradient' };
+const KIND_LABEL: Record<string, string> = { select: 'Selection', words: 'Words', subject: 'Subject', sky: 'Sky', background: 'Background', linear: 'Linear', radial: 'Radial', color: 'Color range', luminance: 'Luminance range', depth: 'Depth range', hair: 'Hair', faces: 'Faces', skin: 'Skin', person: 'People', brush: 'Brush', gradient: 'Gradient' };
 
 /** A fresh Mask of `kind` with Lightroom-like defaults; a Color range starts at `at`. */
 function shapeOf(kind: PartKind, at?: { x: number; y: number }): MaskRef {
@@ -91,6 +93,9 @@ function shapeOf(kind: PartKind, at?: { x: number; y: number }): MaskRef {
       return { kind, x: 0.5, y: 0.45, rx: 0.22, ry: 0.3, feather: 0.5 };
     case 'luminance':
       return { kind, lo: 0.6, hi: 1, smooth: 0.25 };
+    case 'depth':
+      // The far half of the scene: what aerial perspective lightens and softens.
+      return { kind, lo: 0, hi: 0.4, smooth: 0.25 };
     case 'color':
       return { kind, points: at ? [at] : [], range: 0.5 };
     default:
@@ -137,7 +142,7 @@ function usePeople(p: Photo, enabled: boolean): FoundFace[] | null {
 }
 
 let seq = 0;
-export const kindIcon = (m: MaskRef) => ({ select: MousePointerClick, words: TextCursorInput, subject: PersonStanding, sky: Cloud, background: Mountain, faces: Users, person: Users, skin: Users, hair: Wind, brush: Brush, linear: Rows3, gradient: Rows3, radial: Circle, luminance: SunMedium, color: Pipette })[m.kind];
+export const kindIcon = (m: MaskRef) => ({ select: MousePointerClick, words: TextCursorInput, subject: PersonStanding, sky: Cloud, background: Mountain, faces: Users, person: Users, skin: Users, hair: Wind, brush: Brush, linear: Rows3, gradient: Rows3, radial: Circle, luminance: SunMedium, depth: Binoculars, color: Pipette })[m.kind];
 export const AI_KINDS = ['select', 'words', 'subject', 'sky', 'background', 'faces', 'person', 'skin', 'hair'];
 const pct = (v: number) => `${Math.round(v * 100)}`;
 
@@ -176,6 +181,7 @@ export function MaskingPanel({ photo: p, recipe, overlay, onOverlay, sel, onSel,
       radial: [{ kind: 'radial', x: 0.5, y: 0.45, rx: 0.22, ry: 0.3, feather: 0.5 }, { exposure: 0.25 }],
       hair: [{ kind: 'hair' }, { shadows: 10, saturation: 5 }],
       luminance: [shapeOf('luminance'), { highlights: -20 }],
+      depth: [shapeOf('depth'), { dehaze: -10, contrast: -10 }],
       color: [shapeOf('color', at), { saturation: 10 }],
     };
     const [mask, adjust] = made[kind];
@@ -345,8 +351,23 @@ export function MaskingPanel({ photo: p, recipe, overlay, onOverlay, sel, onSel,
       })()}
       {selected && (() => {
         const m = maskPart(selected.mask, part);
-        if (!m || (m.kind !== 'luminance' && m.kind !== 'color')) return null;
+        if (!m || (m.kind !== 'luminance' && m.kind !== 'color' && m.kind !== 'depth')) return null;
         const label = part === null ? selected.name : KIND_LABEL[m.kind];
+        if (m.kind === 'depth') {
+          const set = (next: Partial<typeof m>, what: string, key: string) => setPart(selected, part, { ...m, ...next }, `${label}: ${what}`, `${part}:${key}`);
+          return (
+            <Section id="mask-range" title="Distances to select">
+              <div className="slider-list" data-testid="mask-depth">
+                <Slider label="From" min={0} max={100} def={0} value={Math.round(m.lo * 100)} display={m.lo <= 0 ? 'Farthest' : pct(m.lo)} onChange={(v) => set({ lo: Math.min(v / 100, m.hi) }, 'range', 'lo')} />
+                <Slider label="To" min={0} max={100} def={40} value={Math.round(m.hi * 100)} display={m.hi >= 1 ? 'Nearest' : pct(m.hi)} onChange={(v) => set({ hi: Math.max(v / 100, m.lo) }, 'range', 'hi')} />
+                <Slider label="Smoothness" min={0} max={100} def={25} value={Math.round((m.smooth ?? 0.25) * 100)} display={pct(m.smooth ?? 0.25)} onChange={(v) => set({ smooth: v / 100 }, 'smoothness', 'smooth')} />
+              </div>
+              <div className="lum-band" aria-hidden>
+                <span style={{ left: `${m.lo * 100}%`, width: `${(m.hi - m.lo) * 100}%` }} />
+              </div>
+            </Section>
+          );
+        }
         if (m.kind === 'luminance') {
           const set = (next: Partial<typeof m>, what: string, key: string) => setPart(selected, part, { ...m, ...next }, `${label}: ${what}`, `${part}:${key}`);
           return (

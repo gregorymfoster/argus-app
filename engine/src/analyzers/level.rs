@@ -17,7 +17,8 @@ impl Analyzer for LevelFact {
         "level"
     }
     fn version(&self) -> u32 {
-        1
+        // 2: the keystone Upright takes out.
+        2
     }
     fn cost(&self) -> Cost {
         Cost::Model
@@ -33,11 +34,15 @@ impl Analyzer for LevelFact {
         };
         let img = crate::masks::shrink(&full, EDGE);
         let scene = crate::framing::scene(&img)?;
-        let mut v = match level::find(&img, Some(&scene)) {
+        let lean = level::measure(&img, Some(&scene));
+        let mut v = match lean.level {
             Level::Turn(a) => json!({ "turn": a }),
             Level::Level => json!({ "level": true }),
             Level::Unsure => json!({}),
         };
+        if let Some(k) = lean.keystone {
+            v["keystone"] = json!(k);
+        }
         // The upright shape, which the crop that goes with a turn depends on.
         v["w"] = json!(img.width);
         v["h"] = json!(img.height);
@@ -48,6 +53,11 @@ impl Analyzer for LevelFact {
 /// The turn a Fact this Analyzer made proposes, if any.
 pub fn turn(fact: &Fact) -> Option<f64> {
     fact.value.get("turn").and_then(|v| v.as_f64())
+}
+
+/// How far the verticals converge (degrees, + toward the top), when they could be read.
+pub fn keystone(fact: &Fact) -> Option<f64> {
+    fact.value.get("keystone").and_then(|v| v.as_f64())
 }
 
 /// The upright width and height the Fact was made at.

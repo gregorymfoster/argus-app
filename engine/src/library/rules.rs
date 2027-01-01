@@ -23,18 +23,37 @@ pub struct Rules {
     pub min_long_edge: Option<usize>,
     /// A Draft is saved only once `inspect_edit` has looked at it as it is.
     pub inspect_first: bool,
+    /// A Draft where `inspect_edit` found a person who looks cut out of the room isn't saved.
+    pub no_cut_outs: bool,
     /// In a Brief, nothing is saved until the person has chosen a style.
     pub ask_style: bool,
+    /// Every Draft has a Plan: what leads, where the light comes from, what goes quiet.
+    pub plan_first: bool,
+    /// In a Brief, more than a few Photos are saved only once the person has seen a few
+    /// finished ones and said yes.
+    pub samples_first: bool,
+    /// A Draft is saved only once a second AI, shown the edit fresh with a 100% close up,
+    /// said keep (`review_edits`).
+    pub fresh_review: bool,
 }
 
 impl Default for Rules {
-    /// **Proposed** (2026-12-30): all but the size, which depends on where files go, are on.
+    /// All but the size, which depends on where files go, are on (**Proposed**, 2026-12-30;
+    /// `no_cut_outs` is Greg's, 2027-01-01: "save this rule so we don't make this same error
+    /// again", "into Argus itself ideally"; `plan_first` and `samples_first` came with his
+    /// "Do all of them", 2027-01-01, to the plan that proposed them).
     fn default() -> Self {
         Self {
             no_added_blur: true,
             min_long_edge: None,
             inspect_first: true,
+            no_cut_outs: true,
             ask_style: true,
+            plan_first: true,
+            samples_first: true,
+            // Off until it earns trust on more Shoots (**Proposed**, 2027-01-01): it agreed
+            // with Greg on 8 of 8 with close ups, on one Shoot.
+            fresh_review: false,
         }
     }
 }
@@ -43,7 +62,13 @@ impl Default for Rules {
 const SMALL: &str = "The person's Rule in Argus: exports are at least";
 const BLUR: &str = "the person's Rule in Argus is no added background blur";
 const UNSEEN: &str = "The person's Rule in Argus: look at every edit at 100% first";
+const CUT_OUT: &str = "The person's Rule in Argus: nobody looks cut out of the picture";
 const STYLE: &str = "The person's Rule in Argus: they choose the style first";
+const PLAN: &str = "The person's Rule in Argus: plan each edit before touching a slider";
+const SAMPLES: &str = "The person's Rule in Argus: they see a few finished Photos first";
+const FRESH: &str = "The person's Rule in Argus: a second AI looks at every edit fresh";
+/// How many Photos of a Brief can be saved before the person has said yes to finished ones.
+pub const SAMPLE_PHOTOS: usize = 5;
 
 impl Rules {
     /// What a Rule turned down, for the person watching. `None` when `e` isn't a Rule's.
@@ -52,7 +77,17 @@ impl Rules {
             (BLUR, "Argus turned down a background blur"),
             (SMALL, "Argus turned down a smaller Export"),
             (UNSEEN, "Argus asked for a look at 100% before saving"),
+            (
+                CUT_OUT,
+                "Argus turned down an edit that left an outline around someone",
+            ),
             (STYLE, "Argus held the edits until you choose a style"),
+            (PLAN, "Argus asked for a plan before editing"),
+            (
+                SAMPLES,
+                "Argus held the edits until you see a few finished ones",
+            ),
+            (FRESH, "Argus asked for a second look before saving"),
         ]
         .into_iter()
         .find_map(|(rule, said)| e.0.contains(rule).then_some(said))
@@ -159,6 +194,102 @@ impl Library {
         Err(Error(format!("Nothing was saved. {STYLE}. {next}")))
     }
 
+    /// Refuse a Draft without a Plan, when an AI app is asking: one given now, or the one
+    /// this Draft was made to before.
+    pub(super) fn check_plan(
+        &self,
+        photo: PhotoId,
+        name: &str,
+        plan: Option<&super::Plan>,
+    ) -> Result<()> {
+        if plan.is_some() || !self.rules.as_ref().is_some_and(|r| r.plan_first) {
+            return Ok(());
+        }
+        let had = self
+            .drafts(Some(photo), None)?
+            .into_iter()
+            .any(|d| d.name == name && d.plan.is_some());
+        if had {
+            return Ok(());
+        }
+        Err(Error(format!(
+            "Photo {photo}: nothing was saved. {PLAN}. Look at it first (read_light measures what its light does), then pass plan in save_draft: leads (what the eye lands on), light_from (where the light comes from), quiet (what must go quiet; a list), feel, and middle (how dark the frame sits, L* 5-80) if you know it. Photos that share one look can share one plan; a hero gets its own in plans, keyed by photo id."
+        )))
+    }
+
+    /// Refuse to save more than [`SAMPLE_PHOTOS`] Photos of a Brief before the person has
+    /// seen finished ones and said yes, when an AI app is asking.
+    pub(super) fn check_samples(&self, photos: &[PhotoId]) -> Result<()> {
+        if !self.rules.as_ref().is_some_and(|r| r.samples_first) {
+            return Ok(());
+        }
+        let Some(b) = self.open_brief()? else {
+            return Ok(());
+        };
+        // Counted with what the AI app already saved in this Brief, so five at a time
+        // doesn't get round it.
+        let mut mine: Vec<PhotoId> = photos
+            .iter()
+            .copied()
+            .filter(|p| b.photo_ids.contains(p))
+            .collect();
+        for &p in &b.photo_ids {
+            let saved = self
+                .read_recipe(p)?
+                .is_some_and(|r| r.author == super::Author::Ai && r.version > b.version_before(p));
+            if saved && !mine.contains(&p) {
+                mine.push(p);
+            }
+        }
+        if mine.len() <= SAMPLE_PHOTOS || self.samples_approved(b.id)? {
+            return Ok(());
+        }
+        let next = match self.open_ask()? {
+            Some(a) => format!(
+                "They have yours in front of them: call read_answer with ask_id {}, and save once they say yes.",
+                a.id
+            ),
+            None => format!(
+                "Save up to {SAMPLE_PHOTOS} finished ones now, or ask_person with one edit on 3 to {SAMPLE_PHOTOS} finished Photos, the hard ones among them, and save the rest once they say yes."
+            ),
+        };
+        Err(Error(format!(
+            "Nothing was saved. {SAMPLES}: that would make {} of this Brief's Photos saved, more than {SAMPLE_PHOTOS}. {next}",
+            mine.len()
+        )))
+    }
+
+    /// Refuse to save Drafts a fresh reviewer hasn't passed, when an AI app is asking.
+    pub(super) fn check_reviewed(&self, drafts: &[super::Draft]) -> Result<()> {
+        if !self.rules.as_ref().is_some_and(|r| r.fresh_review) {
+            return Ok(());
+        }
+        let (mut unseen, mut redo) = (Vec::new(), Vec::new());
+        for d in drafts {
+            match self.review(d.photo_id, &d.recipe)? {
+                None => unseen.push(d.photo_id),
+                Some(r) if !r.keep() => redo.push(format!("Photo {}: {}", d.photo_id, r.fix)),
+                Some(_) => {}
+            }
+        }
+        if unseen.is_empty() && redo.is_empty() {
+            return Ok(());
+        }
+        let mut why = Vec::new();
+        if !unseen.is_empty() {
+            why.push(format!(
+                "review_edits hasn't seen the Drafts on Photos {unseen:?} as they are now"
+            ));
+        }
+        if !redo.is_empty() {
+            why.push(format!("it asked for another go on {}", redo.join("; ")));
+        }
+        Err(Error(format!(
+            "Nothing was saved. {FRESH}. {}. Fix what it names, review_edits again, then commit.",
+            why.join(", and ")
+        )))
+    }
+
     /// Refuse to save Drafts nobody has looked at, when an AI app is asking.
     pub(super) fn check_inspected(&self, drafts: &[super::Draft]) -> Result<()> {
         if !self.rules.as_ref().is_some_and(|r| r.inspect_first) {
@@ -174,6 +305,35 @@ impl Library {
         }
         Err(Error(format!(
             "Nothing was saved. {UNSEEN}. inspect_edit hasn't seen the Drafts on Photos {unseen:?} as they are now. Pass it these photo_ids and the Draft as edit, fix what it shows, then commit again."
+        )))
+    }
+
+    /// Refuse to save Drafts whose last look found someone cut out of the picture, when an AI
+    /// app is asking. A Draft nobody has looked at is [`Self::check_inspected`]'s.
+    pub(super) fn check_cut_outs(&self, drafts: &[super::Draft]) -> Result<()> {
+        if !self.rules.as_ref().is_some_and(|r| r.no_cut_outs) {
+            return Ok(());
+        }
+        let mut cut = Vec::new();
+        for d in drafts {
+            let found = self.inspection(d.photo_id, &d.recipe)?.unwrap_or_default();
+            let layers: Vec<&str> = found
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|f| f["kind"] == "cut_out")
+                .filter_map(|f| f["local_id"].as_str())
+                .collect();
+            if !layers.is_empty() {
+                cut.push(format!("Photo {} ({})", d.photo_id, layers.join(", ")));
+            }
+        }
+        if cut.is_empty() {
+            return Ok(());
+        }
+        Err(Error(format!(
+            "Nothing was saved. {CUT_OUT}. These local adjustments light someone apart from what is beside them: {}. Set the mood with the whole frame's tone, and let light fall off across people and walls alike with wide linear or radial Masks; keep any edge at a person under about half a stop. Then inspect_edit and commit again.",
+            cut.join("; ")
         )))
     }
 }
@@ -214,6 +374,19 @@ mod tests {
         );
         let original = json!({ "format": "original" });
         assert_eq!(held(least, original.clone()).unwrap(), original);
+    }
+
+    #[test]
+    fn plans_and_samples_are_on_by_default() {
+        let r = Rules::default();
+        assert!(r.plan_first && r.samples_first);
+        // A Library saved before these Rules existed gets them on.
+        let old: Rules = serde_json::from_value(json!({ "no_added_blur": false })).unwrap();
+        assert!(old.plan_first && old.samples_first && !old.no_added_blur);
+        assert!(
+            !r.fresh_review,
+            "a second AI review stays off until it earns trust"
+        );
     }
 
     #[test]

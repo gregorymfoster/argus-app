@@ -82,8 +82,11 @@ pub struct Options {
     pub size: Size,
     /// Output sharpening for screen; None is off.
     pub sharpen: Option<Sharpen>,
-    /// JPEG quality, 50..100.
+    /// JPEG quality, 50..100. With `max_bytes`, the most it may use.
     pub quality: u8,
+    /// JPEG only: the best quality whose whole file stays under this (Lightroom's Limit File
+    /// Size To).
+    pub max_bytes: Option<usize>,
     pub naming: Naming,
     /// Copy the original's location (its GPS IFD) into rendered files. Off by default:
     /// Lightroom's "Remove Location Info", on unless the person unticks it.
@@ -144,6 +147,9 @@ pub struct Exported {
     pub width: u32,
     pub height: u32,
     pub bytes: u64,
+    /// The JPEG or HEIC quality it was saved at.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quality: Option<u8>,
     /// Digest of the exact encoded output, before any other app can change it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub digest: Option<String>,
@@ -426,6 +432,7 @@ pub fn export_to(
                 width: item.photo.width,
                 height: item.photo.height,
                 bytes,
+                quality: None,
                 enlarged: false,
                 resumed: false,
             })
@@ -491,24 +498,8 @@ pub fn export_to(
                     "Argus won't write over an original; choose another folder".into(),
                 ));
             }
-            let data = match opts.format {
-                Format::Tiff => encode_tiff(&img)?,
-                _ => {
-                    let jpeg = render::encode_jpeg(&img, opts.quality.clamp(50, 100))?;
-                    let jpeg = match primaries {
-                        crate::pipeline::Primaries::DisplayP3 => {
-                            crate::icc::with_icc(&jpeg, &crate::icc::display_p3())
-                        }
-                        crate::pipeline::Primaries::Srgb => jpeg,
-                    };
-                    let jpeg = with_xmp(&with_exif(&jpeg, &exif(item, opts.keep_location)), item);
-                    if opts.format == Format::Heic {
-                        heic(&jpeg, opts.quality.clamp(50, 100), &path)?
-                    } else {
-                        jpeg
-                    }
-                }
-            };
+            let (data, quality) = encode(&img, item, opts, primaries, &path)
+                .inspect_err(|_| clear_unfinished(&path))?;
             let bytes = put(&path, |f| f.write_all(&data))?;
             Ok(Exported {
                 photo_id: item.photo.id,
@@ -519,6 +510,7 @@ pub fn export_to(
                 width: img.width as u32,
                 height: img.height as u32,
                 bytes,
+                quality,
                 enlarged,
                 resumed: false,
             })
@@ -708,6 +700,47 @@ fn heic(jpeg: &[u8], quality: u8, near: &Path) -> Result<Vec<u8>> {
     let _ = std::fs::remove_file(&src);
     let _ = std::fs::remove_file(&out);
     res
+}
+
+/// The file as it is written, metadata and all, and the quality it got.
+fn encode(
+    img: &crate::RgbImage,
+    item: &Item,
+    opts: &Options,
+    primaries: crate::pipeline::Primaries,
+    path: &Path,
+) -> Result<(Vec<u8>, Option<u8>)> {
+    if opts.format == Format::Tiff {
+        return Ok((encode_tiff(img)?, None));
+    }
+    let most = opts.quality.clamp(render::LEAST_QUALITY, 100);
+    let complete = |jpeg: Vec<u8>| {
+        let jpeg = match primaries {
+            crate::pipeline::Primaries::DisplayP3 => {
+                crate::icc::with_icc(&jpeg, &crate::icc::display_p3())
+            }
+            crate::pipeline::Primaries::Srgb => jpeg,
+        };
+        with_xmp(&with_exif(&jpeg, &exif(item, opts.keep_location)), item)
+    };
+    if let (Format::Jpeg, Some(max)) = (opts.format, opts.max_bytes) {
+        // The metadata counts too: measured on the smallest JPEG there is.
+        let dot = crate::RgbImage {
+            width: 1,
+            height: 1,
+            data: vec![0; 3],
+        };
+        let dot = render::encode_jpeg(&dot, render::LEAST_QUALITY)?;
+        let extra = complete(dot.clone()).len() - dot.len();
+        let (jpeg, quality) = render::encode_jpeg_within(img, max.saturating_sub(extra), most)?;
+        return Ok((complete(jpeg), Some(quality)));
+    }
+    let jpeg = complete(render::encode_jpeg(img, most)?);
+    let data = match opts.format {
+        Format::Heic => heic(&jpeg, most, path)?,
+        _ => jpeg,
+    };
+    Ok((data, Some(most)))
 }
 
 fn encode_tiff(img: &crate::RgbImage) -> Result<Vec<u8>> {

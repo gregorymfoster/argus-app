@@ -149,6 +149,36 @@ pub fn find(img: &RgbImage, scene: Option<&Scene>) -> Level {
 
 /// [`find`] with other [`Gates`].
 pub fn find_with(img: &RgbImage, scene: Option<&Scene>, g: &Gates) -> Level {
+    measure_with(img, scene, g).level
+}
+
+/// What the verticals and horizon say: the turn, and how far the verticals converge.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Lean {
+    pub level: Level,
+    /// Degrees between the verticals at the frame's left and right edges, positive when
+    /// they converge toward the top (a camera tipped up at a building): what Upright takes
+    /// out. None without verticals spread across the frame to measure it by.
+    pub keystone: Option<f64>,
+}
+
+/// [`find`] and the keystone, from one read of the lines.
+pub fn measure(img: &RgbImage, scene: Option<&Scene>) -> Lean {
+    measure_with(img, scene, &Gates::default())
+}
+
+fn measure_with(img: &RgbImage, scene: Option<&Scene>, g: &Gates) -> Lean {
+    let mut keystone = None;
+    let level = lines_lean(img, scene, g, &mut keystone);
+    Lean { level, keystone }
+}
+
+fn lines_lean(
+    img: &RgbImage,
+    scene: Option<&Scene>,
+    g: &Gates,
+    keystone: &mut Option<f64>,
+) -> Level {
     let (w, h) = (img.width, img.height);
     if w < 64 || h < 64 {
         return Level::Unsure;
@@ -247,7 +277,12 @@ pub fn find_with(img: &RgbImage, scene: Option<&Scene>, g: &Gates) -> Level {
             // plus an amount that grows with its distance from the middle. Fit that line and
             // keep its value in the middle, the roll.
             match roll(&vertical, (w - 1) as f64 / 2.0, w as f64, g.misfit) {
-                Some(t) => t,
+                Some((t, slope)) => {
+                    // Lines lean (+ left at the top) more on the right when they converge
+                    // upward: slope across the whole width is the keystone.
+                    *keystone = slope.map(|k| (k * w as f64 * 10.0).round() / 10.0);
+                    t
+                }
                 None => return Level::Unsure,
             }
         } else {
@@ -276,19 +311,17 @@ pub fn find_with(img: &RgbImage, scene: Option<&Scene>, g: &Gates) -> Level {
 }
 
 /// The roll from verticals (angle, length, x): a length-weighted straight-line fit of
-/// angle against x, read at the middle `cx`. None when the lines don't fit it.
-fn roll(lines: &[(f64, f64, f64)], cx: f64, width: f64, mf: f64) -> Option<f64> {
+/// angle against x, read at the middle `cx`, and the fit's slope (degrees per pixel) when
+/// the lines are spread enough to tell it. None when the lines don't fit.
+fn roll(lines: &[(f64, f64, f64)], cx: f64, width: f64, mf: f64) -> Option<(f64, Option<f64>)> {
     let wsum: f64 = lines.iter().map(|l| l.1).sum();
     let mx = lines.iter().map(|l| l.1 * l.2).sum::<f64>() / wsum;
     let ma = lines.iter().map(|l| l.1 * l.0).sum::<f64>() / wsum;
     let sxx: f64 = lines.iter().map(|l| l.1 * (l.2 - mx).powi(2)).sum();
     let sxa: f64 = lines.iter().map(|l| l.1 * (l.2 - mx) * (l.0 - ma)).sum();
     // Lines bunched in one place can't tell roll from convergence: assume none.
-    let slope = if (sxx / wsum).sqrt() >= width * 0.12 {
-        sxa / sxx
-    } else {
-        0.0
-    };
+    let spread = (sxx / wsum).sqrt() >= width * 0.12;
+    let slope = if spread { sxa / sxx } else { 0.0 };
     let at = |x: f64| ma + slope * (x - mx);
     let misfit = weighted_median(
         &lines
@@ -296,7 +329,7 @@ fn roll(lines: &[(f64, f64, f64)], cx: f64, width: f64, mf: f64) -> Option<f64> 
             .map(|l| ((l.0 - at(l.2)).abs(), l.1))
             .collect::<Vec<_>>(),
     );
-    (misfit <= mf).then(|| at(cx))
+    (misfit <= mf).then(|| (at(cx), spread.then_some(slope)))
 }
 
 fn fold(a: f64) -> f64 {

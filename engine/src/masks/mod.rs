@@ -17,6 +17,12 @@
 //! | `gradient`   | `side: left/right/bottom`, `extent`      | the prototype's edge gradient     |
 //! | `luminance`  | `lo`, `hi` (0..1), `smooth`? (0..1)      | tones of the render in that range |
 //! | `color`      | `points: [{x, y}]`, `range`? (0..1)      | colours like those at the points  |
+//! | `depth`      | `lo`, `hi` (0..1), `smooth`? (0..1)      | distances in that range (1 nearest) |
+//!
+//! A `depth` Mask is Lightroom's Depth Range: 0 is the farthest thing in the Photo and 1 the
+//! nearest (the depth map Lens Blur uses, snapped to the image's edges). Editors use it for
+//! aerial perspective (far layers lighter, softer and cooler), to burn a foreground, or to
+//! tone a deep room behind people without tracing anyone's outline.
 //!
 //! `luminance` and `color` are Lightroom's range Masks: they read the Photo as it renders
 //! under the global sliders, so they follow the picture, and are mostly used to intersect
@@ -146,6 +152,13 @@ pub enum Shape {
         points: Vec<Point>,
         #[serde(default = "half")]
         range: f64,
+    },
+    /// Lightroom's Depth Range: 0 farthest, 1 nearest.
+    Depth {
+        lo: f64,
+        hi: f64,
+        #[serde(default = "quarter")]
+        smooth: f64,
     },
     /// Click and box selection ([`select`]).
     Select {
@@ -337,7 +350,16 @@ impl Mask {
                 | Shape::Person { .. }
                 | Shape::Words { .. }
                 | Shape::Select { .. }
+                | Shape::Depth { .. }
         ) || self.components.iter().any(|c| c.mask.needs_analysis())
+    }
+
+    /// True when the Mask, or any of its components, selects by distance, so its Photo's
+    /// Analysis needs the depth map.
+    pub fn needs_depth(&self) -> bool {
+        self.all()
+            .iter()
+            .any(|m| matches!(m.shape, Shape::Depth { .. }))
     }
 
     /// Whether resolving it reads the base render's colours (Canvas::rgb). An exhaustive
@@ -357,7 +379,8 @@ impl Mask {
             | Shape::Linear { .. }
             | Shape::Radial { .. }
             | Shape::Gradient { .. }
-            | Shape::Luminance { .. } => false,
+            | Shape::Luminance { .. }
+            | Shape::Depth { .. } => false,
         })
     }
 
@@ -384,6 +407,7 @@ impl Mask {
             Shape::Radial { .. } => "radial",
             Shape::Gradient { .. } => "gradient",
             Shape::Luminance { .. } => "luminance",
+            Shape::Depth { .. } => "depth",
             Shape::Color { .. } => "color",
             Shape::Select { .. } => "select",
             Shape::Words { .. } => "words",
@@ -566,6 +590,33 @@ impl Canvas<'_> {
     fn analysis(&self, m: &Mask) -> Result<&Analysis> {
         self.analysis
             .ok_or_else(|| Error(format!("a {} Mask needs the Photo's analysis", m.kind())))
+    }
+
+    /// How near each pixel is (0 farthest, 1 nearest) at this Canvas's size, snapped to the
+    /// render's edges: the Photo's depth map, or one estimated from the render's luma when
+    /// the Photo has none (a render with no Photo behind it).
+    fn depth_plane(&self) -> Result<Vec<f32>> {
+        let (w, h) = (self.width, self.height);
+        let depth = match self.analysis.and_then(|a| a.depth.clone()) {
+            Some(d) => d,
+            None => {
+                let data = self
+                    .guide
+                    .iter()
+                    .flat_map(|&l| {
+                        let v = (l.clamp(0.0, 1.0) * 255.0).round() as u8;
+                        [v, v, v]
+                    })
+                    .collect();
+                let img = crate::RgbImage {
+                    width: w,
+                    height: h,
+                    data,
+                };
+                crate::analyzers::depth::estimate(&shrink(&img, crate::analyzers::SMALL_EDGE))?
+            }
+        };
+        Ok(crate::lens_blur::depth_at_size(&depth, self.guide, w, h))
     }
 
     /// The Mask's weight (0..1) at every pixel, its components combined in.
@@ -1011,6 +1062,27 @@ impl Canvas<'_> {
                     .map(|&l| smoothstep(lo - s, lo, l) * (1.0 - smoothstep(hi, hi + s, l)))
                     .collect()
             }
+            Shape::Depth { lo, hi, smooth } => {
+                let (lo, hi) = (lo.min(*hi) as f32, lo.max(*hi) as f32);
+                let s = (smooth.clamp(0.0, 1.0) as f32 * 0.25).max(1e-3);
+                let near = self.depth_plane()?;
+                // A range that reaches an end of the scale keeps everything past it.
+                let lo_w = |d: f32| {
+                    if lo <= 0.0 {
+                        1.0
+                    } else {
+                        smoothstep(lo - s, lo, d)
+                    }
+                };
+                let hi_w = |d: f32| {
+                    if hi >= 1.0 {
+                        1.0
+                    } else {
+                        1.0 - smoothstep(hi, hi + s, d)
+                    }
+                };
+                near.par_iter().map(|&d| lo_w(d) * hi_w(d)).collect()
+            }
             Shape::Color { points, range } => {
                 let rgb = self
                     .rgb
@@ -1419,6 +1491,65 @@ mod tests {
             [10, 40, 65, 90].map(|x| at(&with(Op::Intersect), x).round()),
             [0.0, 1.0, 0.0, 0.0]
         );
+    }
+
+    #[test]
+    fn a_depth_range_takes_the_distances_inside_it() {
+        // Far at the top (0), near at the bottom (1), on a flat grey render.
+        let (w, h) = (8, 101);
+        let n = models::SEG_SIZE * models::SEG_SIZE;
+        let a = Analysis {
+            seg: std::array::from_fn(|_| vec![0.0; n]),
+            sky: vec![0.0; 4],
+            sky_w: 2,
+            sky_h: 2,
+            faces: vec![],
+            who: vec![],
+            depth: Some(crate::lens_blur::Depth {
+                plane: (0..w * h).map(|i| (i / w) as f32 / 100.0).collect(),
+                width: w,
+                height: h,
+            }),
+        };
+        let g = vec![0.5f32; w * h];
+        let c = Canvas {
+            width: w,
+            height: h,
+            guide: &g,
+            rgb: None,
+            analysis: Some(&a),
+        };
+        let far = Mask::new(Shape::Depth {
+            lo: 0.0,
+            hi: 0.4,
+            smooth: 0.2,
+        });
+        assert!(far.needs_depth() && far.needs_analysis());
+        let p = c.plane(&far).unwrap();
+        let at = |y: usize| p[y * w + 3];
+        assert!(at(0) > 0.99, "the farthest row is in: {}", at(0));
+        assert!(at(30) > 0.99, "{}", at(30));
+        assert!(
+            at(43) > 0.0 && at(43) < 1.0,
+            "a soft edge past hi: {}",
+            at(43)
+        );
+        assert!(at(80) < 0.01, "near things are out: {}", at(80));
+        // A band in the middle leaves both ends out.
+        let mid = c
+            .plane(&Mask::new(Shape::Depth {
+                lo: 0.4,
+                hi: 0.6,
+                smooth: 0.0,
+            }))
+            .unwrap();
+        assert!(mid[50 * w] > 0.99 && mid[10 * w] < 0.01 && mid[90 * w] < 0.01);
+        // It round-trips as an AI app writes it.
+        let m: Mask =
+            serde_json::from_value(serde_json::json!({"kind": "depth", "lo": 0, "hi": 0.35}))
+                .unwrap();
+        assert_eq!(m.kind(), "depth");
+        assert!(!Mask::new(Shape::Sky).needs_depth());
     }
 
     #[test]
