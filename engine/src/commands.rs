@@ -296,26 +296,17 @@ struct ShootNameArgs {
 
 /// Show `path` in Finder: selected when it's a file, opened when it's a folder.
 fn reveal(path: &Path, is_file: bool) -> bool {
-    if std::env::var_os("ARGUS_NO_REVEAL").is_some() {
+    let Ok(mut open) = crate::other_apps::open() else {
         return false;
-    }
-    let mut cmd = if cfg!(target_os = "macos") {
-        let mut c = std::process::Command::new("open");
-        if is_file {
-            c.arg("-R");
-        }
-        c.arg(path);
-        c
-    } else {
-        let mut c = std::process::Command::new("xdg-open");
-        c.arg(if is_file {
-            path.parent().unwrap_or(path)
-        } else {
-            path
-        });
-        c
     };
-    cmd.spawn().is_ok()
+    if !is_file {
+        open.arg(path);
+    } else if cfg!(target_os = "macos") {
+        open.arg("-R").arg(path);
+    } else {
+        open.arg(path.parent().unwrap_or(path));
+    }
+    open.spawn().is_ok()
 }
 
 /// What the person sends to their AI app when they hand it Photos: the Brief has the rest.

@@ -71,16 +71,12 @@ pub(crate) fn dec(s: &str) -> String {
 }
 
 pub(crate) fn open_in_browser(url: &str) {
-    let cmd = if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    };
-    let _ = std::process::Command::new(cmd)
-        .arg(url)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
+    let _ = crate::other_apps::open().map(|mut open| {
+        open.arg(url)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+    });
 }
 
 /// Wait for Google to send the browser back with ?code=…&state=…, answer it with a page

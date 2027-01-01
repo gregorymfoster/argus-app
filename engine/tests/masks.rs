@@ -664,6 +664,68 @@ fn match_layer_carries_a_layer_so_it_lands_the_same() {
     }
 }
 
+#[test]
+fn match_layer_leaves_an_unlike_photo_at_the_layers_own_sliders() {
+    // A dim grey frame and an unrelated one that is nearly white and blue: matching the
+    // Layer's lightness there would take Exposure near -4 (seen 2026-12-31).
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("card");
+    std::fs::create_dir_all(&src).unwrap();
+    for (name, c) in [
+        ("DSC00001.jpg", [70u8, 70, 70]),
+        ("DSC00002.jpg", [225, 240, 255]),
+    ] {
+        image::RgbImage::from_fn(300, 200, |x, _| {
+            image::Rgb(c.map(|v| v.saturating_sub((x / 30) as u8)))
+        })
+        .save(src.join(name))
+        .unwrap();
+    }
+    let tools = Tools::new(tmp.path().join("Argus.library"));
+    tools
+        .call("import_folder", json!({ "folder": src }))
+        .unwrap();
+    let call = |name: &str, a: Value| {
+        part_json(
+            &tools
+                .call(name, a)
+                .unwrap_or_else(|e| panic!("{name}: {e}"))[0],
+        )
+        .clone()
+    };
+    let light = |id: u64| {
+        call("layer_stats", json!({ "photo_id": id }))["frame"]["before"]["lightness"]
+            .as_f64()
+            .unwrap()
+    };
+    let (bright, dim) = if light(1) > light(2) { (1, 2) } else { (2, 1) };
+    let added = call(
+        "add_mask",
+        json!({ "photo_ids": [dim], "mask": { "kind": "radial", "x": 0.5, "y": 0.5, "rx": 0.25, "ry": 0.25 }, "adjust": { "exposure": 0.5, "temp": 10 } }),
+    );
+    let local = added["photos"][dim.to_string()]["local_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let m = call(
+        "match_layer",
+        json!({ "from_photo": dim, "local_id": local, "photo_ids": [bright], "dry_run": true }),
+    );
+    let set = &m["photos"][bright.to_string()];
+    assert_eq!(set["unlike"], json!(true), "{m}");
+    assert_eq!(
+        set["exposure"].as_f64(),
+        Some(0.5),
+        "kept the Layer's own: {m}"
+    );
+    assert!(
+        set["off_by"]["lightness"].as_f64().unwrap() > 10.0,
+        "and says how far off that leaves it: {m}"
+    );
+    let layer = &m["recipes"][bright.to_string()]["local"][0]["adjust"];
+    assert_eq!(layer["exposure"].as_f64(), Some(0.5), "{m}");
+}
+
 /// A grey backdrop with a red disc on the left and a blue square on the right.
 fn objects() -> (Vec<f32>, Vec<f32>, usize, usize) {
     let (w, h) = (320usize, 200usize);
@@ -1226,5 +1288,60 @@ fn a_carried_click_on_a_thing_follows_it() {
     assert!(
         q.iter().sum::<f32>() / ((w * h) as f32) < 0.003,
         "took the wall"
+    );
+}
+
+#[test]
+fn retouching_in_a_radial_layer_matches_the_full_plane_path() {
+    if !crate::has_bench() {
+        return;
+    }
+    let img = load(PORTRAIT);
+    let base = develop_rgb8_with(&img, &Recipe::default(), None).data;
+    let radial = json!({ "kind": "radial", "x": 0.5, "y": 0.4, "rx": 0.35, "ry": 0.35 });
+    for adjust in [
+        json!({ "evenTone": 80 }),
+        json!({ "evenTone": 80, "exposure": 0.3 }),
+        json!({ "skin": 60, "exposure": -0.2 }),
+    ] {
+        let render = |mask: Value| {
+            let l = json!({ "id": "r", "mask": mask, "adjust": adjust.clone() });
+            develop_rgb8_with(&img, &recipe(json!({ "local": [l] })), None).data
+        };
+        let fast = render(radial.clone());
+        let mut full = radial.clone();
+        let mut copy = radial.clone();
+        copy["op"] = json!("add");
+        full["components"] = json!([copy]);
+        assert_ne!(fast, base, "{adjust} changes the Photo");
+        assert_eq!(
+            fast,
+            render(full),
+            "{adjust}: radial fast path skipped a retouch"
+        );
+    }
+}
+
+#[test]
+fn a_layers_opacity_scales_its_eye_brightening() {
+    if !crate::has_bench() {
+        return;
+    }
+    let img = load(PEOPLE);
+    let a = Analysis::of(&img).unwrap();
+    let base = develop_rgb8_with(&img, &Recipe::default(), Some(&a));
+    let e = a.faces[0].eyes[0];
+    let eye = |opacity: f64| {
+        let l = json!({ "id": "f", "mask": { "kind": "faces" }, "opacity": opacity, "adjust": { "eyes": 100 } });
+        let out = develop_rgb8_with(&img, &recipe(json!({ "local": [l] })), Some(&a));
+        let at = |im: &RgbImage| luma(im, e[0] - 0.004, e[1] - 0.003, e[0] + 0.004, e[1] + 0.003);
+        // Brightening also deepens the pupil, so measure how much the eye changed.
+        (at(&out) - at(&base)).abs()
+    };
+    let (third, full) = (eye(30.0), eye(100.0));
+    assert!(full > 3.0, "the eyes change: {full}");
+    assert!(
+        third < 0.6 * full,
+        "30% opacity changes them less: {third} vs {full}"
     );
 }

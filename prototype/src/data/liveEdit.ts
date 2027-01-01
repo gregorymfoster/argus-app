@@ -2,28 +2,34 @@
 // edited (render_photo). Saving is the store's job: each change is an engine batch
 // (saveRecipe in live.ts), so ⌘Z is `undo_batch`.
 
-import { VIEW_EDGE, dragPace } from '../domain/dragEdge';
-import { emptyRecipe } from '../domain/render';
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { call } from './backend';
-import { LIVE } from './live';
-import { photoFacts } from './facts';
-import { usePoll } from './poll';
-import type { MaskRef, Photo, Recipe } from '../domain/types';
+import { VIEW_EDGE, dragPace } from "../domain/dragEdge";
+import { emptyRecipe } from "../domain/render";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { call } from "./backend";
+import { LIVE } from "./live";
+import { photoFacts } from "./facts";
+import { usePoll } from "./poll";
+import type { MaskRef, Photo, Recipe } from "../domain/types";
 
 interface Rendered {
   images: string[];
   to_original?: number[];
   denoise?: { state: string };
-  tile?: Omit<DetailTile, 'url'>;
+  tile?: Omit<DetailTile, "url">;
 }
 
 // Update the base only when the caller adopts the corresponding Recipe.
 export const savedRevisions = new Map<string, string>();
 export const conflicts = new Set<string>();
 export async function readSaved(photoId: string) {
-  const r = await call<{ recipe: Recipe; revision: string } | null>('read_recipe', { photo_id: Number(photoId) });
-  return { recipe: r?.recipe ? { ...emptyRecipe(), ...r.recipe } : null, revision: r?.revision ?? '0' };
+  const r = await call<{ recipe: Recipe; revision: string } | null>(
+    "read_recipe",
+    { photo_id: Number(photoId) },
+  );
+  return {
+    recipe: r?.recipe ? { ...emptyRecipe(), ...r.recipe } : null,
+    revision: r?.revision ?? "0",
+  };
 }
 
 export async function loadRecipe(photoId: string): Promise<Recipe | null> {
@@ -33,8 +39,18 @@ export async function loadRecipe(photoId: string): Promise<Recipe | null> {
 }
 
 /** Where the engine would copy from for a Spot at x, y, r on `recipe` (`pick_spot_source`). */
-export async function pickSpotSource(photoId: string, recipe: Recipe, x: number, y: number, r: number, avoid: { x: number; y: number }[] = []): Promise<{ x: number; y: number }> {
-  const out = await call<{ from: { x: number; y: number } }>('pick_spot_source', { photo_id: Number(photoId), recipe, x, y, r, avoid });
+export async function pickSpotSource(
+  photoId: string,
+  recipe: Recipe,
+  x: number,
+  y: number,
+  r: number,
+  avoid: { x: number; y: number }[] = [],
+): Promise<{ x: number; y: number }> {
+  const out = await call<{ from: { x: number; y: number } }>(
+    "pick_spot_source",
+    { photo_id: Number(photoId), recipe, x, y, r, avoid },
+  );
   return out.from;
 }
 
@@ -76,14 +92,26 @@ type Job = { photoId: string; recipe: Recipe; seq: number };
  * newest render as a data URL (null until the first one lands) and whether a render is in
  * flight.
  */
-export function useLiveRender(photoId: string, recipe: Recipe | null, enabled: boolean) {
+export function useLiveRender(
+  photoId: string,
+  recipe: Recipe | null,
+  enabled: boolean,
+) {
   // Tagged with its Photo: a render still out when the person moves on is not shown on the next one.
-  const [out, setOut] = useState<{ photoId: string; url: string | null; seq: number; matrix?: number[] } | null>(null);
+  const [out, setOut] = useState<{
+    photoId: string;
+    url: string | null;
+    seq: number;
+    matrix?: number[];
+  } | null>(null);
   const [busy, setBusy] = useState(false);
   const state = useRef({
     seq: 0,
     shown: 0,
-    lanes: { draft: { running: false, next: null as Job | null }, full: { running: false, next: null as Job | null } },
+    lanes: {
+      draft: { running: false, next: null as Job | null },
+      full: { running: false, next: null as Job | null },
+    },
     settle: 0,
     // A full render is waiting for the Recipe to rest: still busy, so checks don't take the Drag preview for the end state.
     waiting: false,
@@ -96,20 +124,33 @@ export function useLiveRender(photoId: string, recipe: Recipe | null, enabled: b
   useEffect(() => {
     if (!enabled || !json) return;
     const s = state.current;
-    const job: Job = { photoId, recipe: JSON.parse(json) as Recipe, seq: ++s.seq };
-    const idle = () => !s.waiting && !s.lanes.draft.running && !s.lanes.full.running && !s.lanes.draft.next && !s.lanes.full.next;
+    const job: Job = {
+      photoId,
+      recipe: JSON.parse(json) as Recipe,
+      seq: ++s.seq,
+    };
+    const idle = () =>
+      !s.waiting &&
+      !s.lanes.draft.running &&
+      !s.lanes.full.running &&
+      !s.lanes.draft.next &&
+      !s.lanes.full.next;
     // Each run takes its job from the lane, never from this effect's closure.
-    const pump = async (lane: 'draft' | 'full') => {
+    const pump = async (lane: "draft" | "full") => {
       const l = s.lanes[lane];
       if (l.running || !l.next) return;
       const j = l.next;
       l.next = null;
       l.running = true;
       setBusy(true);
-      const edge = lane === 'draft' ? pace.edge() : VIEW_EDGE;
+      const edge = lane === "draft" ? pace.edge() : VIEW_EDGE;
       const sent = performance.now();
       try {
-        const r = await call<Rendered>('render_photo', { photo_id: Number(j.photoId), recipe: j.recipe, long_edge: edge });
+        const r = await call<Rendered>("render_photo", {
+          photo_id: Number(j.photoId),
+          recipe: j.recipe,
+          long_edge: edge,
+        });
         pace.took(edge, performance.now() - sent);
         const full = edge === VIEW_EDGE;
         if (full && s.waiting && j.seq === s.seq) {
@@ -120,10 +161,15 @@ export function useLiveRender(photoId: string, recipe: Recipe | null, enabled: b
         const seq = full ? j.seq + 0.5 : j.seq;
         if (seq > s.shown) {
           s.shown = seq;
-          setOut({ photoId: j.photoId, url: r.images[0] ?? null, matrix: r.to_original, seq });
+          setOut({
+            photoId: j.photoId,
+            url: r.images[0] ?? null,
+            matrix: r.to_original,
+            seq,
+          });
         }
       } catch (e) {
-        console.error('render failed', e);
+        console.error("render failed", e);
       } finally {
         l.running = false;
         void pump(lane);
@@ -133,26 +179,31 @@ export function useLiveRender(photoId: string, recipe: Recipe | null, enabled: b
     clearTimeout(s.settle);
     s.waiting = false;
     // A new Photo, or its Denoise base, renders full at once; an edit drafts first.
-    const fresh = !s.last || s.last.photoId !== photoId || s.last.stamp !== stamp;
+    const fresh =
+      !s.last || s.last.photoId !== photoId || s.last.stamp !== stamp;
     s.last = { photoId, stamp };
     if (fresh) {
       s.lanes.draft.next = null;
       s.lanes.full.next = job;
-      void pump('full');
+      void pump("full");
       return;
     }
     s.lanes.draft.next = job;
     s.waiting = true;
-    void pump('draft');
+    void pump("draft");
     s.settle = window.setTimeout(() => {
       s.waiting = false;
       s.lanes.full.next = job;
-      void pump('full');
+      void pump("full");
     }, SETTLE_MS);
   }, [photoId, json, enabled, stamp]);
   useEffect(() => () => clearTimeout(state.current.settle), []);
 
-  return { url: out?.photoId === photoId ? out.url : null, matrix: out?.photoId === photoId ? out.matrix : undefined, busy };
+  return {
+    url: out?.photoId === photoId ? out.url : null,
+    matrix: out?.photoId === photoId ? out.matrix : undefined,
+    busy,
+  };
 }
 
 /** Long edge of the Mask images the overlay tints; masks are soft, so this is plenty. */
@@ -163,10 +214,10 @@ async function toAlpha(jpeg: string): Promise<string> {
   const img = new Image();
   img.src = jpeg;
   await img.decode();
-  const c = document.createElement('canvas');
+  const c = document.createElement("canvas");
   c.width = img.naturalWidth;
   c.height = img.naturalHeight;
-  const g = c.getContext('2d')!;
+  const g = c.getContext("2d")!;
   g.drawImage(img, 0, 0);
   const d = g.getImageData(0, 0, c.width, c.height);
   for (let i = 0; i < d.data.length; i += 4) {
@@ -174,7 +225,7 @@ async function toAlpha(jpeg: string): Promise<string> {
     d.data[i] = d.data[i + 1] = d.data[i + 2] = 255;
   }
   g.putImageData(d, 0, 0);
-  return c.toDataURL('image/png');
+  return c.toDataURL("image/png");
 }
 
 const maskCache = new Map<string, Promise<string>>();
@@ -186,19 +237,39 @@ const maskCache = new Map<string, Promise<string>>();
  */
 export async function checkWords(photoId: string, text: string): Promise<void> {
   if (!LIVE) return;
-  const r = await call<Rendered & { coverage?: number }>('view_mask', { photo_id: Number(photoId), mask: { kind: 'words', text }, long_edge: MASK_EDGE, as: 'weights' });
-  if ((r.coverage ?? 1) < 0.0005) throw new Error(`Found no ${text.replace(/^(the|a|an) /i, '')} in this photo.`);
+  const r = await call<Rendered & { coverage?: number }>("view_mask", {
+    photo_id: Number(photoId),
+    mask: { kind: "words", text },
+    long_edge: MASK_EDGE,
+    as: "weights",
+  });
+  if ((r.coverage ?? 1) < 0.0005)
+    throw new Error(
+      `Found no ${text.replace(/^(the|a|an) /i, "")} in this photo.`,
+    );
 }
 
 /** The engine's own Mask (view_mask weights) for one Photo, cached by its description. */
-function engineMask(photoId: string, mask: MaskRef, recipe: string, stamp: number): Promise<string> {
+function engineMask(
+  photoId: string,
+  mask: MaskRef,
+  recipe: string,
+  stamp: number,
+): Promise<string> {
   const key = `${photoId}:${stamp}:${recipe}:${JSON.stringify(mask)}`;
   let p = maskCache.get(key);
   if (!p) {
-    p = call<Rendered>('view_mask', { photo_id: Number(photoId), mask, long_edge: MASK_EDGE, as: 'weights', recipe: JSON.parse(recipe) }).then((r) => toAlpha(r.images[0]));
+    p = call<Rendered>("view_mask", {
+      photo_id: Number(photoId),
+      mask,
+      long_edge: MASK_EDGE,
+      as: "weights",
+      recipe: JSON.parse(recipe),
+    }).then((r) => toAlpha(r.images[0]));
     p.catch(() => maskCache.delete(key));
     maskCache.set(key, p);
-    while (maskCache.size > 48) maskCache.delete(maskCache.keys().next().value!);
+    while (maskCache.size > 48)
+      maskCache.delete(maskCache.keys().next().value!);
   }
   return p;
 }
@@ -207,13 +278,24 @@ function engineMask(photoId: string, mask: MaskRef, recipe: string, stamp: numbe
  * The real Masks of `locals`, as alpha images keyed by local id, for tinting over the
  * engine's render. Only fetched while `enabled` (Masks shown); a Mask that fails is left out.
  */
-export function useEngineMasks(photoId: string, draft: Recipe, enabled: boolean) {
-  const [out, setOut] = useState<{ key: string; masks: Record<string, string> }>();
+export function useEngineMasks(
+  photoId: string,
+  draft: Recipe,
+  enabled: boolean,
+) {
+  const [out, setOut] = useState<{
+    key: string;
+    masks: Record<string, string>;
+  }>();
   const stamp = useBaseStamp();
   // Range masks see the toned image before local adjustments. Geometry and
   // tone must both come from the displayed draft, even before a save lands.
   const recipe = JSON.stringify({ ...draft, local: [] });
-  const json = JSON.stringify(draft.local.filter(l => l.mask.kind !== 'radial' || l.mask.components?.length).map(l => [l.id, l.mask]));
+  const json = JSON.stringify(
+    draft.local
+      .filter((l) => l.mask.kind !== "radial" || l.mask.components?.length)
+      .map((l) => [l.id, l.mask]),
+  );
   const key = JSON.stringify([photoId, stamp, recipe, json]);
   useEffect(() => {
     if (!enabled) return;
@@ -221,11 +303,25 @@ export function useEngineMasks(photoId: string, draft: Recipe, enabled: boolean)
     const list = JSON.parse(json) as [string, MaskRef][];
     if (!list.length) return;
     const timer = window.setTimeout(() => {
-      void Promise.all(list.map(([id, m]) => engineMask(photoId, m, recipe, stamp).then(url => [id, url] as const, () => null))).then(got => {
-        if (on) setOut({ key, masks: Object.fromEntries(got.filter(g => g !== null)) });
+      void Promise.all(
+        list.map(([id, m]) =>
+          engineMask(photoId, m, recipe, stamp).then(
+            (url) => [id, url] as const,
+            () => null,
+          ),
+        ),
+      ).then((got) => {
+        if (on)
+          setOut({
+            key,
+            masks: Object.fromEntries(got.filter((g) => g !== null)),
+          });
       });
     }, 60);
-    return () => { on = false; clearTimeout(timer); };
+    return () => {
+      on = false;
+      clearTimeout(timer);
+    };
   }, [photoId, recipe, stamp, json, key, enabled]);
   return out?.key === key ? out.masks : undefined;
 }
@@ -240,10 +336,17 @@ export interface FoundFace {
 
 /** The faces the engine's local models find in a Photo, left to right (`analyze_photo`, cached). */
 /** The demo Photo's people as face boxes. */
-export const dummyPeople = (p: Photo): FoundFace[] => p.faces.map((f) => ({ x: f.x - f.r, y: f.y - f.r * 1.4, w: f.r * 2, h: f.r * 2.8 }));
+export const dummyPeople = (p: Photo): FoundFace[] =>
+  p.faces.map((f) => ({
+    x: f.x - f.r,
+    y: f.y - f.r * 1.4,
+    w: f.r * 2,
+    h: f.r * 2.8,
+  }));
 
 /** Who is in the Photo, left to right: the engine's faces live, the demo's otherwise. */
-export const peopleOf = (p: Photo): Promise<FoundFace[]> => (LIVE ? findFaces(p.id) : Promise.resolve(dummyPeople(p)));
+export const peopleOf = (p: Photo): Promise<FoundFace[]> =>
+  LIVE ? findFaces(p.id) : Promise.resolve(dummyPeople(p));
 
 export function findFaces(photoId: string): Promise<FoundFace[]> {
   return photoFacts(photoId).then((r) => r.faces);
@@ -261,7 +364,10 @@ export interface DetailTile {
   frame_height: number;
 }
 
-interface Detail { url: string; state?: string }
+interface Detail {
+  url: string;
+  state?: string;
+}
 const detailCache = new Map<string, Promise<Detail>>();
 
 async function decoded(r: Rendered): Promise<Detail> {
@@ -273,38 +379,63 @@ async function decoded(r: Rendered): Promise<Detail> {
 
 /** Ask for a small, native-pixel patch at the zoom anchor first. The settled
  * frame always runs, including for Recipes that require the entire image. */
-export function useDetailRender(photoId: string, recipe: Recipe | null, need: number, have: number, natural: number, enabled: boolean, zoom?: { focus: { x: number; y: number } }) {
+export function useDetailRender(
+  photoId: string,
+  recipe: Recipe | null,
+  need: number,
+  have: number,
+  natural: number,
+  enabled: boolean,
+  zoom?: { focus: { x: number; y: number } },
+) {
   const [out, setOut] = useState<(Detail & { key: string }) | null>(null);
-  const [patch, setPatch] = useState<(DetailTile & { key: string }) | null>(null);
-  const [error, setError] = useState('');
-  const json = recipe ? JSON.stringify(recipe) : '';
+  const [patch, setPatch] = useState<(DetailTile & { key: string }) | null>(
+    null,
+  );
+  const [error, setError] = useState("");
+  const json = recipe ? JSON.stringify(recipe) : "";
   const stamp = useBaseStamp();
-  const edge = need > have * 1.05 ? Math.min(natural, DETAIL_EDGES.find((e) => e >= need) ?? natural) : 0;
-  const key = enabled && edge > have ? `${photoId}|${edge}|${stamp}|${json}` : '';
+  const edge =
+    need > have * 1.05
+      ? Math.min(natural, DETAIL_EDGES.find((e) => e >= need) ?? natural)
+      : 0;
+  const key =
+    enabled && edge > have ? `${photoId}|${edge}|${stamp}|${json}` : "";
   useEffect(() => {
     if (!key) return;
     let live = true;
     let retry: ReturnType<typeof setTimeout>;
-    setError('');
-    const args = { photo_id: Number(photoId), long_edge: edge, ...(json && { recipe: JSON.parse(json) }) };
+    setError("");
+    const args = {
+      photo_id: Number(photoId),
+      long_edge: edge,
+      ...(json && { recipe: JSON.parse(json) }),
+    };
     const tile = setTimeout(() => {
       if (!zoom || edge < natural || detailCache.has(key)) return;
-      void call<Rendered>('render_detail', { ...args, focus: zoom.focus }).then(async (r) => {
-        if (!live || !r.tile) return;
-        const { url } = await decoded(r);
-        if (live) setPatch({ key, ...r.tile, url });
-      }).catch(() => {}); // The full frame can still succeed.
+      void call<Rendered>("render_detail", { ...args, focus: zoom.focus })
+        .then(async (r) => {
+          if (!live || !r.tile) return;
+          const { url } = await decoded(r);
+          if (live) setPatch({ key, ...r.tile, url });
+        })
+        .catch(() => {}); // The full frame can still succeed.
     }, 65);
     const settle = (attempt: number) => {
       let p = detailCache.get(key);
       if (!p) {
-        p = call<Rendered>('render_detail', args).then(decoded);
+        p = call<Rendered>("render_detail", args).then(decoded);
         const entry = p;
-        p.catch(() => { if (detailCache.get(key) === entry) detailCache.delete(key); });
+        p.catch(() => {
+          if (detailCache.get(key) === entry) detailCache.delete(key);
+        });
         detailCache.set(key, p);
-        while (detailCache.size > 4) detailCache.delete(detailCache.keys().next().value!);
+        while (detailCache.size > 4)
+          detailCache.delete(detailCache.keys().next().value!);
       }
-      p.then((result) => { if (live) setOut({ key, ...result }); }).catch(() => {
+      p.then((result) => {
+        if (live) setOut({ key, ...result });
+      }).catch(() => {
         if (!live) return;
         if (!attempt) retry = setTimeout(() => settle(1), 700);
         else setError(key);
@@ -322,15 +453,36 @@ export function useDetailRender(photoId: string, recipe: Recipe | null, need: nu
   const failed = !!key && error === key && !shown;
   const state = shown?.state;
   // Loupe reads the saved Recipe and has no Edit panel polling Denoise.
-  const waiting = !recipe && (state === 'view' || state === 'pending' || (state === 'half' && need > natural / 2));
-  const available = usePoll<{ ready: boolean; half: boolean; full: boolean }>(waiting ? 'denoise_status' : null, { photo_id: Number(photoId) }, 1000);
+  const waiting =
+    !recipe &&
+    (state === "view" ||
+      state === "pending" ||
+      (state === "half" && need > natural / 2));
+  const available = usePoll<{ ready: boolean; half: boolean; full: boolean }>(
+    waiting ? "denoise_status" : null,
+    { photo_id: Number(photoId) },
+    1000,
+  );
   useEffect(() => {
     if (!waiting || !available) return;
-    if (available.full || (available.half && state !== 'half') || (available.ready && state === 'pending')) baseChanged();
+    if (
+      available.full ||
+      (available.half && state !== "half") ||
+      (available.ready && state === "pending")
+    )
+      baseChanged();
   }, [waiting, available, state]);
   return {
-    url: shown?.url ?? null, state, failed, loading: !!key && !shown && !failed,
-    draft: !!key && (!shown || state === 'pending' || state === 'view' || (state === 'half' && need > natural / 2)),
+    url: shown?.url ?? null,
+    state,
+    failed,
+    loading: !!key && !shown && !failed,
+    draft:
+      !!key &&
+      (!shown ||
+        state === "pending" ||
+        state === "view" ||
+        (state === "half" && need > natural / 2)),
     tile: !shown && key && patch?.key === key ? patch : null,
   };
 }
@@ -339,18 +491,46 @@ export function useDetailRender(photoId: string, recipe: Recipe | null, need: nu
 export interface Matched {
   recipe: Recipe;
   missed: boolean;
+  /** Too unlike the source to match: the sliders that would have gone far keep the source's. */
+  unlike: boolean;
 }
 
 /**
  * One Photo of Match layer (`match_layer`, dry run): the Layer copied from `fromId` onto
  * `toId` with its Exposure and Temp solved so it lands the same. The demo copies it as is.
  */
-export async function matchLayer(fromId: string, from: Recipe, localId: string, toId: string, to: Recipe): Promise<Matched> {
+export async function matchLayer(
+  fromId: string,
+  from: Recipe,
+  localId: string,
+  toId: string,
+  to: Recipe,
+): Promise<Matched> {
   if (!LIVE) {
     const layer = from.local.find((l) => l.id === localId);
-    if (!layer) throw new Error('That Layer is gone.');
-    return { recipe: { ...to, local: [...to.local.filter((l) => l.id !== localId), layer] }, missed: false };
+    if (!layer) throw new Error("That Layer is gone.");
+    return {
+      recipe: {
+        ...to,
+        local: [...to.local.filter((l) => l.id !== localId), layer],
+      },
+      missed: false,
+      unlike: false,
+    };
   }
-  const out = await call<{ recipes: Record<string, Recipe>; photos: Record<string, { missed?: boolean }> }>('match_layer', { from_photo: Number(fromId), recipe: from, local_id: localId, photo_ids: [Number(toId)], dry_run: true });
-  return { recipe: { ...emptyRecipe(), ...out.recipes[toId] }, missed: Boolean(out.photos[toId]?.missed) };
+  const out = await call<{
+    recipes: Record<string, Recipe>;
+    photos: Record<string, { missed?: boolean; unlike?: boolean }>;
+  }>("match_layer", {
+    from_photo: Number(fromId),
+    recipe: from,
+    local_id: localId,
+    photo_ids: [Number(toId)],
+    dry_run: true,
+  });
+  return {
+    recipe: { ...emptyRecipe(), ...out.recipes[toId] },
+    missed: Boolean(out.photos[toId]?.missed),
+    unlike: Boolean(out.photos[toId]?.unlike),
+  };
 }

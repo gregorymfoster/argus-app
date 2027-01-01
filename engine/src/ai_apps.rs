@@ -152,13 +152,14 @@ impl Places {
 
     /// Bring `app` forward, with `target` (a file or a link) when there is one.
     pub fn open(&self, app: AiApp, target: Option<&str>) -> Result<()> {
+        let mut open = crate::other_apps::open()?;
         let bundle = self.bundle(app).ok_or_else(|| {
             Error(format!(
                 "{} isn't on this Mac. Install its desktop app and sign in, then try again.",
                 app.name()
             ))
         })?;
-        let out = std::process::Command::new("/usr/bin/open")
+        let out = open
             .arg("-a")
             .arg(&bundle)
             .args(target)
@@ -248,9 +249,7 @@ pub fn show_argus(client: &str) {
         return;
     };
     if app.bundles().iter().any(|b| front.ends_with(b)) {
-        let _ = std::process::Command::new("/usr/bin/open")
-            .arg(argus)
-            .status();
+        let _ = crate::other_apps::open().map(|mut open| open.arg(argus).status());
     }
 }
 

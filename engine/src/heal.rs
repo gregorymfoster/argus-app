@@ -62,6 +62,8 @@ pub struct Spot {
 }
 
 pub const DEFAULT_FEATHER: f64 = 50.0;
+/// Share of a Spot's feather a Remove fades over: at the default, its outer eighth.
+const REMOVE_FADE: f32 = 0.25;
 
 fn default_feather() -> f64 {
     DEFAULT_FEATHER
@@ -214,7 +216,14 @@ pub fn region(s: &Spot, w: usize, h: usize) -> crate::fill::Region {
     let y1 = (px.iter().map(|d| d.1 + d.2).fold(0.0, f32::max).ceil() as usize).min(h);
     let (rw, rh) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
     let mut alpha = vec![0f32; rw * rh];
-    let inner = 1.0 - (s.feather / 100.0) as f32;
+    // A Remove's fade stays in the outer rim: fading over half the radius mixed the thing
+    // being removed back in as a dark or bright ring wherever its outline fell there.
+    let fade = if s.mode == SpotMode::Remove {
+        REMOVE_FADE
+    } else {
+        1.0
+    };
+    let inner = 1.0 - (s.feather / 100.0) as f32 * fade;
     let opacity = (s.opacity / 100.0) as f32;
     for &(cx, cy, rad) in &px {
         let bx0 = ((cx - rad).floor().max(0.0) as usize).max(x0);

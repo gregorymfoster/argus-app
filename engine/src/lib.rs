@@ -67,6 +67,7 @@ pub mod meter;
 pub mod model_lock;
 pub mod naming;
 pub mod noise;
+mod other_apps;
 pub mod paste;
 pub mod people;
 pub mod pipeline;

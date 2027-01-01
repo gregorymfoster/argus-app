@@ -79,7 +79,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "match_layer",
-            description: "Carry one Layer from a Photo to other Photos so it lands the same on each: copies the Layer (its Mask re-resolves on every Photo) and solves its Exposure and Temp per Photo until lightness and warmth under its Mask match the source's (layer_stats' after values). A Layer with the same id is replaced. Reports per Photo what it set, how close it got, and Photos where the Mask found nothing (missed).",
+            description: "Carry one Layer from a Photo to other Photos so it lands the same on each: copies the Layer (its Mask re-resolves on every Photo) and solves its Exposure and Temp per Photo until lightness and warmth under its Mask match the source's (layer_stats' after values). A Layer with the same id is replaced. Reports per Photo what it set, how close it got, Photos where the Mask found nothing (missed), and Photos too unlike the source to match (unlike: a slider that would move more than 2 stops of Exposure or 40 Temp from the source keeps the source's value).",
             input_schema: json!({ "type": "object", "required": ["from_photo", "local_id", "photo_ids"], "properties": { "expected":{"type":"object","description":"Use revisions from review_selection."},
                 "from_photo": id, "local_id": { "type": "string" }, "photo_ids": ids,
                 "recipe": { "type": "object", "description": "The source Photo's unsaved draft." },
@@ -1245,6 +1245,10 @@ struct MatchLayer {
 
 /// Long edge Match layer measures at: enough for a Mask's mean, cheap enough for ~15 renders.
 const MATCH_EDGE: usize = 256;
+/// Most a match moves a Layer's Exposure (stops) or Temp from the source's own: light
+/// changing through a Shoot stays well inside these, an unrelated scene doesn't.
+const MATCH_MOST_EV: f64 = 2.0;
+const MATCH_MOST_TEMP: f64 = 40.0;
 /// Under this share of the frame a Layer's Mask found nothing worth matching on a Photo
 /// (the Apply popover flags the same).
 use crate::carry::MISS_COVER;
@@ -1332,7 +1336,10 @@ fn match_layer(lib: &mut Library, a: MatchLayer, batch: Option<BatchId>) -> Resu
             writes.push((id, r));
             continue;
         }
-        let (exposure, l) = solve(
+        // A match this far from the Layer's own sliders means another scene, not other
+        // light: that slider keeps the source's value, and the Photo says so.
+        let (own_e, own_t) = (layer.adjust.exposure, layer.adjust.temp);
+        let (exposure, mut l) = solve(
             lib,
             &photo,
             &r,
@@ -1344,8 +1351,13 @@ fn match_layer(lib: &mut Library, a: MatchLayer, batch: Option<BatchId>) -> Resu
             "lightness",
             goal_l,
         )?;
-        r.local[at].adjust.exposure = (exposure * 100.0).round() / 100.0;
-        let (temp, b) = solve(
+        let far_e = (exposure - own_e).abs() > MATCH_MOST_EV;
+        r.local[at].adjust.exposure = if far_e {
+            own_e
+        } else {
+            (exposure * 100.0).round() / 100.0
+        };
+        let (temp, mut b) = solve(
             lib,
             &photo,
             &r,
@@ -1357,13 +1369,33 @@ fn match_layer(lib: &mut Library, a: MatchLayer, batch: Option<BatchId>) -> Resu
             "warmth",
             goal_b,
         )?;
-        r.local[at].adjust.temp = temp.round();
-        out.insert(id, json!({
+        let far_t = (temp - own_t).abs() > MATCH_MOST_TEMP;
+        r.local[at].adjust.temp = if far_t { own_t } else { temp.round() };
+        if far_e || far_t {
+            let img = stacked(lib, &photo, &lib.with_look(&photo, &r)?, &base, MATCH_EDGE)?;
+            let got = under(&img, &w);
+            l = got["lightness"].as_f64().unwrap_or(l);
+            b = got["warmth"].as_f64().unwrap_or(b);
+        }
+        let mut v = json!({
             "exposure": r.local[at].adjust.exposure,
             "temp": r.local[at].adjust.temp,
             "lightness": l, "warmth": b,
             "off_by": { "lightness": ((l - goal_l) * 10.0).round() / 10.0, "warmth": ((b - goal_b) * 10.0).round() / 10.0 },
-        }));
+        });
+        if far_e || far_t {
+            let kept = match (far_e, far_t) {
+                (true, true) => "Exposure and Temp",
+                (true, false) => "Exposure",
+                _ => "Temp",
+            };
+            v["unlike"] = json!(true);
+            v["note"] = json!(format!(
+                "this Photo is too unlike the source to match (it needed Exposure {:+.1}, Temp {:+.0}); {kept} kept as on the source",
+                exposure, temp
+            ));
+        }
+        out.insert(id, v);
         writes.push((id, r));
     }
     let ids: Vec<PhotoId> = writes.iter().map(|(id, _)| *id).collect();

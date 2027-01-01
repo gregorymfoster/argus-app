@@ -2,6 +2,8 @@
 //! and thick cloud a hill, so its plane comes out torn there, and an adjustment through it
 //! leaves smudges (DSC07903, 2026-12-31). [`complete`] grows from the cells it is sure of
 //! into the white and the cloud they touch, and drops the haze of doubt everywhere else.
+//! It is also sure of a white wall in shade, below a roof or vines (DSC05699, 2027-01-01),
+//! so sure sky under something solid and darker than the sky over it is dropped first.
 
 /// At least this probability is sky the model is sure of.
 const SURE: f32 = 0.6;
@@ -13,6 +15,11 @@ const BLANK: f32 = 0.86;
 const SMOOTH: f32 = 0.035;
 /// Fewer sure cells than this share of the frame say too little to grow from.
 const ENOUGH: f32 = 0.0018;
+/// A run of this share of the frame's height that isn't sky, under sky, is something solid.
+const GAP: f32 = 0.05;
+/// Sky under something solid that is darker than the sky over it by more than this is a
+/// wall in shade.
+const DARKER: f32 = 0.06;
 /// Cells around the finished sky that keep the model's own soft edge.
 const EDGE: usize = 2;
 
@@ -24,7 +31,10 @@ pub fn complete(sky: &[f32], colours: &[[f32; 3]], people: &[bool], w: usize) ->
         let [r, g, b] = colours[i];
         0.2126 * r + 0.7152 * g + 0.0722 * b
     };
-    let mut open: Vec<usize> = (0..sky.len()).filter(|&i| sky[i] > SURE).collect();
+    let walls = walls(sky, &light, w);
+    let mut open: Vec<usize> = (0..sky.len())
+        .filter(|&i| sky[i] > SURE && !walls[i])
+        .collect();
     if (open.len() as f32) < ENOUGH * sky.len() as f32 {
         return sky.to_vec();
     }
@@ -38,7 +48,7 @@ pub fn complete(sky: &[f32], colours: &[[f32; 3]], people: &[bool], w: usize) ->
     open.iter().for_each(|&i| found[i] = true);
     while let Some(i) = open.pop() {
         for j in around(i, w, h) {
-            if found[j] || people[j] || j / w > low {
+            if found[j] || people[j] || walls[j] || j / w > low {
                 continue;
             }
             let (a, b) = (colours[i], colours[j]);
@@ -61,10 +71,39 @@ pub fn complete(sky: &[f32], colours: &[[f32; 3]], people: &[bool], w: usize) ->
     (0..sky.len())
         .map(|i| match (found[i], near[i]) {
             (true, _) => 1.0,
-            (false, true) => sky[i],
+            (false, true) if !walls[i] => sky[i],
             _ => 0.0,
         })
         .collect()
+}
+
+/// Cells the model calls sky that lie under something solid and are darker than the sky
+/// above it: a shaded white wall below a roof or vines (DSC05699). Open sky seen under
+/// branches is as bright as the sky over them, or brighter near the horizon.
+fn walls(sky: &[f32], light: &impl Fn(usize) -> f32, w: usize) -> Vec<bool> {
+    let h = sky.len() / w.max(1);
+    let gap = ((h as f32 * GAP) as usize).max(1);
+    let mut out = vec![false; sky.len()];
+    for x in 0..w {
+        // The first run of sky from the top: its mean light, and then whether a solid band
+        // has ended it.
+        let (mut sum, mut n, mut solid, mut under) = (0f32, 0usize, 0usize, false);
+        for i in (0..h).map(|y| y * w + x) {
+            if sky[i] > SURE {
+                if !under {
+                    sum += light(i);
+                    n += 1;
+                    solid = 0;
+                } else if light(i) < sum / n as f32 - DARKER {
+                    out[i] = true;
+                }
+            } else if sky[i] < DOUBT {
+                solid += 1;
+                under |= n > 0 && solid >= gap;
+            }
+        }
+    }
+    out
 }
 
 /// The cells beside, above and below cell `i`.
@@ -128,6 +167,22 @@ mod tests {
             "no haze left on the train"
         );
         assert_eq!(at(9, 10), 0.25, "the edge stays the model's");
+    }
+
+    #[test]
+    fn a_shaded_white_wall_under_vines_is_not_sky_but_sky_under_branches_is() {
+        // DSC05699: blue sky, a band of vines, then a white wall in shade the model is sure
+        // of. On the right the sky goes on under the branches, as bright as above them.
+        let at = frame(|x, y| match (x, y) {
+            (_, 0..=7) => (0.99, [0.85, 0.97, 1.0], false),
+            (_, 8..=13) => (0.0, [0.2, 0.35, 0.15], false), // vines and branches
+            (0..=24, 14..=24) => (0.99, [0.70, 0.82, 0.92], false), // the wall
+            (25.., 14..=24) => (0.99, [0.88, 0.98, 1.0], false), // sky near the horizon
+            _ => (0.0, [0.3, 0.4, 0.2], false),
+        });
+        assert_eq!(at(3, 3), 1.0);
+        assert_eq!((at(5, 18), at(20, 20)), (0.0, 0.0), "the wall isn't sky");
+        assert_eq!(at(32, 18), 1.0, "sky under the branches stays");
     }
 
     #[test]

@@ -529,7 +529,7 @@ pub fn export_to(
 pub(crate) const PROOF_EDGE: usize = 800;
 /// Raise it when the same Recipe and source can render differently: the grid's previews,
 /// proofs and exports made before are then drawn again.
-pub const RENDER_VERSION: u32 = 5;
+pub const RENDER_VERSION: u32 = 7;
 
 fn preview(img: &crate::RgbImage, full: bool) -> Option<Vec<u8>> {
     let edge = img.width.max(img.height);
@@ -1017,7 +1017,7 @@ pub fn add_to_apple_photos(paths: &[PathBuf], album: Option<&str>) -> Result<()>
     if paths.is_empty() {
         return Ok(());
     }
-    let mut child = std::process::Command::new("/usr/bin/osascript")
+    let mut child = crate::other_apps::applescript()?
         .arg("-e")
         .arg(apple_photos_script(paths, album))
         .stdout(std::process::Stdio::null())

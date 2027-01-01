@@ -637,13 +637,13 @@ fn redo_of_a_look_tweak_puts_the_tweak_back() {
 
 #[test]
 fn reveal_shows_an_export_folder_and_refuses_anything_else() {
-    std::env::set_var("ARGUS_NO_REVEAL", "1");
     let dir = tempfile::tempdir().unwrap();
     let tools = Tools::new(dir.path().join("lib"));
     let out = dir.path().join("exports");
     std::fs::create_dir_all(&out).unwrap();
     let r = dispatch(&tools, "reveal", json!({ "path": out })).unwrap();
     assert_eq!(r["path"], json!(out));
+    assert_eq!(r["shown"], false, "a test opens no Finder window");
     let file = out.join("a.jpg");
     std::fs::write(&file, b"x").unwrap();
     assert!(dispatch(&tools, "reveal", json!({ "path": file })).is_err());

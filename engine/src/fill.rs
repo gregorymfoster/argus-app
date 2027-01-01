@@ -17,6 +17,8 @@ use rayon::prelude::*;
 pub const WORK_EDGE: usize = 768;
 /// Patch side, in pixels at each level.
 const PATCH: i32 = 7;
+/// How much more a patch's colour counts than its light.
+const HUE: f32 = 4.0;
 const HALF: i32 = PATCH / 2;
 
 /// A float image, `c` channels interleaved.
@@ -218,10 +220,12 @@ impl Level {
                 }
                 let a = self.img.at(ax as usize, ay as usize);
                 let b = self.img.at((sx + dx) as usize, by as usize);
-                for k in 0..3 {
-                    let e = a[k] - b[k];
-                    d += e * e;
-                }
+                let e = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+                // Colour counts more than light: the edge of a chin is dark above and light
+                // below, like a black shirt over a grey sweater, but it isn't grey.
+                let l = (e[0] + e[1] + e[2]) / 3.0;
+                d += 3.0 * l * l
+                    + HUE * ((e[0] - l).powi(2) + (e[1] - l).powi(2) + (e[2] - l).powi(2));
             }
             if d >= best {
                 return d;
@@ -363,11 +367,12 @@ fn vote(l: &mut Level, tg: &[(i32, i32)], nnf: &[(i32, i32)], cost: &[f32]) {
     }
 }
 
-/// The hole at `crop`'s full size from the work-size fill (`fill`, `ww` x `wh`): each
-/// pixel is copied whole from where its patch was matched, so grain and fine structure (a
-/// net's mesh) come with it, plus the work-size fill's tone where the copy differs, smoothed
-/// so seams between copied pieces fade. Voting at work size alone averaged such structure
-/// to a soft grey disc. Pixels with no usable match get the fill scaled up.
+/// The hole at `crop`'s full size from the work-size fill (`fill`, `ww` x `wh`): the fill
+/// scaled up gives the tone, and each pixel adds the fine detail (grain, a net's mesh) of
+/// the pixel its patch was matched to: that pixel minus what work size keeps of it. Voting
+/// at work size alone averaged such detail to a soft grey disc; copying whole pixels brought
+/// the source's tone too, so a match on a chin put a patch of beard on a shirt that the
+/// preview, drawn from the fill, never showed. Pixels with no usable match get the fill.
 fn full_size(
     crop: &Plane,
     hole: &[f32],
@@ -377,35 +382,12 @@ fn full_size(
 ) -> Plane {
     let (cw, ch, ww, wh) = (crop.w, crop.h, fill.w, fill.h);
     let (fx, fy) = (cw as f32 / ww as f32, ch as f32 / wh as f32);
-    let work = crop.resized(ww, wh);
+    // What work size keeps of each pixel; the crop minus it is the detail.
+    let low = crop.resized(ww, wh).resized(cw, ch);
     let mut offset = vec![None; ww * wh];
-    // Tone correction: the fill minus what the copy brings, at work size.
-    let mut corr = vec![vec![0f32; ww * wh]; 3];
     for (&(x, y), &(sx, sy)) in tg.iter().zip(nnf) {
-        let i = y as usize * ww + x as usize;
-        let j = sy as usize * ww + sx as usize;
-        offset[i] = Some((sx - x, sy - y));
-        for (k, c) in corr.iter_mut().enumerate() {
-            c[i] = fill.v[i * 3 + k] - work.v[j * 3 + k];
-        }
+        offset[y as usize * ww + x as usize] = Some((sx - x, sy - y));
     }
-    let r = 3;
-    let corr: Vec<Vec<f32>> = corr
-        .iter()
-        .map(|c| {
-            let b = crate::masks::refine::box_blur(c, ww, wh, r);
-            crate::masks::refine::box_blur(&b, ww, wh, r)
-        })
-        .collect();
-    let corr = Plane {
-        w: ww,
-        h: wh,
-        c: 3,
-        v: (0..ww * wh)
-            .flat_map(|i| [corr[0][i], corr[1][i], corr[2][i]])
-            .collect(),
-    }
-    .resized(cw, ch);
     let mut out = fill.resized(cw, ch);
     out.v
         .par_chunks_mut(cw * 3)
@@ -429,9 +411,8 @@ fn full_size(
                 if hole[j] > 0.01 {
                     continue;
                 }
-                let i = y * cw + x;
                 for k in 0..3 {
-                    row[x * 3 + k] = crop.v[j * 3 + k] + corr.v[i * 3 + k];
+                    row[x * 3 + k] += crop.v[j * 3 + k] - low.v[j * 3 + k];
                 }
             }
         });
@@ -788,6 +769,67 @@ mod tests {
             inside > 0.8 * outside && inside < 1.25 * outside,
             "detail inside {inside} vs around {outside}"
         );
+    }
+
+    /// A hole where a black shirt meets a grey sweater, a chin above them (the 2026-12-31
+    /// report): a chin's edge is dark over light like the shirt over the sweater, and a
+    /// smooth start between them is skin-toned, so the fill took the chin. It mustn't.
+    #[test]
+    fn a_fill_keeps_to_colours_around_the_hole() {
+        let (w, h) = (300usize, 300usize);
+        let mut rng = Rng(11);
+        let picture = RgbImage {
+            width: w,
+            height: h,
+            data: (0..w * h)
+                .flat_map(|i| {
+                    let (x, y) = (i % w, i / w);
+                    let n = rng.range(-8, 8) as f32;
+                    let c = match y {
+                        0..40 => [30.0, 26.0, 24.0],
+                        40..80 => [180.0, 135.0, 112.0],
+                        80..150 => [20.0, 20.0, 22.0],
+                        _ if (x + y / 3) % 8 < 3 => [150.0, 146.0, 142.0],
+                        _ => [175.0, 170.0, 165.0],
+                    };
+                    c.map(|v: f32| (v + n).clamp(0.0, 255.0) as u8)
+                })
+                .collect(),
+        };
+        let (cx, cy, r) = (150.0f32, 150.0f32, 45.0f32);
+        let alpha: Vec<f32> = (0..w * h)
+            .map(|i| {
+                let (x, y) = ((i % w) as f32, (i / w) as f32);
+                f32::from(((x - cx).powi(2) + (y - cy).powi(2)).sqrt() < r)
+            })
+            .collect();
+        for seed in 1..=4 {
+            let mut img = picture.clone();
+            remove(
+                &mut img,
+                &Region {
+                    x0: 0,
+                    y0: 0,
+                    w,
+                    h,
+                    alpha: alpha.clone(),
+                },
+                seed,
+            );
+            // Skin is red over blue by 68, the shirt and sweater by 10 at most.
+            let (mut warm, mut n) = (0f32, 0f32);
+            for (i, &a) in alpha.iter().enumerate() {
+                if a > 0.0 {
+                    warm += f32::from(img.data[i * 3]) - f32::from(img.data[i * 3 + 2]);
+                    n += 1.0;
+                }
+            }
+            assert!(
+                warm / n < 15.0,
+                "seed {seed}: the hole is skin-toned: red over blue {}",
+                warm / n
+            );
+        }
     }
 
     #[test]

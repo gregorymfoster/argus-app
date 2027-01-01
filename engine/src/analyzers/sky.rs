@@ -12,7 +12,8 @@ impl Analyzer for Sky {
         "sky"
     }
     fn version(&self) -> u32 {
-        2
+        // 3: a white wall in shade under sky is no longer sky (masks::sky::complete).
+        3
     }
     fn cost(&self) -> Cost {
         Cost::Model

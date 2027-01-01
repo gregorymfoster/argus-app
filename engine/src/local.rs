@@ -140,7 +140,8 @@ pub fn finish(
 
     for (mask, delta, amount, layering) in &locals {
         let effects = crate::effects::local_part(delta);
-        if effects.is_none() && delta.skin <= 0.0 && delta.eyes <= 0.0 && delta.teeth <= 0.0 {
+        // Retouching needs the whole plane, so only a pure tone change takes the short cut.
+        if effects.is_none() && !delta.retouches() {
             if let Some(radial) = crate::masks::Radial::simple(mask) {
                 if delta.is_tonally_neutral() || *amount == 0.0 {
                     continue;
@@ -221,19 +222,22 @@ pub fn finish(
         }
         // Eyes and teeth inside a local follow the Mask loosely: a faces Mask covers the
         // skin around the eyes, not the eyes themselves.
-        if delta.eyes > 0.0 || delta.teeth > 0.0 {
+        // The loose Mask is widened before the Amount and opacity scale it, so a Layer at
+        // 30% opacity brightens eyes 30% as much.
+        let k = amount * layering.opacity;
+        if (delta.eyes > 0.0 || delta.teeth > 0.0) && k > 0.0 {
             let r = (w.max(h) / 60).max(1);
             let near: Vec<f32> = refine::box_blur(&weight, w, h, r)
                 .into_iter()
-                .map(|v| (v * 4.0).min(1.0))
+                .map(|v| (v / k * 4.0).min(1.0) * k)
                 .collect();
             if let (Some(e), true) = (&eye_plane, delta.eyes > 0.0) {
                 let gated: Vec<f32> = e.iter().zip(&near).map(|(a, b)| a * b).collect();
-                add(&mut eyes, &gated, (delta.eyes / 100.0) as f32 * amount);
+                add(&mut eyes, &gated, (delta.eyes / 100.0) as f32);
             }
             if let (Some(m), true) = (&mouth_plane, delta.teeth > 0.0) {
                 let gated: Vec<f32> = m.iter().zip(&near).map(|(a, b)| a * b).collect();
-                add(&mut teeth, &gated, (delta.teeth / 100.0) as f32 * amount);
+                add(&mut teeth, &gated, (delta.teeth / 100.0) as f32);
             }
         }
     }

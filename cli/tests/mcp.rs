@@ -569,6 +569,9 @@ async fn claudes_extension_follows_the_library_open_in_argus() {
         serde_json::from_slice::<Value>(&p.stdout).unwrap()
     };
     let made = cli(&["connect", "claude"]);
+    // On a Mac with Claude this opened its Install window, for a file gone when the test ended.
+    let next = made["next"].as_str().unwrap();
+    assert!(next.contains("Only the installed Argus"), "{next}");
     let unpacked = tmp.path().join("extension");
     let unzip = std::process::Command::new("unzip")
         .args(["-q", made["file"].as_str().unwrap(), "-d"])

@@ -142,8 +142,6 @@ fn reveal_and_suggest_name_work_on_a_shoot_through_commands() {
     drop(lib);
     let tools = Tools::new(&root);
 
-    let _env = crate::env_lock();
-    std::env::set_var("ARGUS_NO_REVEAL", "1");
     let r = dispatch(&tools, "reveal", json!({ "shoot_id": shoot })).unwrap();
     assert!(
         r["path"]

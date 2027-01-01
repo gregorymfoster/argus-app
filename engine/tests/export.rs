@@ -533,18 +533,21 @@ fn apple_photos_script_quotes_paths_and_albums() {
     );
     let none = argus_engine::export::apple_photos_script(&[PathBuf::from("/x/c.jpg")], None);
     assert!(!none.contains("album"), "{none}");
-    if !cfg!(target_os = "macos") {
-        let l = library("Photos");
-        let err = l
-            .tools
-            .call(
-                "add_to_apple_photos",
-                json!({ "paths": [l.src.join("DSC00.JPG")] }),
-            )
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("needs macOS"), "{err}");
-    }
+    let l = library("Photos");
+    let err = l
+        .tools
+        .call(
+            "add_to_apple_photos",
+            json!({ "paths": [l.src.join("DSC00.JPG")] }),
+        )
+        .unwrap_err()
+        .to_string();
+    let why = if cfg!(target_os = "macos") {
+        "Only the installed Argus"
+    } else {
+        "needs macOS"
+    };
+    assert!(err.contains(why), "{err}");
 }
 
 #[test]

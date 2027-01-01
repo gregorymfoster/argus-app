@@ -558,3 +558,45 @@ fn a_draft_takes_layer_settings_and_a_brushed_remove() {
     );
     assert!(e.contains("blend"), "{e}");
 }
+
+#[test]
+fn a_remove_leaves_no_ring_where_the_thing_was() {
+    // A dark disc on the wall, circled with room to spare as a person or an AI would: the
+    // soft edge used to mix the disc's outline back in as a ring the check called a halo.
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("2026-10-12_wall").join("w.jpg");
+    wall(&path, 5);
+    let mut img = image::open(&path).unwrap().to_rgb8();
+    for (x, y, p) in img.enumerate_pixels_mut() {
+        if (x as f32 - 500.0).hypot(y as f32 - 400.0) < 40.0 {
+            *p = image::Rgb([40, 30, 25]);
+        }
+    }
+    img.save(&path).unwrap();
+    let tools = Tools::new(tmp.path().join("Argus.library"));
+    json1(
+        &tools,
+        "import_folder",
+        json!({ "folder": path.parent().unwrap() }),
+    );
+    let id = json1(&tools, "list_photos", json!({}))[0]["id"]
+        .as_i64()
+        .unwrap();
+    draft(
+        &tools,
+        json!({ "photo_ids": [id], "name": "Clean",
+            "spots": [{ "id": "disc", "mode": "remove", "x": 500.0 / 1200.0, "y": 0.5, "r": 0.045 }] }),
+    );
+    let (v, _) = picture(
+        &tools,
+        "inspect_edit",
+        json!({ "photo_id": id, "edit": "Clean" }),
+    );
+    let findings = v["findings"].as_array().cloned().unwrap_or_default();
+    assert!(
+        findings
+            .iter()
+            .all(|f| !["halo", "seam"].contains(&f["kind"].as_str().unwrap_or(""))),
+        "{v}"
+    );
+}
