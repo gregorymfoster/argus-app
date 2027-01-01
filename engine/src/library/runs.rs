@@ -31,14 +31,14 @@ pub struct Run {
     pub note: Option<String>,
     pub pid: Option<i64>,
     pub total: i64,
-    /// Photos finished (an Export's), from its items.
+    /// Photos finished: an Export's, from its items; an Import's files read so far.
     pub done: i64,
     pub started_at: String,
     pub updated_at: String,
 }
 
 const COLS: &str = "id, kind, label, args, status, note, pid, total, started_at, updated_at,
-    (SELECT COUNT(*) FROM run_items i WHERE i.run_id = runs.id AND i.done = 1)";
+    files_done + (SELECT COUNT(*) FROM run_items i WHERE i.run_id = runs.id AND i.done = 1)";
 
 fn run(r: &Row) -> rusqlite::Result<Run> {
     let args: String = r.get(3)?;
@@ -310,6 +310,17 @@ impl Library {
             root: self.root().to_path_buf(),
             ended: false,
         })
+    }
+
+    /// How far an Import is: `done` of its `total` files read.
+    pub(super) fn set_run_files(&self, id: RunId, done: usize, total: usize) -> Result<()> {
+        self.db
+            .execute(
+                "UPDATE runs SET files_done = ?2, total = ?3 WHERE id = ?1",
+                params![id, done as i64, total as i64],
+            )
+            .map(|_| ())
+            .map_err(db_err)
     }
 
     /// Replace what resumes a run (an Import's Shoot, once it has one).

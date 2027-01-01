@@ -8,6 +8,7 @@ mod catalog;
 mod edit_fit;
 mod find;
 mod fit;
+mod handover;
 mod mcp;
 mod serve;
 mod slow;

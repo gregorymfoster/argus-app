@@ -33,6 +33,14 @@ impl<T> Default for Slow<T> {
 }
 
 impl<T: Send + 'static> Slow<T> {
+    /// Whether work goes on here, or its answer waits, for a call that will be made again.
+    pub fn owes(&self) -> bool {
+        let running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        running
+            .values()
+            .any(|l| !l.work.is_finished() || l.since.elapsed() < self.kept)
+    }
+
     /// The answer to `asked`, or None when it isn't there within `patience`. The work goes on
     /// then, and asking again picks it up.
     pub async fn run(

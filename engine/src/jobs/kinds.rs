@@ -410,7 +410,7 @@ pub(super) fn execute(tools: &Tools, job: &Job, compute: Compute) -> Result<Valu
                 a.shoot_id,
                 a.verify,
                 &why,
-                Some(BACKUP_SLICE),
+                Some(&transfer_turn(tools)?),
                 &|done, total| {
                     let _ = progress.job_progress(
                         id,
@@ -458,7 +458,7 @@ pub(super) fn execute(tools: &Tools, job: &Job, compute: Compute) -> Result<Valu
             let report = if free {
                 lib.free_originals(
                     &ids,
-                    Some(BACKUP_SLICE),
+                    Some(&transfer_turn(tools)?),
                     &|done, total| {
                         let _ = progress.job_progress(id, done as i64, total as i64);
                     },
@@ -706,6 +706,9 @@ pub(super) fn execute(tools: &Tools, job: &Job, compute: Compute) -> Result<Valu
             let n =
                 crate::tagging::tag(tools.library(), chat.as_ref(), &photos, &|done, total| {
                     let _ = progress.job_progress(id, done as i64, total as i64);
+                    if done < total && job.priority < PRIORITY_FOCUS {
+                        let_denoise_finish();
+                    }
                 })?;
             Ok(json!({ "tagged": n, "photos": photos.len() }))
         }
@@ -725,6 +728,9 @@ pub(super) fn execute(tools: &Tools, job: &Job, compute: Compute) -> Result<Valu
                 /// Prepare's: for a likely keeper, Pick or not yet.
                 #[serde(default)]
                 keeper: bool,
+                /// A Draft an AI app looked at asks for it; the saved edit may not.
+                #[serde(default)]
+                looked_at: bool,
             }
             let a: A = args(job)?;
             let lib = Library::open(tools.library())?;
@@ -759,7 +765,7 @@ pub(super) fn execute(tools: &Tools, job: &Job, compute: Compute) -> Result<Valu
             // Prefetch never recalls a RAW. An explicit open can promote a
             // pending Prepare job even after its Photo stopped being a Pick.
             let ahead = a.precompute && job.priority < crate::denoise::PRIORITY_FULL_OPEN;
-            let requested = !ahead && crate::denoise::amount(&recipe) > 0.0;
+            let requested = a.looked_at || (!ahead && crate::denoise::amount(&recipe) > 0.0);
             if !requested && photo.original() == crate::library::Original::InDrive {
                 return Ok(json!({"photo_id":a.photo_id,"skipped":"original in Drive"}));
             }
@@ -795,10 +801,9 @@ pub(super) fn execute(tools: &Tools, job: &Job, compute: Compute) -> Result<Valu
             let started = std::time::Instant::now();
             let id = job.id;
             let progress = std::sync::Mutex::new(lib);
-            let task = crate::progress::here();
             // Made ahead with nobody waiting: on Core ML or not at all. Minutes of every core
             // on the CPU are for a base someone asked for.
-            let or = if ahead {
+            let or = if ahead || a.looked_at {
                 crate::denoise::IfCoreMlFails::GiveUp
             } else {
                 crate::denoise::IfCoreMlFails::UseCpu
@@ -807,12 +812,6 @@ pub(super) fn execute(tools: &Tools, job: &Job, compute: Compute) -> Result<Valu
                 crate::denoise::compute_or(&photo, size, or, &|done, total| {
                     if let Ok(l) = progress.lock() {
                         let _ = l.job_progress(id, done as i64, total as i64);
-                    }
-                    // Between rows of tiles, step aside while the language model is asked
-                    // for something: the two share the GPU, and a Suggestion for the open
-                    // Photo shouldn't crawl behind a Denoise in the other lane.
-                    if done < total {
-                        yield_to_the_model(&task);
                     }
                 })
             })?;
@@ -838,7 +837,7 @@ pub(super) fn execute(tools: &Tools, job: &Job, compute: Compute) -> Result<Valu
                 // (only a Pick's is made). Asked for by the person, the view-size base covers
                 // the Edit view; bigger ones wait for a zoom or an export
                 // (crate::denoise::queue_full_for_view).
-                if ahead && photo.verdict == crate::library::Verdict::Pick {
+                if (ahead || a.looked_at) && photo.verdict == crate::library::Verdict::Pick {
                     let mut lib = Library::open(tools.library())?;
                     crate::denoise::queue_full(
                         &mut lib,
@@ -862,19 +861,36 @@ pub(super) fn execute(tools: &Tools, job: &Job, compute: Compute) -> Result<Valu
     }
 }
 
-/// Wait while the local language model is in use ([`crate::model_lock::wanted`]), saying so
-/// on the job's task.
-fn yield_to_the_model(task: &crate::progress::Here) {
+/// Whether a long transfer should stop after the file it's on and queue the rest: its
+/// [`BACKUP_SLICE`] is up, or someone is waiting for an original to come back from Drive,
+/// which shares the transfers' one lane (2027-01-01: a download waited ten minutes behind a
+/// backup).
+fn transfer_turn(tools: &Tools) -> Result<impl Fn() -> bool> {
+    let lib = Library::open(tools.library())?;
+    let started = std::time::Instant::now();
+    Ok(move || {
+        started.elapsed() >= BACKUP_SLICE
+            || lib
+                .jobs(Some(JobStatus::Queued), Some("download_originals"), 1)
+                .is_ok_and(|waiting| !waiting.is_empty())
+    })
+}
+
+/// Between two Photos' Keywords, wait while a Denoise base is being made, saying so on the
+/// job's task: the two share the GPU, and someone looks at the Denoise first. It was the
+/// other way round until 2027-01-01, when a Shoot's Keywords, one request after another,
+/// left Denoise a row of tiles at a time and made it about 70 times slower.
+fn let_denoise_finish() {
     let mut said = false;
-    while let Some(who) = crate::model_lock::wanted() {
+    while crate::denoise::making() {
         if !said {
-            task.waiting(Some(&who));
+            crate::progress::waiting_here(Some("Denoise goes first"));
             said = true;
         }
         std::thread::sleep(Duration::from_millis(250));
     }
     if said {
-        task.waiting(None);
+        crate::progress::waiting_here(None);
     }
 }
 
@@ -1034,35 +1050,5 @@ mod tests {
             "confirmed files sent twice"
         ))
         .is_ok());
-    }
-
-    /// Denoise steps aside while the language model is asked for something, says so on its
-    /// task, and goes on when the model is free.
-    #[test]
-    fn denoise_waits_while_the_language_model_is_asked() {
-        let task = crate::progress::Task::start("test-denoise-yield", "Denoise", 0);
-        let entered = task.enter();
-        let here = crate::progress::here();
-        drop(entered);
-        let waiting = || {
-            crate::progress::snapshot()
-                .iter()
-                .any(|t| t.label == "Denoise" && t.waiting.is_some())
-        };
-        let turn = crate::model_lock::take(&|_| {});
-        assert!(crate::model_lock::wanted().is_some());
-        let stepped_aside = std::thread::spawn(move || super::yield_to_the_model(&here));
-        let limit = std::time::Instant::now() + std::time::Duration::from_secs(300);
-        while !waiting() {
-            assert!(std::time::Instant::now() < limit, "never said it waits");
-            std::thread::yield_now();
-        }
-        assert!(
-            !stepped_aside.is_finished(),
-            "it went on with the model in use"
-        );
-        drop(turn);
-        stepped_aside.join().unwrap();
-        assert!(!waiting(), "working again");
     }
 }

@@ -76,7 +76,8 @@ pub use worker::*;
 // - `backup` {place, shoot_id?, verify?, why?}: copy the Library to a Backup place
 //   ([`crate::library::Place`]), or with `verify` re-read the copy; progress in MB. Runs at
 //   most [`BACKUP_SLICE`] at a time and queues the rest, so a first backup of a big Library
-//   never holds the AI work up for hours
+//   never holds the AI work up for hours, and stops after the file it's on when an original
+//   is waiting to download
 // - `send_photos` {to: apple_photos|google_photos, paths, album?, shoot_id?}: exported files
 //   into the person's photo app, in an album named after the Shoot ([`crate::google_photos`],
 //   [`crate::export::add_to_apple_photos`]); progress in files. Runs at most [`SEND_SLICE`]
@@ -86,7 +87,7 @@ pub use worker::*;
 //   MB, at most [`BACKUP_SLICE`] at a time, then the rest is queued. Mac only
 // - `free_up_space` {photo_ids?, shoot_id?}: remove originals from the Mac whose copy in a
 //   Google Drive place checks out against Drive now (cloud originals, ADR 0022); progress in
-//   Photos, [`BACKUP_SLICE`] at a time
+//   Photos, in the same turns as `backup`
 // - `download_originals` {photo_ids?, shoot_id?}: bring cloud originals back from Drive,
 //   each checked against the Photo's blake3; progress in MB, ahead of other work when the
 //   person is waiting on it (Edit, Export)
@@ -95,7 +96,7 @@ pub use worker::*;
 // - `resume_run` {run_id}: finish an Export or Import that a quit or crash interrupted
 //   ([`crate::library::Run`]), from the Photo it reached; queued when Argus starts
 
-/// The longest one `backup` job copies before it queues the rest.
+/// The longest one `backup` or `free_up_space` job runs before it queues the rest.
 pub const BACKUP_SLICE: Duration = Duration::from_secs(10 * 60);
 
 /// How long one `convert_edits` job runs before it lets a more urgent one in.

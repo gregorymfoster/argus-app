@@ -1,6 +1,7 @@
 //! Recipe tools: read, write and edit a Photo's Recipe, and render it.
 
 use super::*;
+use crate::library::StagedEdit;
 
 pub(super) fn specs() -> Vec<ToolSpec> {
     let id = json!({ "type": "integer" });
@@ -122,14 +123,14 @@ impl Tools {
                     let photo=lib.find_photo(edit.photo_id)?;
                     let mut recipe=lib.current_recipe(edit.photo_id)?;
                     settings::put(lib,&photo,&mut recipe,&edit.set,edit.relative)?;
-                    edits.push((edit.photo_id,recipe.to_value(),edit.note));
+                    edits.push(StagedEdit{photo:edit.photo_id,title:"Assistant edit".into(),note:edit.note,recipe:recipe.to_value()});
                 }
                 if !a.apply {
                     return one(json!({"applied":false,"suggestion_ids":lib.stage_edits(&edits)?,"photo_ids":ids}));
                 }
                 let batch=batch_or(lib,batch,"Assistant edits")?;
-                for (id,recipe,_) in edits {
-                    lib.write_recipe(id,&recipe,Author::Ai,Some(batch))?;
+                for edit in edits {
+                    lib.write_recipe(edit.photo,&edit.recipe,Author::Ai,Some(batch))?;
                 }
                 one(json!({"applied":true,"batch_id":batch,"photo_ids":ids,"revisions":lib.revisions(&ids)?}))
             })},

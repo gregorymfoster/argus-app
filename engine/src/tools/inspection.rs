@@ -199,6 +199,9 @@ pub(super) fn render_parts(lib: &Library, a: RenderPhoto, max_edge: u32) -> Resu
         ))
     };
     let (img, bounds, denoise) = draw(&effective)?;
+    if denoise["state"] == "pending" {
+        crate::denoise::queue_looked_at(lib, [photo.id])?;
+    }
     let light = crate::signals::light(&img);
     let source = if a.set.is_some()
         || a.recipe.is_some()

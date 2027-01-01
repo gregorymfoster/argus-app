@@ -351,6 +351,52 @@ fn picks_get_their_base_precomputed_when_noisy() {
     assert!(denoise::ready(&c).is_none(), "the clean Pick was skipped");
 }
 
+/// An AI app's Draft asks for Denoise on a Photo nobody has open: the base is made for its
+/// next look, without waiting for an idle Mac, though the saved edit has none and the Photo
+/// isn't a Pick.
+#[test]
+fn an_ai_apps_look_gets_its_denoise_made() {
+    let raw = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/raw-a7rv/DSC07856.ARW");
+    if !raw.is_file() {
+        eprintln!("looked at: needs fixtures/raw-a7rv DSC07856, skipping");
+        return;
+    }
+    let _env = crate::env_lock();
+    std::env::set_var("ARGUS_DENOISE_FAKE", "1");
+    let tmp = tempfile::tempdir().unwrap();
+    let card = tmp.path().join("card");
+    std::fs::create_dir_all(&card).unwrap();
+    std::fs::copy(&raw, card.join("DSC07856.ARW")).unwrap();
+    let tools = Tools::new(tmp.path().join("Argus.library"));
+    json1(
+        &tools,
+        "import_folder",
+        json!({ "folder": card.to_str().unwrap(), "shoot_name": "2026-12-31_Looked-At" }),
+    );
+    jobs::drain(&tools, Compute::Gentle).unwrap();
+    json1(
+        &tools,
+        "save_draft",
+        json!({ "drafts": [{ "photo_ids": [1], "name": "Natural", "set": { "denoise": 34 } }] }),
+    );
+    let look = || {
+        let v = json1(
+            &tools,
+            "render_proofs",
+            json!({ "photo_ids": [1], "edits": ["Natural"] }),
+        );
+        v["cells"][0][9].as_str().unwrap().to_owned()
+    };
+    assert_eq!(look(), "pending");
+    // Everything an idle Mac would do is held, as while the app renders one proof after another.
+    let held = [&jobs::MODEL_KINDS[..], &jobs::SIDE_KINDS[..]].concat();
+    while jobs::run_next_holding(&tools, Compute::Gentle, i64::MIN, &held)
+        .unwrap()
+        .is_some()
+    {}
+    assert_eq!(look(), "view");
+}
+
 /// Denoise is made at the size it is looked at (Greg, 2026-12-15): the view-size base comes
 /// first (35 tiles of a 61 MP frame's 1,080) and shows the Amount at once; a zoom past it
 /// brings the half-size base and, past half size, the full one. The Edit view at Fit keeps

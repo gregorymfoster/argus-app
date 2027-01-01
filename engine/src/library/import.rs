@@ -319,12 +319,14 @@ pub(super) fn run(lib: &mut Library, folder: &Path, opts: &ImportOptions) -> Res
             args["copy_dir"] = serde_json::json!(store_path(&lib.root, d));
         }
         lib.set_run_args(run, &args)?;
+        lib.set_run_files(run, 0, files.len())?;
     }
     let (send, recv) = mpsc::channel();
     let next = AtomicUsize::new(0);
     let (mut imported, mut duplicates, mut failed) = (0, Vec::new(), Vec::new());
     let mut damaged = 0;
     let mut camera_previews = 0;
+    let mut read = 0;
     let mut first_capture: Option<String> = earliest;
     let mut card_gone = false;
     let mut disk_full: Option<String> = None;
@@ -354,6 +356,7 @@ pub(super) fn run(lib: &mut Library, folder: &Path, opts: &ImportOptions) -> Res
                 vec![first]
             };
             let tx = db.unchecked_transaction().map_err(db_err)?;
+            read += ready.len();
             for outcome in ready {
                 task.tick();
                 match outcome {
@@ -413,6 +416,9 @@ pub(super) fn run(lib: &mut Library, folder: &Path, opts: &ImportOptions) -> Res
                     }
                     Outcome::Failed(f) => failed.push(f),
                 }
+            }
+            if let Some(run) = opts.run {
+                lib.set_run_files(run, read, files.len())?;
             }
             tx.commit().map_err(db_err)?;
         }

@@ -1441,6 +1441,17 @@ mod tests {
             p[57]
         );
         assert_eq!(p[40], 0.0);
+        // What AI apps are told (tools/masks.rs): 0.06 past each end by default, none at 0.
+        let reach = |smooth| {
+            let m = Mask::new(Shape::Luminance {
+                lo: 0.3,
+                hi: 0.6,
+                smooth,
+            });
+            let p = c.plane(&m).unwrap();
+            (0..w).filter(|&x| p[x] > 0.0).count()
+        };
+        assert_eq!((reach(0.25), reach(0.0)), (31 + 2 * 6, 31));
         // lo and hi in either order mean the same range.
         let q = c
             .plane(&Mask::new(Shape::Luminance {

@@ -326,7 +326,7 @@ pub struct Report {
     pub skipped: u64,
     /// Files that could not be copied (unreadable, or a different file already there).
     pub failed: Vec<String>,
-    /// False when the time budget ran out first; the next run carries on.
+    /// False when it was told to stop first; the next run carries on.
     pub done: bool,
     /// With `verify`: files whose bytes no longer match their hash.
     pub differ: Vec<String>,
@@ -878,8 +878,8 @@ impl Library {
 
     /// Back the Library up to a place: a fresh copy of the database, then every original
     /// (and preview) the copy doesn't hold yet, each verified by hash. With `shoot`, only
-    /// that Shoot's originals (plus the database). With `budget`, stops when it runs out and
-    /// says so (`done: false`); running again carries on. With `verify`, re-reads every file
+    /// that Shoot's originals (plus the database). Stops after a file when `stop` says so,
+    /// and reports it (`done: false`); running again carries on. With `verify`, re-reads every file
     /// in the copy and checks it against its hash instead of copying.
     /// `progress(done_bytes, total_bytes)`.
     pub fn run_backup(
@@ -888,7 +888,7 @@ impl Library {
         shoot: Option<ShootId>,
         verify: bool,
         why: &str,
-        budget: Option<Duration>,
+        stop: Option<&dyn Fn() -> bool>,
         progress: &dyn Fn(u64, u64),
     ) -> Result<Report> {
         let place = self.backup_place(id)?;
@@ -903,9 +903,9 @@ impl Library {
         let mut state = self.place_state(id)?;
         let result = match (&place.google_drive, verify) {
             (Some(_), true) => self.verify_drive(&place, &mut state, progress),
-            (Some(_), false) => self.copy_to_drive(&place, &mut state, shoot, budget, progress),
+            (Some(_), false) => self.copy_to_drive(&place, &mut state, shoot, stop, progress),
             (None, true) => self.verify_copy(&place, progress),
-            (None, false) => self.copy_to(&place, shoot, budget, progress),
+            (None, false) => self.copy_to(&place, shoot, stop, progress),
         };
         let secs = started.elapsed().as_secs_f64();
         let now = time::now();
@@ -977,7 +977,7 @@ impl Library {
         &self,
         place: &Place,
         shoot: Option<ShootId>,
-        budget: Option<Duration>,
+        stop: Option<&dyn Fn() -> bool>,
         progress: &dyn Fn(u64, u64),
     ) -> Result<Report> {
         if !place.available() {
@@ -987,7 +987,6 @@ impl Library {
                 place.folder.display()
             )));
         }
-        let started = Instant::now();
         let dir = place.copy_dir();
         std::fs::create_dir_all(&dir).map_err(|e| io(&dir, e))?;
         let me = self.library_id()?;
@@ -1037,7 +1036,7 @@ impl Library {
         };
         let mut last_save = Instant::now();
         for item in items {
-            if budget.is_some_and(|b| started.elapsed() >= b) {
+            if stop.is_some_and(|stop| stop()) {
                 report.done = false;
                 break;
             }

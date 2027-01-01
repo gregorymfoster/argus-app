@@ -158,7 +158,7 @@ Sorting a batch of Photos into the ones worth keeping and the ones to drop. The 
 _Avoid_: Filter, triage, select
 
 **Verdict**:
-A Photo's cull outcome, as a Lightroom-style flag: Pick, Reject or Unflagged. The AI cull is cautious (Greg, 2026-10-20): it only proposes Reject, with a reason, for a plainly broken frame it rated 1 star, and leaves picking to the person, whose choice always overrides it.
+A Photo's cull outcome, as a Lightroom-style flag: Pick, Reject or Unflagged. The AI cull is cautious (Greg, 2026-10-20): it only proposes Reject, with a reason, for a plainly broken frame it rated 1 star, and leaves picking to the person, whose choice always overrides it. What an AI app flagged or rated stands over the AI cull too, in this cull and every later one (2027-01-01, **Proposed**, `Library::app_marks`).
 _Avoid_: Maybe, status
 
 **Rating**:
@@ -283,7 +283,7 @@ Edits an AI app puts in front of the person in Argus, full size, for one answer:
 _Avoid_: Question, approval, prompt, Pick (a Pick is the flag; the person chooses a style)
 
 **Draft**:
-A named edit an AI app keeps beside a Photo's saved edit while it works ("Natural", "Editorial"): a complete Recipe, from the saved edit, the original, Auto or another Draft. It lasts across sessions and shows nowhere in the Photo until it becomes a Suggestion or the saved edit, and it can't replace an edit the person made after the Draft began (`engine/src/library/drafts.rs`).
+A named edit an AI app keeps beside a Photo's saved edit while it works ("Natural", "Editorial"): a complete Recipe, from the saved edit, the original, Auto or another Draft. It lasts across sessions and shows nowhere in the Photo until it becomes a Suggestion or the saved edit, which both keep its name, and it can't replace an edit the person made after the Draft began (`engine/src/library/drafts.rs`).
 _Avoid_: Virtual copy, snapshot, branch, Take (a Take is a Suggestion the person is shown)
 
 **Proofs**:

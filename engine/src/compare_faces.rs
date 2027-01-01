@@ -129,23 +129,23 @@ fn main_faces(facts: &analyzers::Facts) -> Vec<Seen> {
 
 /// Say who is who across the Photos, counting people from the left. How many there are.
 fn name_people(read: &mut [(Photo, Vec<Seen>)]) -> usize {
-    let mut faces: Vec<&mut Seen> = read.iter_mut().flat_map(|(_, f)| f).collect();
-    let known: Vec<usize> = (0..faces.len())
-        .filter(|&i| faces[i].vector.is_some())
+    let mut faces: Vec<(PhotoId, &mut Seen)> = read
+        .iter_mut()
+        .flat_map(|(photo, faces)| faces.iter_mut().map(|f| (photo.id, f)))
+        .filter(|(_, f)| f.vector.is_some())
         .collect();
-    let vectors: Vec<&[f32]> = known
+    let vectors: Vec<(PhotoId, &[f32])> = faces
         .iter()
-        .filter_map(|&i| faces[i].vector.as_deref())
+        .filter_map(|(photo, f)| Some((*photo, f.vector.as_deref()?)))
         .collect();
-    let mut groups = people::group(&vectors);
-    let x = |g: &Vec<usize>| {
-        g.iter().map(|&k| faces[known[k]].at.x).sum::<f32>() / g.len().max(1) as f32
-    };
+    let mut groups = people::group_within(&vectors);
+    let x =
+        |g: &Vec<usize>| g.iter().map(|&k| faces[k].1.at.x).sum::<f32>() / g.len().max(1) as f32;
     groups.sort_by(|a, b| x(a).total_cmp(&x(b)));
     let people = groups.len();
     for (who, group) in groups.into_iter().enumerate() {
         for k in group {
-            let face = &mut faces[known[k]];
+            let face = &mut faces[k].1;
             face.who = Some(who);
             face.person = Some(letter(who));
         }

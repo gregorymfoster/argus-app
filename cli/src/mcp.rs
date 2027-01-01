@@ -4,6 +4,7 @@
 //! to stderr.
 
 use crate::catalog;
+use crate::handover::{Handover, Who};
 use crate::slow::Slow;
 use argus_engine::ai_apps::{AiApp, Places};
 use argus_engine::board;
@@ -14,12 +15,12 @@ use rmcp::model::{
     ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
     ToolAnnotations,
 };
-use rmcp::service::RequestContext;
-use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt};
+use rmcp::service::{Peer, RequestContext, ServiceError};
+use rmcp::{ErrorData, RoleClient, RoleServer, ServerHandler, ServiceExt};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 /// What an AI app reads on connecting. Claude's own app drops it and Codex shows its model
 /// about the first 250 characters, so it only leads to `start_here`, which every app gets
@@ -48,33 +49,7 @@ struct Server {
     open: Mutex<Option<Open>>,
     compact: bool,
     slow: Slow<argus_engine::Result<Vec<Part>>>,
-    program: Program,
-}
-
-/// The program file this helper runs from. AI apps keep a helper for as long as they're open,
-/// so after Argus updates they go on with the old tools and the old guide.
-struct Program {
-    file: PathBuf,
-    written: Option<SystemTime>,
-}
-
-impl Program {
-    fn this() -> Self {
-        let file = std::env::current_exe().unwrap_or_default();
-        Program {
-            written: Self::written(&file),
-            file,
-        }
-    }
-
-    fn written(file: &Path) -> Option<SystemTime> {
-        file.metadata().and_then(|m| m.modified()).ok()
-    }
-
-    /// Whether another version has taken its place since.
-    fn replaced(&self) -> bool {
-        Self::written(&self.file).is_some_and(|now| Some(now) != self.written)
-    }
+    handover: Handover,
 }
 
 /// The Library the client has been told about, and when it last called.
@@ -117,6 +92,33 @@ impl Server {
             last: Instant::now(),
         });
         Ok(tools)
+    }
+
+    /// The helper of a newer Argus, which answers in this one's place once Argus has updated.
+    /// It asks for start_here first, so the AI also reads the new guide. An answer still owed
+    /// here is given here.
+    async fn next(&self, context: &RequestContext<RoleServer>) -> Option<Peer<RoleClient>> {
+        if self.slow.owes() {
+            return None;
+        }
+        match self.handover.who(context.client_info()).await {
+            Who::Us => None,
+            Who::Next { peer, first } => {
+                if first {
+                    // An app that can't hear it keeps its list; the calls go on either way.
+                    let _ = context.peer.notify_tool_list_changed().await;
+                }
+                Some(peer)
+            }
+        }
+    }
+}
+
+/// What the new helper couldn't answer, as this one's own error.
+fn passed_on(e: ServiceError) -> ErrorData {
+    match e {
+        ServiceError::McpError(e) => e,
+        e => ErrorData::internal_error(e.to_string(), None),
     }
 }
 
@@ -170,16 +172,23 @@ fn hints(tool: &str, read_only: bool) -> ToolAnnotations {
 
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        let can = ServerCapabilities::builder()
+            .enable_tools()
+            .enable_tool_list_changed()
+            .build();
+        ServerConfig::new(can)
             .with_server_info(Implementation::new("argus", argus_engine::VERSION))
             .with_instructions(INSTRUCTIONS)
     }
 
     async fn list_tools(
         &self,
-        _request: Option<PaginatedRequestParams>,
+        request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
+        if let Some(next) = self.next(&context).await {
+            return next.list_tools(request).await.map_err(passed_on);
+        }
         // The first thing every client asks.
         Places::of_this_mac().saw(&caller(&context));
         let tools = catalog::list(self.compact)
@@ -204,6 +213,10 @@ impl ServerHandler for Server {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
+        if let Some(next) = self.next(&context).await {
+            let answer = next.call_tool(request).await.map_err(passed_on)?;
+            return Ok(answer.into());
+        }
         let name = request.name.to_string();
         let client = caller(&context);
         let tools = match self.tools(&name, &client) {
@@ -234,14 +247,7 @@ impl ServerHandler for Server {
         };
         let out = out.map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
         Ok(match out {
-            Ok(mut parts) => {
-                if let ("start_here", true, Some(Part::Json(v))) =
-                    (&*tool, self.program.replaced(), parts.first_mut())
-                {
-                    v["argus_was_updated"] = "Argus was updated after your app started, so these are its old tools. Before you begin, ask the person to quit your app and open it again.".into();
-                }
-                reply(parts, read_only, reads)
-            }
+            Ok(parts) => reply(parts, read_only, reads),
             Err(e) => CallToolResult::error(vec![ContentBlock::text(e.to_string())]),
         }
         .into())
@@ -369,6 +375,12 @@ pub fn run(library: Option<&Path>, compact: bool) -> Result<(), Box<dyn std::err
         argus_engine::library::Library::open(library)?;
         eprintln!("argus mcp: serving Library {} on stdio", library.display());
     } else {
+        // The one before goes on until this one can open the Library.
+        if std::env::var_os(crate::handover::TAKES_OVER).is_some() {
+            if let Ok(library) = argus_engine::libraries::open_in_app() {
+                argus_engine::library::Library::open(&library)?;
+            }
+        }
         // The client may start before Argus has a Library: each call then says so.
         eprintln!("argus mcp: serving the Library open in Argus on stdio");
     }
@@ -377,7 +389,7 @@ pub fn run(library: Option<&Path>, compact: bool) -> Result<(), Box<dyn std::err
         open: Mutex::default(),
         compact,
         slow: Slow::default(),
-        program: Program::this(),
+        handover: Handover::watch(),
     };
     // Reviewing a selection should not start unrelated queued deliveries or imports.
     // The window runs the Queue. Headless clients may explicitly opt in.

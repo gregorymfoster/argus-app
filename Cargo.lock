@@ -143,6 +143,7 @@ dependencies = [
  "png",
  "rayon",
  "rmcp",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",

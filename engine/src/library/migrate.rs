@@ -3,6 +3,10 @@
 //! a crash mid-upgrade leaves the Library at the last whole version. Before upgrading an
 //! existing Library, a copy of its database goes into `backups/` (ADR 0009).
 //!
+//! An update puts the new version in place while the old app is still open, and the helper an
+//! AI app starts is then ahead of it. The old app can't open an upgraded Library, so only the
+//! app itself upgrades one that is open in Argus; everything else waits for the restart.
+//!
 //! To change the schema: append a step to [`STEPS`] and make the same change in
 //! `schema.sql`. `tests/library_safety.rs` checks that an upgraded Library ends up with
 //! exactly the tables and columns of a new one.
@@ -11,6 +15,7 @@ use super::{backup, db_err, store_path, PhotoId};
 use crate::{Error, Result};
 use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// One upgrade, run inside a write transaction. It gets the Library folder for steps that
 /// need more than SQL (rewriting paths, say).
@@ -39,6 +44,8 @@ const STEPS: &[Step] = &[
     v20_inspections,
     v21_briefs,
     v22_new_rendering,
+    v23_version_names,
+    v24_import_progress,
 ];
 
 /// The schema version this Argus writes.
@@ -367,6 +374,25 @@ fn v22_new_rendering(tx: &Transaction, _root: &Path) -> Result<()> {
     super::convert::mark_old(tx)
 }
 
+/// A Version saved from a Draft or a Suggestion keeps its name.
+fn v23_version_names(tx: &Transaction, _root: &Path) -> Result<()> {
+    if has_column(tx, "recipe_versions", "name")? {
+        return Ok(());
+    }
+    sql(tx, "ALTER TABLE recipe_versions ADD COLUMN name TEXT")
+}
+
+/// An Import's Run says how many of its files are in.
+fn v24_import_progress(tx: &Transaction, _root: &Path) -> Result<()> {
+    if has_column(tx, "runs", "files_done")? {
+        return Ok(());
+    }
+    sql(
+        tx,
+        "ALTER TABLE runs ADD COLUMN files_done INTEGER NOT NULL DEFAULT 0",
+    )
+}
+
 fn has_column(tx: &Transaction, table: &str, column: &str) -> Result<bool> {
     tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)",
@@ -385,6 +411,13 @@ pub fn user_version(db: &Connection) -> Result<i64> {
         .map_err(db_err)
 }
 
+static THE_APP: AtomicBool = AtomicBool::new(false);
+
+/// This program is the app, not a helper or a command: it's the restart the others wait for.
+pub fn this_is_the_app() {
+    THE_APP.store(true, Ordering::Relaxed);
+}
+
 /// Bring the Library's database to [`LATEST`]. Safe to race: each step re-reads the
 /// version under the write lock, so two processes opening an old Library never both
 /// apply a step.
@@ -399,6 +432,12 @@ pub fn run(db: &mut Connection, root: &Path) -> Result<()> {
         return Ok(());
     }
     if found > 0 {
+        let open_in_argus = crate::jobs::worker_present(root) == Some(true);
+        if open_in_argus && !THE_APP.load(Ordering::Relaxed) {
+            return Err(Error(
+                "Argus was updated, but the one that's open is still the version before. Click Restart to update at the bottom right of Argus, then try again.".into(),
+            ));
+        }
         backup::snapshot(db, root, &format!("pre-v{LATEST}"))?;
     }
     loop {

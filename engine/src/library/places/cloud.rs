@@ -64,7 +64,7 @@ pub struct CloudReport {
     /// Photos left as they were, each with why ("not in Google Drive yet", ...).
     pub skipped: Vec<String>,
     pub failed: Vec<String>,
-    /// False when the time budget ran out first; the rest is queued.
+    /// False when it was told to stop first; the rest is queued.
     pub done: bool,
 }
 
@@ -223,20 +223,19 @@ impl Library {
     pub fn free_up_space(
         &self,
         photos: &[PhotoId],
-        budget: Option<Duration>,
+        stop: Option<&dyn Fn() -> bool>,
         progress: &dyn Fn(u64, u64),
     ) -> Result<CloudReport> {
-        self.free_originals(photos, budget, progress, false)
+        self.free_originals(photos, stop, progress, false)
     }
 
     pub(crate) fn free_originals(
         &self,
         photos: &[PhotoId],
-        budget: Option<Duration>,
+        stop: Option<&dyn Fn() -> bool>,
         progress: &dyn Fn(u64, u64),
         automatic: bool,
     ) -> Result<CloudReport> {
-        let started = Instant::now();
         let keep = self.keep_originals()?;
         let mut planned = BTreeMap::new();
         if automatic {
@@ -257,7 +256,7 @@ impl Library {
         let total = items.len() as u64;
         progress(0, total);
         for (n, (id, stored, bytes, hash)) in items.into_iter().enumerate() {
-            if budget.is_some_and(|b| started.elapsed() >= b) {
+            if stop.is_some_and(|stop| stop()) {
                 r.done = false;
                 break;
             }
@@ -635,7 +634,25 @@ impl Library {
             )
             .map_err(db_err)?;
         let rows = q.query_map([], |r| r.get(0)).map_err(db_err)?;
-        rows.collect::<std::result::Result<_, _>>().map_err(db_err)
+        let mut busy: BTreeSet<PhotoId> = rows
+            .collect::<std::result::Result<_, _>>()
+            .map_err(db_err)?;
+        // What an AI app has in hand, but for the frames turned down (2027-01-01: originals
+        // went to Drive between its looks, and every render and check of them failed).
+        let mut q = self
+            .db
+            .prepare(
+                "SELECT p.id FROM photos p LEFT JOIN verdicts v ON v.photo_id = p.id
+                 WHERE p.shoot_id = ?1 AND COALESCE(v.verdict, '') <> 'reject'",
+            )
+            .map_err(db_err)?;
+        for shoot in self.shoots_at_work()? {
+            let rows = q.query_map([shoot], |r| r.get(0)).map_err(db_err)?;
+            for id in rows {
+                busy.insert(id.map_err(db_err)?);
+            }
+        }
+        Ok(busy)
     }
 
     // Compare the particular Photo before and after the Drive request. A

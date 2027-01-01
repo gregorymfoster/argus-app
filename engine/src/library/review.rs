@@ -30,15 +30,12 @@ impl Library {
     }
 
     pub(crate) fn revision(&self, id: PhotoId) -> Result<String> {
-        let photo = self.find_photo(id)?;
-        let saved = self.read_recipe(id)?;
-        let Some(saved) = saved else {
+        let Some(saved) = self.read_recipe(id)? else {
+            self.find_photo(id)?;
             return Ok("0".into());
         };
-        let r = Recipe::from_value(&saved.recipe)?;
-        let effective = self.with_look(&photo, &r)?;
-        let hash = blake3::hash(effective.to_value().to_string().as_bytes());
-        Ok(format!("{}.{}", saved.version, &hash.to_hex()[..16]))
+        let hash = self.edit_hash(id, &Recipe::from_value(&saved.recipe)?)?;
+        Ok(format!("{}.{hash}", saved.version))
     }
 
     pub(crate) fn revisions(&self, ids: &[PhotoId]) -> Result<BTreeMap<PhotoId, String>> {

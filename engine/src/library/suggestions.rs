@@ -16,6 +16,7 @@ pub struct Suggestion {
     pub reference_id: Option<PhotoId>,
     pub rank: i64,
     pub proposal: Option<i64>,
+    /// An AI app's: the saved edits it may replace ([`Library::bases`]).
     #[serde(skip)]
     base_revision: Option<String>,
     pub title: String,
@@ -26,6 +27,14 @@ pub struct Suggestion {
     /// open | accepted | dismissed
     pub status: String,
     pub at: String,
+}
+
+/// An edit an AI app offers on a Photo, by the name it gave it.
+pub(crate) struct StagedEdit {
+    pub photo: PhotoId,
+    pub title: String,
+    pub note: String,
+    pub recipe: Value,
 }
 
 const COLS: &str =
@@ -98,9 +107,10 @@ impl Library {
         Ok(ids)
     }
 
-    /// Store one reviewed set separately from local Suggestions. The caller holds the
-    /// writer transaction, so the first row id identifies the whole proposal.
-    pub(crate) fn stage_edits(&self, edits: &[(PhotoId, Value, String)]) -> Result<Vec<i64>> {
+    /// Store an AI app's edits separately from local Suggestions, after the ones it already
+    /// offers on each Photo; the same name again takes the earlier one's place. The caller
+    /// holds the writer transaction, so the first row id identifies the whole proposal.
+    pub(crate) fn stage_edits(&self, edits: &[StagedEdit]) -> Result<Vec<i64>> {
         let mut ids = Vec::new();
         let group: i64 = self
             .db
@@ -109,15 +119,65 @@ impl Library {
             })
             .map_err(db_err)?;
         let at = time::now();
-        for (id, recipe, note) in edits {
-            self.check_blur(*id, recipe)?;
-            self.db.execute("UPDATE suggestions SET status='dismissed' WHERE photo_id=?1 AND proposal IS NOT NULL AND status='open'",[id]).map_err(db_err)?;
-            self.db.execute("INSERT INTO suggestions (photo_id,rank,title,note,recipe,status,at,proposal,base_revision)
-                VALUES (?1,1,'Assistant edit',?2,?3,'open',?4,?5,?6)",
-                params![id,note,recipe.to_string(),at,group,self.revision(*id)?]).map_err(db_err)?;
+        for e in edits {
+            self.check_blur(e.photo, &e.recipe)?;
+            self.db
+                .execute(
+                    "UPDATE suggestions SET status = 'dismissed'
+                     WHERE photo_id = ?1 AND proposal IS NOT NULL AND status = 'open' AND title = ?2",
+                    params![e.photo, e.title],
+                )
+                .map_err(db_err)?;
+            let bases = serde_json::json!([self.saved_hash(e.photo)?]).to_string();
+            self.db
+                .execute(
+                    "INSERT INTO suggestions (photo_id, rank, title, note, recipe, status, at, proposal, base_revision)
+                     VALUES (?1, (SELECT COALESCE(MAX(rank), 0) + 1 FROM suggestions
+                                  WHERE photo_id = ?1 AND proposal IS NOT NULL AND status = 'open'),
+                             ?2, ?3, ?4, 'open', ?5, ?6, ?7)",
+                    params![e.photo, e.title, e.note, e.recipe.to_string(), at, group, bases],
+                )
+                .map_err(db_err)?;
             ids.push(self.db.last_insert_rowid());
         }
         Ok(ids)
+    }
+
+    /// Hashes of the saved edits an AI app's Suggestion may replace: the one it was made
+    /// against, and each take accepted beside it since, so the person can switch between
+    /// them. None for Argus's own Suggestions, which go on top of anything.
+    fn bases(&self, s: &Suggestion) -> Result<Option<Vec<String>>> {
+        let Some(base) = &s.base_revision else {
+            return Ok(None);
+        };
+        Ok(Some(match serde_json::from_str(base) {
+            Ok(list) => list,
+            // Before schema v23: the Photo's revision then, "12.<hash>", or "0" unedited.
+            Err(_) => vec![match base.split_once('.') {
+                Some((_, hash)) => hash.to_string(),
+                None => self.edit_hash(s.photo_id, &Default::default())?,
+            }],
+        }))
+    }
+
+    /// The Photo's saved edit went from `was` to `now`, one of an AI app's own takes: the
+    /// others it offers there still stand.
+    pub(super) fn takes_follow(&self, photo: PhotoId, was: &str, now: &str) -> Result<()> {
+        for s in self.suggestions(Some(photo), None, false)? {
+            let Some(mut bases) = self.bases(&s)? else {
+                continue;
+            };
+            if bases.iter().any(|b| b == was) && !bases.iter().any(|b| b == now) {
+                bases.push(now.into());
+                self.db
+                    .execute(
+                        "UPDATE suggestions SET base_revision = ?2 WHERE id = ?1",
+                        params![s.id, serde_json::json!(bases).to_string()],
+                    )
+                    .map_err(db_err)?;
+            }
+        }
+        Ok(())
     }
 
     /// Open and accepted Suggestions (or dismissed ones too, with `all`) for one Photo or a
@@ -134,7 +194,7 @@ impl Library {
                 "SELECT {COLS} FROM suggestions s JOIN photos p ON p.id = s.photo_id
                  WHERE (?1 IS NULL OR s.photo_id = ?1) AND (?2 IS NULL OR p.shoot_id = ?2)
                    AND (?3 OR s.status != 'dismissed')
-                 ORDER BY p.captured_at, s.rank"
+                 ORDER BY p.captured_at, s.proposal IS NULL, s.rank"
             ))
             .map_err(db_err)?;
         let rows = stmt
@@ -191,23 +251,20 @@ impl Library {
             .collect::<Result<Vec<_>>>()?;
         let mut guarded = std::collections::HashSet::new();
         for s in &list {
-            if let Some(base) = &s.base_revision {
-                if s.status != "open"
-                    || &self.revision(s.photo_id)? != base
-                    || !guarded.insert(s.photo_id)
-                {
+            if let Some(bases) = self.bases(s)? {
+                if s.status == "dismissed" || !bases.contains(&self.saved_hash(s.photo_id)?) {
                     return Err(Error(format!(
                         "Photo {} changed since the assistant reviewed it. Ask for a fresh edit.",
                         s.photo_id
                     )));
                 }
+                guarded.insert(s.photo_id);
             }
         }
-        if list
-            .iter()
-            .any(|s| s.proposal.is_none() && guarded.contains(&s.photo_id))
-        {
-            return Err(Error("Select one edit per Photo".into()));
+        for id in guarded {
+            if list.iter().filter(|s| s.photo_id == id).count() > 1 {
+                return Err(Error("Select one edit per Photo".into()));
+            }
         }
         let label = match list.as_slice() {
             [one] => format!("Suggestion: {}", one.title),
@@ -219,15 +276,22 @@ impl Library {
             let recipe = match amount {
                 Some(a) if a != 1.0 => self.suggestion_at(&s, a)?,
                 _ if crate::crop_offer::is_offer(&s.title) => self.framed(s.photo_id, &s.recipe)?,
+                // An AI app's take is a whole edit, as it was shown.
+                _ if s.proposal.is_some() => s.recipe.clone(),
                 _ => self.keeping_spots(s.photo_id, s.recipe.clone())?,
             };
+            let was = self.saved_hash(s.photo_id)?;
             let version = self.write_recipe(s.photo_id, &recipe, Author::Ai, Some(batch))?;
+            self.name_version(s.photo_id, version, &format!("Suggestion: {}", s.title))?;
+            if s.proposal.is_some() {
+                self.takes_follow(s.photo_id, &was, &self.saved_hash(s.photo_id)?)?;
+            }
             // Only the newest accepted one reads as accepted; an earlier pick is open again.
             // A crop offer only frames the Photo, so it and the look beside it both stand.
             let offer = crate::crop_offer::is_offer(&s.title);
             self.db
                 .execute(
-                    "UPDATE suggestions SET status = CASE WHEN id = ?1 THEN 'accepted' WHEN proposal IS NOT NULL THEN 'dismissed' ELSE 'open' END
+                    "UPDATE suggestions SET status = CASE WHEN id = ?1 THEN 'accepted' ELSE 'open' END
                      WHERE photo_id = ?2 AND (id = ?1 OR (NOT ?3 AND status = 'accepted' AND title NOT LIKE ?4))",
                     params![s.id, s.photo_id, offer, format!("{}%", crate::crop_offer::PREFIX)],
                 )

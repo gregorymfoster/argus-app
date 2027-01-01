@@ -75,7 +75,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "commit_drafts",
-            description: "Finish with Drafts, one per Photo. By default they become Suggestions the person reviews in Argus. With apply true (they asked you to edit), each is saved in one undoable batch. Nothing is saved if the person edited a Photo since its Draft was made. not_inspected lists Drafts inspect_edit hasn't seen.",
+            description: "Finish with Drafts. By default they become Suggestions to review in Argus, several on a Photo side by side. With apply true (they asked you to edit), one per Photo is saved, in one undoable batch. Nothing is saved if the person edited a Photo since its Draft was made. not_inspected lists Drafts inspect_edit hasn't seen.",
             input_schema: json!({ "type": "object", "required": ["drafts"], "additionalProperties": false, "properties": {
                 "drafts": { "type": "array", "minItems": 1, "items": { "type": "object", "required": ["photo_ids", "name"], "additionalProperties": false,
                     "properties": { "photo_ids": ids, "name": { "type": "string" } } } },
@@ -90,8 +90,8 @@ The same name again refines it. \
 e.g. {\"drafts\": [{\"photo_ids\": [7, 9], \"name\": \"Editorial\", \"set\": {\"contrast\": 12}, \"local\": [{\"id\": \"face\", \"mask\": {\"kind\": \"faces\"}, \"adjust\": {\"exposure\": 0.3}}]}]}, \
 then {\"photo_ids\": [9], \"name\": \"Editorial\", \"set\": {\"local.face.exposure\": 0.15}}.";
 
-const INSPECT_DOC: &str = "See what an edit did to a Photo: a board (before and after, faces at 100%, what each new Spot left behind, each suspicious place) and measurements: \
-findings (seams at Mask edges, halos, smoothed-over skin, lifted noise, new clipping; each with panel and local_id), faces and local adjustments before and after (CIELAB light and chroma, clipped percent, detail_kept 0..1). \
+const INSPECT_DOC: &str = "See what an edit did to a Photo: a board (before and after, faces at 100%, each new Spot, each suspicious place), \
+findings (Mask seams, halos, smoothed skin, lifted noise, new clipping; each with its panel and local_id), and light, color and detail_kept (0..1) per face and local adjustment. \
 Findings are places to look, not verdicts. None can still mean a wrong Mask, so read the board.";
 
 #[derive(Deserialize)]
@@ -270,68 +270,136 @@ impl Tools {
     }
 
     fn save_drafts(&self, lib: &mut Library, a: SaveDrafts) -> Result<Vec<Part>> {
-        // Work out every Draft first: picking a Spot's source or measuring Auto is slow, and
-        // one bad entry should leave them all as they were.
-        let mut ready: Vec<(PhotoId, &DraftEdit, DraftStart, Recipe, String)> = Vec::new();
+        // Work out every Draft first: picking a Spot's source or measuring Auto is slow.
         let yours = crate::presets::yours(lib)?;
+        let mut ready = Vec::new();
         for d in &a.drafts {
             settings::read_heads(lib, &d.photo_ids, &d.set);
-            let preset = match &d.preset {
-                Some(p) => Some(crate::presets::find_in(lib, p)?),
-                None => None,
-            };
             for &id in &d.photo_ids {
-                let photo = lib.find_photo(id)?;
-                let was = lib.draft(id, &d.name).ok();
-                let from = match (&d.from, &was) {
-                    (Some(f), _) => f.as_str(),
-                    (None, Some(_)) => d.name.as_str(),
-                    (None, None) => "saved",
-                };
-                let start = lib.draft_start(id, from)?;
-                let mut r = match &d.recipe {
-                    Some(v) => Recipe::from_value(v)?,
-                    None if from == "auto" => self.auto_recipe(id, &start.recipe)?,
-                    None => start.recipe.clone(),
-                };
-                if let Some(p) = &preset {
-                    r = crate::presets::apply_among(&r, p, 1.0, &yours)?;
-                }
-                for path in d.remove.iter() {
-                    let had = r.local.len() + r.spots.len();
-                    r.local.retain(|l| &l.id != path);
-                    r.spots.retain(|s| &s.id != path);
-                    if r.local.len() + r.spots.len() == had {
-                        return Err(Error(format!(
-                            "Photo {id}: nothing called {path:?} to remove"
-                        )));
-                    }
-                }
-                let at = |e: Error| Error(format!("Photo {id}: {e}"));
-                for c in &d.local {
-                    put_local(lib, &photo, &mut r, c).map_err(at)?;
-                }
-                for c in &d.spots {
-                    put_spot(lib, &photo, &mut r, c).map_err(at)?;
-                }
-                settings::put(lib, &photo, &mut r, &d.set, d.relative).map_err(at)?;
-                r.global = r.global.clamped();
-                let note = d
-                    .note
-                    .clone()
-                    .or_else(|| was.map(|w| w.note))
-                    .unwrap_or_default();
-                ready.push((id, d, start, r, note));
+                ready.push((id, d, self.work_out(lib, id, d, &yours)));
             }
         }
+        // One that can't be made stops only itself.
+        let mut failed = Failed::default();
+        let mut made: Vec<(Value, Vec<PhotoId>)> = Vec::new();
         lib.atomic(|lib| {
-            let mut out = Vec::new();
-            for (id, d, start, r, note) in &ready {
-                lib.save_draft(*id, &d.name, r, start, note)?;
-                out.push(json!({ "photo_id": id, "name": d.name.trim(), "local": locals(r), "spots": r.spots.len() }));
+            for (id, d, draft) in ready {
+                let saved = draft.and_then(|(start, r, note)| {
+                    lib.save_draft(id, &d.name, &r, &start, &note)?;
+                    Ok(json!({ "name": d.name.trim(), "local": locals(&r), "spots": r.spots.len() }))
+                });
+                match saved {
+                    Err(e) => failed.add(id, Some(d.name.trim()), e),
+                    Ok(row) => match made.iter_mut().find(|(like, _)| *like == row) {
+                        Some((_, ids)) => ids.push(id),
+                        None => made.push((row, vec![id])),
+                    },
+                }
             }
-            one(json!({ "drafts": out }))
+            Ok(())
+        })?;
+        failed.check(made.is_empty())?;
+        let drafts: Vec<Value> = made
+            .into_iter()
+            .map(|(mut row, ids)| {
+                row["photo_ids"] = json!(ids);
+                row
+            })
+            .collect();
+        one(json!({ "drafts": drafts, "failed": failed.rows() }))
+    }
+
+    /// One Photo's Draft as `d` asks for it: where it starts, the edit and its note.
+    fn work_out(
+        &self,
+        lib: &Library,
+        id: PhotoId,
+        d: &DraftEdit,
+        yours: &[crate::presets::Preset],
+    ) -> Result<(DraftStart, Recipe, String)> {
+        let photo = lib.find_photo(id)?;
+        let was = lib.draft(id, &d.name).ok();
+        let note = d.note.clone();
+        let note = note
+            .or_else(|| was.as_ref().map(|w| w.note.clone()))
+            .unwrap_or_default();
+        // "auto" measures the Photo; "Auto" is the Draft by that name, if it has one.
+        let from = d.from.as_deref().map(str::trim);
+        let measure = from.is_some_and(|f| f == "auto" || f == "Auto" && lib.draft(id, f).is_err());
+        let start = match (from, was) {
+            (Some(_), _) if measure => lib.draft_start(id, "auto")?,
+            (Some(f), _) => lib.draft_start(id, f)?,
+            (None, Some(w)) => w.start(),
+            (None, None) => lib.draft_start(id, "saved")?,
+        };
+        let mut r = match &d.recipe {
+            Some(v) => Recipe::from_value(v)?,
+            None if measure => self.auto_recipe(id, &start.recipe)?,
+            None => start.recipe.clone(),
+        };
+        if let Some(p) = &d.preset {
+            let preset = crate::presets::find_in(lib, p)?;
+            r = crate::presets::apply_among(&r, &preset, 1.0, yours)?;
+        }
+        for path in d.remove.iter() {
+            let had = r.local.len() + r.spots.len();
+            r.local.retain(|l| &l.id != path);
+            r.spots.retain(|s| &s.id != path);
+            if r.local.len() + r.spots.len() == had {
+                return Err(Error(format!("nothing called {path:?} to remove")));
+            }
+        }
+        for c in &d.local {
+            put_local(lib, &photo, &mut r, c)?;
+        }
+        for c in &d.spots {
+            put_spot(lib, &photo, &mut r, c)?;
+        }
+        settings::put(lib, &photo, &mut r, &d.set, d.relative)?;
+        r.global = r.global.clamped();
+        Ok((start, r, note))
+    }
+}
+
+/// The Photos of one call that couldn't be done, and why, each reason once. The rest go ahead.
+#[derive(Default)]
+struct Failed(Vec<(Option<String>, Error, Vec<PhotoId>)>);
+
+impl Failed {
+    fn add(&mut self, id: PhotoId, name: Option<&str>, e: Error) {
+        let same = |f: &&mut (Option<String>, Error, Vec<PhotoId>)| {
+            f.0.as_deref() == name && f.1.to_string() == e.to_string()
+        };
+        match self.0.iter_mut().find(same) {
+            Some((_, _, ids)) => ids.push(id),
+            None => self.0.push((name.map(str::to_string), e, vec![id])),
+        }
+    }
+
+    /// When nothing at all could be done, the call fails with the first reason.
+    fn check(&mut self, nothing_done: bool) -> Result<()> {
+        if !nothing_done || self.0.is_empty() {
+            return Ok(());
+        }
+        let all: usize = self.0.iter().map(|f| f.2.len()).sum();
+        let (_, e, ids) = self.0.remove(0);
+        let photo = format!("Photo {}", ids[0]);
+        Err(match all {
+            1 if e.0.contains(&photo) => e,
+            1 => Error(format!("{photo}: {e}")),
+            n => Error(format!("{photo} (and {} more): {e}", n - 1)),
         })
+    }
+
+    fn rows(&self) -> Value {
+        let row = |(name, e, ids): &(Option<String>, Error, Vec<PhotoId>)| {
+            let mut row = json!({ "photo_ids": ids, "error": e.to_string() });
+            if let Some(n) = name {
+                row["name"] = json!(n);
+            }
+            row
+        };
+        self.0.iter().map(row).collect()
     }
 }
 
@@ -354,10 +422,10 @@ fn edit_named(lib: &Library, photo: &Photo, name: &str) -> Result<Recipe> {
         {
             lib.saved_recipe(photo.id, v[8..].parse().expect("checked"))?
         }
-        "auto" => {
-            return Err(Error(
-                "save Auto as a Draft first: save_draft with from \"auto\"".into(),
-            ))
+        a if a.eq_ignore_ascii_case("auto") => {
+            let unsaved =
+                |_| Error("save Auto as a Draft first: save_draft with from \"auto\"".into());
+            lib.draft(photo.id, a).map_err(unsaved)?.recipe
         }
         other => lib.draft_start(photo.id, other)?.recipe,
     };
@@ -390,6 +458,22 @@ fn faces_on(lib: &Library, photo: &Photo, r: &Recipe) -> Result<Vec<FaceBox>> {
             })
         })
         .collect())
+}
+
+/// A close up of face `index`, with some room around it.
+fn face_view(lib: &Library, photo: &Photo, r: &Recipe, index: usize) -> Result<CloseUp> {
+    let faces = faces_on(lib, photo, r)?;
+    let f = faces.iter().find(|f| f.index == index).ok_or_else(|| {
+        let have: Vec<usize> = faces.iter().map(|f| f.index).collect();
+        Error(format!("no face {index} here; it shows {have:?}"))
+    })?;
+    let k = aspect(photo, r);
+    let (w, h) = (f.w * k.min(1.0), f.h / k.max(1.0));
+    Ok(CloseUp {
+        x: f.x + f.w / 2.0,
+        y: f.y + f.h / 2.0,
+        size: (w.max(h) * 1.7).clamp(0.02, 1.0),
+    })
 }
 
 /// The square of `img` a close up shows, at the image's own pixels.
@@ -445,41 +529,36 @@ fn render_proofs(lib: &Library, a: Proofs) -> Result<Vec<Part>> {
                 .collect()
         }
     };
+    let views = |lib: &Library, id: PhotoId| -> Result<(Photo, Views)> {
+        let photo = lib.find_photo(id)?;
+        let cells = edits
+            .iter()
+            .map(|e| Ok((edit_named(lib, &photo, e)?, a.region)))
+            .collect::<Result<Vec<_>>>()?;
+        Ok((photo, cells))
+    };
+    let mut failed = Failed::default();
     // Read every edit in one snapshot, so the board shows one moment of the Library.
     let mut rows: Vec<(Photo, Views)> = lib.snapshot(|lib| {
-        a.photo_ids
-            .iter()
-            .map(|&id| {
-                let photo = lib.find_photo(id)?;
-                let cells = edits
-                    .iter()
-                    .map(|e| Ok((edit_named(lib, &photo, e)?, a.region)))
-                    .collect::<Result<Vec<_>>>()?;
-                Ok((photo, cells))
-            })
-            .collect::<Result<_>>()
-    })?;
-    if let Some(index) = a.face {
-        for (photo, cells) in &mut rows {
-            for (r, view) in cells {
-                let faces = faces_on(lib, photo, r)?;
-                let f = faces.iter().find(|f| f.index == index).ok_or_else(|| {
-                    let have: Vec<usize> = faces.iter().map(|f| f.index).collect();
-                    Error(format!(
-                        "Photo {} shows no face {index}; it shows {have:?}",
-                        photo.id
-                    ))
-                })?;
-                let k = aspect(photo, r);
-                let (w, h) = (f.w * k.min(1.0), f.h / k.max(1.0));
-                *view = Some(CloseUp {
-                    x: f.x + f.w / 2.0,
-                    y: f.y + f.h / 2.0,
-                    size: (w.max(h) * 1.7).clamp(0.02, 1.0),
-                });
+        let mut rows = Vec::new();
+        for &id in &a.photo_ids {
+            match views(lib, id) {
+                Ok(row) => rows.push(row),
+                Err(e) => failed.add(id, None, e),
             }
         }
+        Ok(rows)
+    })?;
+    if let Some(index) = a.face {
+        rows.retain_mut(|(photo, cells)| {
+            let found = cells.iter_mut().try_for_each(|(r, view)| {
+                *view = Some(face_view(lib, photo, r, index)?);
+                Ok(())
+            });
+            found.map_err(|e| failed.add(photo.id, None, e)).is_ok()
+        });
     }
+    failed.check(rows.is_empty())?;
     let shape = |photo: &Photo, (r, view): &(Recipe, Option<CloseUp>)| match view {
         Some(_) => 1.0,
         None => aspect(photo, r),
@@ -519,9 +598,20 @@ fn render_proofs(lib: &Library, a: Proofs) -> Result<Vec<Part>> {
         .collect();
     let mut cells = Vec::new();
     let mut light = Vec::new();
+    let mut pending = std::collections::BTreeSet::new();
     for (job, done) in jobs.iter().zip(run(&jobs)) {
-        for (edit, done) in edits.iter().zip(done?) {
+        let done = match done {
+            Ok(done) => done,
+            Err(e) => {
+                failed.add(job.photo.id, None, e);
+                continue;
+            }
+        };
+        for (edit, done) in edits.iter().zip(done) {
             let (image, denoise) = done;
+            if denoise == "pending" {
+                pending.insert(job.photo.id);
+            }
             let l = crate::signals::light(&image);
             let r = |v: f32| (v as f64 * 10.0).round() / 10.0;
             light.push(json!([
@@ -542,6 +632,8 @@ fn render_proofs(lib: &Library, a: Proofs) -> Result<Vec<Part>> {
             });
         }
     }
+    failed.check(cells.is_empty())?;
+    crate::denoise::queue_looked_at(lib, pending)?;
     let mut board_rows: Vec<Vec<Cell>> = Vec::new();
     for c in cells {
         match board_rows.last_mut() {
@@ -553,7 +645,7 @@ fn render_proofs(lib: &Library, a: Proofs) -> Result<Vec<Part>> {
     Ok(vec![
         Part::Json(json!({
             "fields": ["photo_id", "edit", "luma_mean", "luma_p1", "luma_p99", "clipped_pct", "crushed_pct", "warm", "magenta", "denoise"],
-            "cells": light, "not_shown": not_shown, "width": img.width, "height": img.height,
+            "cells": light, "not_shown": not_shown, "failed": failed.rows(), "width": img.width, "height": img.height,
         })),
         Part::Jpeg(board::encode(img)?),
     ])
@@ -711,12 +803,14 @@ fn native(img: &RgbImage, x: f64, y: f64) -> CloseUp {
 
 /// Photos looked at in one call: a frame and a close up each, four cells across at 1:1.
 const MANY: usize = 8;
-/// An MCP client gives a call about a minute.
-const MANY_TIME: std::time::Duration = std::time::Duration::from_secs(40);
+/// All of them fit even when each takes 15 s, on a Mac busy with Denoise; Claude's app gives
+/// a call 240 s. One at a time: a look holds two full-size renders, which already use every
+/// core (two at once was 13% faster for twice the memory, 2027-01-01).
+const MANY_TIME: std::time::Duration = std::time::Duration::from_secs(150);
 
 fn inspect_many(lib: &Library, ids: &[PhotoId], name: &str, other: &str) -> Result<Vec<Part>> {
     let start = std::time::Instant::now();
-    let (mut rows, mut failed, mut cells) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut rows, mut failed, mut cells) = (Vec::new(), Failed::default(), Vec::new());
     let mut looked = 0;
     for &id in ids.iter().take(MANY) {
         let each = start.elapsed() / looked.max(1);
@@ -727,7 +821,7 @@ fn inspect_many(lib: &Library, ids: &[PhotoId], name: &str, other: &str) -> Resu
         let seen = match inspect(lib, id, name, other) {
             Ok(seen) => seen,
             Err(e) => {
-                failed.push(json!({ "photo_id": id, "error": e.to_string() }));
+                failed.add(id, None, e);
                 continue;
             }
         };
@@ -754,7 +848,7 @@ fn inspect_many(lib: &Library, ids: &[PhotoId], name: &str, other: &str) -> Resu
         rows.push(row);
     }
     let mut parts = vec![Part::Json(json!({
-        "edit": name, "against": other, "photos": rows, "failed": failed, "left": ids[looked as usize..],
+        "edit": name, "against": other, "photos": rows, "failed": failed.rows(), "left": ids[looked as usize..],
     }))];
     if !cells.is_empty() {
         let mut cells = cells.into_iter().peekable();
@@ -838,6 +932,9 @@ fn inspect(lib: &Library, id: PhotoId, name: &str, other: &str) -> Result<Inspec
     let faces = faces_on(lib, &photo, &after)?;
     let draw = |r: &Recipe| render::inspected(lib, &photo, r, None);
     let ((img_a, denoise), (img_b, _)) = (draw(&after)?, draw(&before)?);
+    if denoise == "pending" {
+        crate::denoise::queue_looked_at(lib, [photo.id])?;
+    }
     let (small_a, small_b) = (
         board::shrink(&img_a, edit_check::EDGE),
         board::shrink(&img_b, edit_check::EDGE),

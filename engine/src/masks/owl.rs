@@ -35,6 +35,56 @@ const KEEP: usize = 4;
 /// share of the best box's score, so one strong find doesn't drag in weak ones.
 const FLOOR: f32 = 0.08;
 const SHARE: f32 = 0.5;
+/// Everyday things a find could be instead, by their plainest names: no two for one thing, and
+/// no kinds of another ("sunglasses"), which would count against what they are.
+const THINGS: [&str; 44] = [
+    "a bottle",
+    "a can",
+    "a glass",
+    "a cup",
+    "a bowl",
+    "a plate",
+    "a vase",
+    "a candle",
+    "a lamp",
+    "a phone",
+    "a camera",
+    "a bag",
+    "a hat",
+    "glasses",
+    "a mask",
+    "a tie",
+    "a shirt",
+    "a jacket",
+    "a dress",
+    "trousers",
+    "a shoe",
+    "a chair",
+    "a sofa",
+    "a table",
+    "a pillow",
+    "a curtain",
+    "a window",
+    "a door",
+    "a mirror",
+    "a picture",
+    "a sign",
+    "a book",
+    "a box",
+    "a plant",
+    "a flower",
+    "a tree",
+    "food",
+    "a dog",
+    "a cat",
+    "a person",
+    "a hand",
+    "a car",
+    "a bicycle",
+    "a screen",
+];
+/// A find stays when it is at least this share as good a fit as the best one ([`meant`]).
+const FITS: f32 = 2.0 / 3.0;
 
 /// The files and their hashes, as the release lists them (not in engine/models, which is
 /// Git LFS).
@@ -95,6 +145,15 @@ pub struct Patches {
     scale: Vec<f32>,
     /// The Photo's width and height over the padded square's side.
     fit: (f32, f32),
+}
+
+impl Patches {
+    /// How well the words (as [`text`] gives them) name what patch `i` sees, 0..1.
+    fn score(&self, i: usize, words: &[f32]) -> f32 {
+        let e = &self.embeds[i * DIMS..(i + 1) * DIMS];
+        let dot: f32 = e.iter().zip(words).map(|(a, b)| a * b).sum();
+        1.0 / (1.0 + (-(dot + self.shift[i]) * self.scale[i]).exp())
+    }
 }
 
 /// The Photo padded bottom-right to a square with mid grey, 960 square, CLIP-normalised.
@@ -201,17 +260,10 @@ fn text(words: &str) -> Result<Vec<f32>> {
 /// Where the words are: boxes 0..1 on the Photo, best first, overlapping finds merged.
 pub fn find(p: &Patches, words: &str) -> Result<Vec<(f32, Area)>> {
     let q = text(words)?;
-    let mut scored: Vec<(f32, usize)> = (0..PATCHES)
-        .map(|i| {
-            let e = &p.embeds[i * DIMS..(i + 1) * DIMS];
-            let dot: f32 = e.iter().zip(&q).map(|(a, b)| a * b).sum();
-            let l = (dot + p.shift[i]) * p.scale[i];
-            (1.0 / (1.0 + (-l).exp()), i)
-        })
-        .collect();
+    let mut scored: Vec<(f32, usize)> = (0..PATCHES).map(|i| (p.score(i, &q), i)).collect();
     scored.sort_by(|a, b| b.0.total_cmp(&a.0));
     let best = scored.first().map(|s| s.0).unwrap_or(0.0);
-    let mut out: Vec<(f32, Area)> = Vec::new();
+    let mut out: Vec<(f32, usize, Area)> = Vec::new();
     for (s, i) in scored {
         if s < FLOOR || s < best * SHARE {
             break;
@@ -224,14 +276,38 @@ pub fn find(p: &Patches, words: &str) -> Result<Vec<(f32, Area)>> {
             x1: ((cx + bw / 2.0) / fx).clamp(0.0, 1.0) as f64,
             y1: ((cy + bh / 2.0) / fy).clamp(0.0, 1.0) as f64,
         };
-        if out.iter().all(|(_, b)| iou(&a, b) < 0.5) {
-            out.push((s, a));
+        if out.iter().all(|(_, _, b)| iou(&a, b) < 0.5) {
+            out.push((s, i, a));
         }
         if out.len() == 8 {
             break;
         }
     }
-    Ok(out)
+    if out.len() > 1 {
+        let things = THINGS.iter().map(|t| text(t)).collect::<Result<Vec<_>>>()?;
+        let scores: Vec<(f32, f32)> = out
+            .iter()
+            .map(|(s, i, _)| {
+                (
+                    *s,
+                    things.iter().map(|t| p.score(*i, t)).fold(0.0, f32::max),
+                )
+            })
+            .collect();
+        let mut meant = meant(&scores).into_iter();
+        out.retain(|_| meant.next().unwrap_or(false));
+    }
+    Ok(out.into_iter().map(|(s, _, a)| (s, a)).collect())
+}
+
+/// Which finds the words mean, from how well each fits the words and how well the best of
+/// [`THINGS`] does. "the spray bottle" fits a can a little too, but "a can" fits it far
+/// better. Each is held to the find the words fit best, not to a fixed bar: a plain word beats
+/// "his navy blazer" on the blazer as well.
+fn meant(scores: &[(f32, f32)]) -> Vec<bool> {
+    let fit = |&(words, thing): &(f32, f32)| words / words.max(thing);
+    let best = scores.iter().map(fit).fold(0.0, f32::max);
+    scores.iter().map(|s| fit(s) >= best * FITS).collect()
 }
 
 /// How a `words` Mask is found: as a Mask kind Argus already has (Some), or by OWLv2 and
@@ -453,6 +529,17 @@ fn split(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_find_another_word_fits_far_better_is_left_out() {
+        // "a spray bottle" on a test photo: two small clear bottles in the hand, then a dark
+        // one and the wine on a shelf behind.
+        let bottles = [(0.27, 0.32), (0.24, 0.40), (0.15, 0.45), (0.14, 0.46)];
+        assert_eq!(meant(&bottles), [true, true, false, false]);
+        // Words no plain one matches: every find is as good as the best.
+        let blazers = [(0.10, 0.42), (0.09, 0.40), (0.08, 0.40)];
+        assert_eq!(meant(&blazers), [true; 3]);
+    }
 
     #[test]
     fn clip_splits_like_the_reference() {

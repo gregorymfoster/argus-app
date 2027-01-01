@@ -175,7 +175,8 @@ fn many_at_once_says_what_it_could_not_look_at() {
         json!({ "photo_ids": ids, "edit": "Natural" }),
     );
     assert_eq!(
-        seen["failed"][0]["photo_id"], ids[0],
+        seen["failed"][0]["photo_ids"],
+        json!([ids[0]]),
         "no such Draft: {seen}"
     );
     // Eight at most, fewer when time runs out, and every Photo is accounted for.

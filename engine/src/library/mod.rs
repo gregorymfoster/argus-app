@@ -7,6 +7,7 @@
 //! app and the MCP server can all sit directly on top of it. Originals are only ever
 //! read; everything Argus makes lives inside the Library folder.
 
+mod at_work;
 mod backup;
 mod briefs;
 mod compress;
@@ -18,6 +19,7 @@ mod inspections;
 mod jobs;
 mod keywords;
 mod looks;
+mod marks;
 mod migrate;
 mod original;
 mod passes;
@@ -60,7 +62,8 @@ pub fn exposure_of(data: &[u8]) -> Exposure {
 pub use jobs::{Claim, Job, JobId, JobStatus, QueueSummary, ShootJobs};
 pub use keywords::{Caption, KeywordCount, PhotoKeyword, TagReport, Tags};
 pub use looks::{Look, SyncPlan};
-pub use migrate::LATEST as SCHEMA_VERSION;
+pub use marks::{AppMarks, CULL_BATCH};
+pub use migrate::{this_is_the_app, LATEST as SCHEMA_VERSION};
 pub use original::Original;
 pub use passes::{round_of, Round, MAX_PASS};
 pub use people::{FaceName, FaceRef, Person, PersonId};
@@ -84,6 +87,7 @@ pub use storage::{
     free_bytes, move_library, move_library_via, ImportEstimate, MissingOriginal, MoveReport,
     RebuildReport, RelinkReport, Settings, Storage, Usage,
 };
+pub(crate) use suggestions::StagedEdit;
 pub use suggestions::Suggestion;
 pub use undo::UndoReport;
 pub use usage::{MomentLog, UsageEvent, UsageSummary, RECORD_KEY as RECORD_USAGE_KEY};
@@ -227,7 +231,7 @@ pub struct VersionInfo {
     pub version: i64,
     pub author: Author,
     pub batch_id: Option<BatchId>,
-    /// The batch's label ("Agent: warmer, less contrast"), if the Version was part of one.
+    /// The Draft or Suggestion it was ("Natural"), else its batch's label ("Auto").
     pub label: Option<String>,
     pub at: String,
     pub recipe: serde_json::Value,
@@ -681,6 +685,18 @@ impl Library {
             lib.check_style(photo)?;
             lib.append_recipe(photo, recipe, author, batch)
         })
+    }
+
+    /// Call a Version what its Draft or Suggestion was called, so two takes saved on one Photo
+    /// can be told apart in its History.
+    fn name_version(&self, photo: PhotoId, version: i64, name: &str) -> Result<()> {
+        self.db
+            .execute(
+                "UPDATE recipe_versions SET name = ?3 WHERE photo_id = ?1 AND version = ?2",
+                params![photo, version, name],
+            )
+            .map(|_| ())
+            .map_err(db_err)
     }
 
     /// [`Library::write_recipe`] for an edit the Photo has had before: Undo puts back what

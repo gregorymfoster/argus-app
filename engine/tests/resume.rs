@@ -473,6 +473,12 @@ fn an_import_killed_after_a_copy_but_before_its_row_was_saved_does_not_copy_it_t
     // DSC01 was copied and renamed into place; the kill came before its row was committed.
     std::fs::copy(card.join("DSC01.JPG"), copy_dir.join("DSC01.JPG")).unwrap();
     drop(lib);
+    let runs = json1(&tools, "list_runs", json!({}));
+    assert_eq!(
+        (&runs[0]["done"], &runs[0]["total"]),
+        (&json!(1), &json!(1)),
+        "an Import says how far it is: {runs}"
+    );
     orphan(&root, run);
     assert_eq!(start_again(&root), 1);
     let job = jobs::run_next(&tools, Compute::Gentle).unwrap().unwrap();

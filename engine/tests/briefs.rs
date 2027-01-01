@@ -452,3 +452,30 @@ fn a_brief_on_the_picks_leaves_the_persons_own_edits_out() {
     let all = refused(&t, "start_brief", json!({ "picks_of": 1 }));
     assert!(all.contains("edited every Pick"), "{all}");
 }
+
+#[test]
+fn how_the_work_stands_is_a_short_answer() {
+    let (_tmp, t, _) = library(1);
+    let many: Vec<i64> = (0..300).collect();
+    let args =
+        json!({ "photo_ids": many, "places": [{ "ids": many }], "shoot_id": 1, "uncertain": many });
+    let mut lib = Library::open(t.library()).unwrap();
+    for i in 0..30 {
+        let label = format!("Job {i}");
+        lib.enqueue_job("analyze", &args, 0, &label, None).unwrap();
+    }
+    lib.start_run("export", "Exporting", &args, 300).unwrap();
+    drop(lib);
+    for (tool, rows) in [("list_jobs", 20), ("list_runs", 1)] {
+        let said = ai(&t, tool, json!({}));
+        assert_eq!(said.as_array().unwrap().len(), rows, "{tool}");
+        let args = &said[0]["args"];
+        assert_eq!(args["photo_ids"], "300 items", "{tool}: {args}");
+        assert_eq!(args["places"][0]["ids"], "300 items", "{tool}: {args}");
+        assert_eq!(args["shoot_id"], 1);
+        assert_eq!(args["uncertain"], json!(many), "to be passed back whole");
+        // The app's own window still reads them whole.
+        let whole = json_of(t.call(tool, json!({})));
+        assert_eq!(whole[0]["args"]["photo_ids"], json!(many), "{tool}");
+    }
+}

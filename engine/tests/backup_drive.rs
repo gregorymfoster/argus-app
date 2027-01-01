@@ -51,6 +51,8 @@ struct Fake {
     binned: Vec<String>,
     /// Requests after the first chunk of a session answer 308 with half the bytes, once.
     short_once: bool,
+    /// Run once, when the next photo's upload starts.
+    on_upload: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl Fake {
@@ -279,6 +281,9 @@ fn handle(s: TcpStream, fake: &Mutex<Fake>) {
                 ),
             };
             f.uploads.push(name.clone());
+            if let Some(once) = f.on_upload.take_if(|_| name.ends_with(".jpg")) {
+                once();
+            }
             f.next += 1;
             let sid = format!("s{}", f.next);
             f.sessions.insert(
@@ -944,6 +949,115 @@ fn free_up_space_and_download_run_on_the_queue() {
     );
     drain();
     assert_eq!(run("cloud_originals", json!({}))["photos"], json!(1));
+}
+
+/// 2027-01-01: an AI app asked for an original back and waited ten minutes, because a backup
+/// had the transfers' one lane for its whole turn.
+#[test]
+fn a_backup_steps_aside_for_an_original_someone_is_waiting_for() {
+    let _env = env_lock();
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = Arc::new(Mutex::new(Fake::default()));
+    let base = serve(fake.clone());
+    point_at(&base, tmp.path());
+    let root = library(tmp.path());
+    let mut lib = Library::open(&root).unwrap();
+    sign_in(&root);
+    let p = lib.add_backup_place(drive_place()).unwrap();
+    lib.run_backup(&p.id, None, false, "First", None, &|_, _| {})
+        .unwrap();
+    let ids = lib.photo_ids_in(None).unwrap();
+    lib.free_up_space(&ids[..1], None, &|_, _| {}).unwrap();
+
+    // Two more Photos to back up. The ask comes in while the first of them uploads.
+    let card = tmp.path().join("card-2");
+    write_jpeg(&card.join("c.jpg"), 7);
+    write_jpeg(&card.join("d.jpg"), 9);
+    let copy = ImportOptions {
+        copy: true,
+        ..Default::default()
+    };
+    lib.import(&card, &copy).unwrap();
+    let (ask, first) = (root.clone(), ids[0]);
+    fake.lock().unwrap().on_upload = Some(Box::new(move || {
+        let photos = json!({ "photo_ids": [first] });
+        dispatch(&Tools::new(ask), "download_originals", photos).unwrap();
+    }));
+    let tools = Tools::new(root.clone());
+    dispatch(&tools, "run_backup", json!({})).unwrap();
+    argus_engine::jobs::drain(&tools, argus_engine::compute::Compute::Full).unwrap();
+
+    let done = lib.jobs(None, None, 20).unwrap();
+    let ran: Vec<_> = done
+        .iter()
+        .rev()
+        .filter(|j| ["backup", "download_originals"].contains(&j.kind.as_str()))
+        .map(|j| {
+            let r = j.result.clone().unwrap_or_default();
+            (
+                j.kind.clone(),
+                r["copied_files"].as_u64(),
+                r["done"] == true,
+            )
+        })
+        .collect();
+    assert_eq!(
+        ran,
+        [
+            ("backup".into(), Some(1), false),
+            ("download_originals".into(), None, true),
+            ("backup".into(), Some(1), true),
+        ],
+        "the download ran between two turns of the backup"
+    );
+}
+
+/// 2027-01-01: an AI app looked at a Shoot, drafted, and by its next look the originals had
+/// left for Drive to keep to the space limit, so every render and check failed.
+#[test]
+fn originals_an_ai_app_is_working_on_stay_until_a_day_after_its_last_call() {
+    let _env = env_lock();
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = Arc::new(Mutex::new(Fake::default()));
+    let base = serve(fake.clone());
+    point_at(&base, tmp.path());
+    let root = library(tmp.path());
+    let lib = Library::open(&root).unwrap();
+    sign_in(&root);
+    let p = lib.add_backup_place(drive_place()).unwrap();
+    lib.run_backup(&p.id, None, false, "First", None, &|_, _| {})
+        .unwrap();
+    let tools = Tools::new(root.clone());
+    let ids = lib.photo_ids_in(None).unwrap();
+    lib.set_keep_originals(argus_engine::library::KeepOriginals::Previews)
+        .unwrap();
+    assert_eq!(lib.originals_to_free().unwrap().len(), 2, "nobody has them");
+
+    // Any call that names a Photo says its whole Shoot is in hand, however deep the name is.
+    let decisions = json!([{ "photo_id": ids[0], "verdict": "pick", "reason": "best smile" }]);
+    tools
+        .call_agent("cull_batch", json!({ "decisions": decisions }))
+        .unwrap();
+    assert!(lib.originals_to_free().unwrap().is_empty());
+    // A frame it turned down needn't stay.
+    let decisions = json!([{ "photo_id": ids[1], "verdict": "reject", "reason": "blink" }]);
+    tools
+        .call_agent("cull_batch", json!({ "decisions": decisions }))
+        .unwrap();
+    assert_eq!(lib.originals_to_free().unwrap(), vec![ids[1]]);
+
+    // The app comes back within the day: still in hand. A day after its last call: not.
+    let last_call = |at: &str| {
+        let shoot = lib.photo(ids[0]).unwrap().unwrap().shoot_id.to_string();
+        lib.set_setting("ai.at_work", &json!({ shoot: at }))
+            .unwrap();
+    };
+    last_call("2026-01-01T00:00:00Z");
+    assert_eq!(lib.originals_to_free().unwrap().len(), 2);
+    tools
+        .call_agent("get_preview", json!({ "photo_id": ids[0] }))
+        .unwrap();
+    assert_eq!(lib.originals_to_free().unwrap(), vec![ids[1]]);
 }
 
 /// Automatic, like Lightroom (Greg 2026-12-12): under a space limit the originals used

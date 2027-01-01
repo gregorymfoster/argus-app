@@ -83,6 +83,7 @@ CREATE TABLE recipe_versions (
   author   TEXT NOT NULL,
   batch_id INTEGER REFERENCES batches(id),
   at       TEXT NOT NULL,
+  name     TEXT,                      -- "Natural": the Draft or Suggestion it was
   PRIMARY KEY (photo_id, version)
 );
 
@@ -302,7 +303,8 @@ CREATE TABLE runs (
   pid        INTEGER,
   total      INTEGER NOT NULL DEFAULT 0,
   started_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
+  updated_at TEXT NOT NULL,
+  files_done INTEGER NOT NULL DEFAULT 0  -- an Import's files read so far, of total
 );
 -- One Photo of a run: the file name it claimed before writing, then done, so a resumed
 -- Export writes each file once, under the name it first chose.

@@ -126,10 +126,44 @@ impl Tools {
                 held?;
             }
         }
-        let out = self.run(name, args.clone(), lib, None);
+        // Before the work, so nothing it reads leaves for Drive meanwhile.
+        lib.note_app_work(&args)?;
+        if name == "list_jobs" && args["limit"].is_null() {
+            args["limit"] = json!(JOBS);
+        }
+        let mut out = self.run(name, args.clone(), lib, None);
+        if let (true, Ok(parts)) = (matches!(name, "list_jobs" | "list_runs"), &mut out) {
+            parts.iter_mut().for_each(|p| {
+                if let Part::Json(v) = p {
+                    count_long_lists(v, true);
+                }
+            });
+        }
         // The work is done either way: a line the person misses isn't worth failing it.
         let _ = Library::open(&self.library).and_then(|lib| briefs::log(&lib, name, &args, &out));
         out
+    }
+}
+
+/// The AI's newest batches `agent_status` lists.
+const BATCHES: usize = 10;
+/// Jobs `list_jobs` gives an AI app that doesn't say how many.
+const JOBS: usize = 20;
+/// Values a list inside a job or Run may have before it's only counted.
+const LISTED: usize = 12;
+
+/// A job's args and result name every Photo it works on. An AI app asks how the work stands,
+/// so lists inside a row become "307 items"; the rows themselves stay, and so do the files
+/// an Export may or may not have delivered, which `reconcile_delivery` takes as they are.
+fn count_long_lists(v: &mut Value, rows: bool) {
+    match v {
+        Value::Array(a) if a.len() > LISTED && !rows => *v = json!(format!("{} items", a.len())),
+        Value::Array(a) => a.iter_mut().for_each(|v| count_long_lists(v, false)),
+        Value::Object(o) => o
+            .iter_mut()
+            .filter(|(key, _)| *key != "uncertain")
+            .for_each(|(_, v)| count_long_lists(v, false)),
+        _ => {}
     }
 }
 
@@ -290,7 +324,6 @@ fn report(lib: &Library, shoot: Option<ShootId>) -> Result<Value> {
         });
         let progress = briefs::progress(lib, id, &picks, None)?;
         let mut by_person = Vec::new();
-        let mut waiting = Vec::new();
         let mut remaining = Vec::new();
         let drafts = lib
             .suggestions(None, Some(id), false)?
@@ -313,15 +346,16 @@ fn report(lib: &Library, shoot: Option<ShootId>) -> Result<Value> {
                 remaining.push(p);
             }
             match recipe {
-                None => waiting.push(p),
                 Some(saved) if saved.author == Author::Person => by_person.push(p),
-                Some(_) => {}
+                _ => {}
             }
         }
+        // A long edit saves hundreds: the newest are the ones to undo.
+        let batches: Vec<_> = batches.into_iter().rev().take(BATCHES).collect();
         let last = lib.setting(&handoff_key(id))?;
         let flagged = photos.iter().filter(|p| p.verdict_by.is_some()).count();
         report["shoot"] = json!({"shoot_id":id,"photos":photos.len(),"picks":picks.len(),"edited_by_person":by_person,
-            "picks_without_recipe":waiting,"ai_edit_batches":batches,"pending_assistant_drafts":drafts.len(),
+            "ai_edit_batches":batches,"pending_assistant_drafts":drafts.len(),
             "progress":progress,
             "remaining_ids":remaining,"picks_without_recorded_export":missing_exports,
             "flagged_or_reviewed":flagged,"assistant_edits_on_picks":progress.saved,"last_handoff":last});

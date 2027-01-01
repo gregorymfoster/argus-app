@@ -62,12 +62,14 @@ Two Export runs side by side (see the residual risk above); disk full or other I
 
 ## Coverage record
 
+2027-01-01. Sizes, colour and Denoise of the rendered file, a Run's last settings and its progress changed since. A claim, its write, rename and finish, and what a resume keeps, are the same steps. A kept file now reports its own width and height.
+
 2026-12-16. The Queue now distinguishes requested Suggestions from automatic ones and names the size of a Denoise job. Neither change affects an Export claim, file write or decision to resume.
 
 2026-12-14. Pick membership, flag stamps and Recipe revisions are checked in the transaction that freezes the Run. The model starts with that immutable selection. Filename claims and resume steps are unchanged.
 
 model: ExportRun
-sync: be9f8501f59b50657541e9969613d1c646d3d538
+sync: f9374d331ecb842dbee786936c60e8260b12e740
 
 - covers: engine/src/export.rs
 - covers: engine/src/library/runs.rs

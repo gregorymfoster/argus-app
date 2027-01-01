@@ -48,10 +48,12 @@ Priorities, holds and which queued job is picked (the model lets a lane claim an
 
 ## Coverage record
 
+2027-01-01. `convert_edits` is queued like `compress_originals`, and the worker's presence lock is a `FileLock`. Claims, holds and finishing a job are unchanged.
+
 2026-12-14. Scoped claims check local targets and the current hold inside the same transaction. Queue-scoped.cfg allows process 2 to claim only job 1 while the general worker can claim either job. Integration tests check actual Shoot IDs and exclude deliveries.
 
 model: Queue
-sync: 23201ec2581c27c0389d7892d98d70bcde10e4bc
+sync: f9374d331ecb842dbee786936c60e8260b12e740
 
 - covers: engine/src/library/jobs.rs
 - covers: engine/src/jobs/run.rs

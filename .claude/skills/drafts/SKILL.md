@@ -36,8 +36,10 @@ Two Photos in one commit (each is checked in the same transaction, which stops a
 
 ## Coverage record
 
+2027-01-01. A commit also lets the Photo's open Suggestions follow it (`takes_follow`): each that could be accepted a moment ago may replace the new edit too. That is Commit's rule for the other Drafts, so a Suggestion is one more name in the model. One commit saves one Draft per Photo; several may be offered side by side, which writes no Version.
+
 model: Drafts
-sync: 7265b77cb731b182825fa7195229763012719ddf
+sync: f9374d331ecb842dbee786936c60e8260b12e740
 
 - covers: engine/src/library/drafts.rs
 

@@ -480,3 +480,28 @@ fn the_ai_reuses_the_librarys_spelling_of_a_keyword() {
     assert!(keywords(&tools, ids[1]).contains(&("Events|Halloween".into(), true)));
     assert!(keywords(&tools, ids[2]).contains(&("Subjects|Costume".into(), true)));
 }
+
+/// Keywords and Denoise share the GPU. A Shoot's Keywords, asked one after another, used to
+/// make Denoise step aside each time, and it ran about 70 times slower (2027-01-01).
+#[test]
+fn keywords_wait_for_denoise_between_photos() {
+    use argus_engine::denoise::Making;
+    let (tmp, tools, _, asked) = setup();
+    json1(&tools, "tag_photos", json!({}));
+    let base = Making::claim(&tmp.path().join("a-base")).unwrap();
+    let held = || {
+        argus_engine::progress::snapshot()
+            .iter()
+            .any(|t| t.waiting.as_deref() == Some("Denoise goes first"))
+    };
+    std::thread::scope(|s| {
+        let queue = s.spawn(|| jobs::drain(&tools, Compute::Full).unwrap());
+        while !held() && !queue.is_finished() {
+            std::thread::yield_now();
+        }
+        assert!(held(), "it says what it waits for");
+        assert_eq!(asked.lock().unwrap().len(), 0, "nothing asked meanwhile");
+        drop(base);
+    });
+    assert_eq!(asked.lock().unwrap().len(), 3, "then every Photo");
+}

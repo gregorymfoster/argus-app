@@ -47,8 +47,10 @@ Pausing (checked when a call starts, so one already running finishes); `note` an
 
 ## Coverage record
 
+2026-12-31. `last_answer` also reads the Ask's id and whether they took none of the edits. It only reads; asking and answering are unchanged.
+
 model: Asks
-sync: 7265b77cb731b182825fa7195229763012719ddf
+sync: f9374d331ecb842dbee786936c60e8260b12e740
 
 - covers: engine/src/library/briefs.rs
 

@@ -22,7 +22,7 @@
 //! live in [`crate::providers`].
 
 use crate::analyzers;
-use crate::library::{time, Author, Library, PhotoFilter, PhotoId, ShootId, Verdict};
+use crate::library::{time, Author, Library, PhotoFilter, PhotoId, ShootId, Verdict, CULL_BATCH};
 use crate::signals::{self, Signals};
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -477,6 +477,9 @@ pub struct CullReport {
     pub kept_person_verdicts: usize,
     /// Photos the person had already rated, left as they were.
     pub kept_person_ratings: usize,
+    /// Photos an AI app (Claude, ChatGPT) had already flagged or rated, left as they were.
+    pub kept_app_verdicts: usize,
+    pub kept_app_ratings: usize,
     /// Photos the Provider skipped (left as they were) and numbers it made up (ignored).
     pub missing: usize,
     pub ignored: usize,
@@ -1168,9 +1171,9 @@ pub struct Rerate {
     pub order: Vec<PhotoId>,
 }
 
-/// Learn as you cull: re-rate a Shoot's AI stars from the person's flags so far. Only stars the
-/// AI already gave change, and not on Rejects; flags, Stacks, Best Photos and the person's own stars stay
-/// as they are, and no undo step is recorded (it only refreshes the AI's hints). Takes well
+/// Learn as you cull: re-rate a Shoot's AI stars from the person's flags so far. Only stars
+/// Argus's own cull gave change, and not on Rejects; flags, Stacks, Best Photos, the person's
+/// own stars and an AI app's stay as they are, and no undo step is recorded (it only refreshes the AI's hints). Takes well
 /// under a second for a card: it reads the stored Facts, not the images.
 pub fn rerate(lib: &mut Library, shoot: ShootId) -> Result<Rerate> {
     let sheet = ContactSheet::facts_only(lib, shoot)?;
@@ -1229,6 +1232,7 @@ pub fn rerate(lib: &mut Library, shoot: ShootId) -> Result<Rerate> {
             .collect(),
     };
     let rated = crate::taste::rate(&sheet, result);
+    let app = lib.app_marks(shoot)?;
     for (p, c) in sheet.photos.iter().zip(&rated.photos) {
         let Some(now) = current.get(&p.id) else {
             continue;
@@ -1237,7 +1241,7 @@ pub fn rerate(lib: &mut Library, shoot: ShootId) -> Result<Rerate> {
             continue;
         };
         // Only the AI's own stars: a Photo the cull hasn't rated yet waits for the cull.
-        if now.stars_by != Some(Author::Ai) || now.stars == stars {
+        if now.stars_by != Some(Author::Ai) || now.stars == stars || app.stars.contains(&p.id) {
             continue;
         }
         lib.set_rating(&[p.id], stars, Author::Ai, None)?;
@@ -1254,13 +1258,17 @@ pub fn apply(lib: &mut Library, sheet: &ContactSheet, result: &CullResult) -> Re
         verdict: None,
     })?;
 
-    let batch = lib.begin_batch(Author::Ai, "AI cull")?;
+    let batch = lib.begin_batch(Author::Ai, CULL_BATCH)?;
     let mut seen = HashSet::new();
     let mut stacks: BTreeMap<u32, Vec<(u32, PhotoId)>> = BTreeMap::new();
     let mut best: Vec<(u32, Option<u32>, PhotoId)> = Vec::new();
     let mut star_counts = [0usize; 6];
     let mut kept_ratings = 0;
     let (mut picks, mut rejects, mut unflagged, mut kept, mut ignored) = (0, 0, 0, 0, 0);
+    // An AI app the person asked to cull has looked at the Photos itself, so its marks stand
+    // over this cull's (2027-01-01: Prepare's cull unflagged 179 Picks Claude had made).
+    let app = lib.app_marks(sheet.shoot)?;
+    let (mut app_verdicts, mut app_ratings) = (0, 0);
     for c in &result.photos {
         let Some(&id) = by_n.get(&c.n) else {
             ignored += 1; // local models sometimes invent numbers; skip, don't fail the cull
@@ -1280,7 +1288,9 @@ pub fn apply(lib: &mut Library, sheet: &ContactSheet, result: &CullResult) -> Re
         }
         // The Library keeps a person's stars and Verdicts; count what it kept.
         if let Some(stars) = c.stars.map(|s| s.clamp(1, 5)) {
-            if lib
+            if app.stars.contains(&id) {
+                app_ratings += 1;
+            } else if lib
                 .set_rating(&[id], stars, Author::Ai, Some(batch))?
                 .is_empty()
             {
@@ -1288,6 +1298,10 @@ pub fn apply(lib: &mut Library, sheet: &ContactSheet, result: &CullResult) -> Re
             } else {
                 kept_ratings += 1;
             }
+        }
+        if app.verdicts.contains(&id) {
+            app_verdicts += 1;
+            continue;
         }
         let verdict = cautious(c);
         if !lib
@@ -1340,6 +1354,8 @@ pub fn apply(lib: &mut Library, sheet: &ContactSheet, result: &CullResult) -> Re
         best,
         kept_person_verdicts: kept,
         kept_person_ratings: kept_ratings,
+        kept_app_verdicts: app_verdicts,
+        kept_app_ratings: app_ratings,
         missing: by_n.len() - seen.len(),
         ignored,
         batch_id: batch,

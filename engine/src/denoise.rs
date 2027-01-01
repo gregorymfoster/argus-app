@@ -443,6 +443,36 @@ pub fn queue_full_for_view(
     Ok(true)
 }
 
+/// An AI app was shown these Photos with a Denoise Amount and no base to show it from: make
+/// their view-size bases now, so its next look has them. Like an open Photo's they don't
+/// wait for an idle Mac, which an AI app rendering one proof after another never leaves
+/// (2027-01-01: Picks it made after Prepare said "pending" all night).
+pub fn queue_looked_at(
+    lib: &crate::library::Library,
+    photos: impl IntoIterator<Item = crate::library::PhotoId>,
+) -> Result<()> {
+    let mut lib = crate::library::Library::open(lib.root())?;
+    let queued = Some(crate::library::JobStatus::Queued);
+    let queued = lib.jobs(queued, Some("denoise"), 10_000)?;
+    for id in photos {
+        // One queued ahead is skipped for a frame that Auto wouldn't denoise or that isn't a
+        // Pick, so this takes its place.
+        for job in &queued {
+            if job.args["photo_id"] == id && job.args["precompute"] == true {
+                lib.cancel_job(job.id)?;
+            }
+        }
+        crate::jobs::enqueue(
+            &mut lib,
+            "denoise",
+            &serde_json::json!({ "photo_id": id, "size": Size::View.name(), "looked_at": true }),
+            Some(crate::jobs::PRIORITY_FOCUS_NEXT),
+            None,
+        )?;
+    }
+    Ok(())
+}
+
 /// The Queue key of the half-size base a zoom asks for ([`queue_full_for_view`]).
 pub fn half_key(photo: crate::library::PhotoId) -> String {
     format!("denoise_half:{photo}")
@@ -1007,18 +1037,25 @@ fn dequantize(q: u16) -> f32 {
     q as f32 / 65535.0
 }
 
+/// Whether a base is being made in this process now: work that shares the GPU with it and
+/// that nobody waits for (Keywords) lets it finish first.
+pub fn making() -> bool {
+    !MAKING.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+}
+
 /// The bases being made in this process now ([`Making`]).
 static MAKING: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 static MADE: std::sync::Condvar = std::sync::Condvar::new();
 
-/// This thread is making the base at `file`; dropped when done, made or not.
-struct Making(PathBuf);
+/// This thread is making the base at `file`; dropped when done, made or not. Public for
+/// tests.
+pub struct Making(PathBuf);
 
 impl Making {
     /// Claim `file`. When another thread is making it, wait for that one and return None if
     /// it left the base made; claim it if that one failed. The lock is held only to look at
     /// the list, never across the model.
-    fn claim(file: &Path) -> Option<Making> {
+    pub fn claim(file: &Path) -> Option<Making> {
         let mut making = MAKING.lock().unwrap_or_else(|e| e.into_inner());
         let mut waited = false;
         while making.iter().any(|f| f == file) {

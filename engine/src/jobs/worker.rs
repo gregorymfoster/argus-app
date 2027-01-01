@@ -139,7 +139,26 @@ pub struct TickOptions {
 /// the duration of try_lock, and never waits for another process.
 fn presence_path(root: &std::path::Path) -> Option<PathBuf> {
     let key = blake3::hash(root.canonicalize().ok()?.as_os_str().as_encoded_bytes());
-    Some(std::env::temp_dir().join(format!("argus-worker-{key}.lock")))
+    Some(locks().join(format!("argus-worker-{key}.lock")))
+}
+
+/// The person's own temporary folder. A command in a shell with another TMPDIR must still see
+/// the app's lock, so macOS is asked for it.
+fn locks() -> &'static std::path::Path {
+    static LOCKS: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    LOCKS.get_or_init(|| {
+        let asked = cfg!(target_os = "macos")
+            .then(|| {
+                std::process::Command::new("/usr/bin/getconf")
+                    .arg("DARWIN_USER_TEMP_DIR")
+                    .output()
+            })
+            .and_then(|out| String::from_utf8(out.ok()?.stdout).ok())
+            .map(|said| PathBuf::from(said.trim()));
+        asked
+            .filter(|dir| dir.is_dir())
+            .unwrap_or_else(std::env::temp_dir)
+    })
 }
 
 pub fn worker_present(root: &std::path::Path) -> Option<bool> {

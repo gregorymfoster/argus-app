@@ -132,20 +132,26 @@ async fn claude_desktop_style_session_over_stdio() {
     client.cancel().await.unwrap();
 }
 
-/// Claude's app keeps the helper it started, so an update of Argus leaves it with the old tools.
-#[tokio::test]
-async fn a_helper_says_when_argus_was_updated_under_it() {
+/// Claude's app keeps the helper it started for days. Once Argus updates, that helper passes
+/// the calls on to the new version's, which gives the AI its own guide before anything else.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_helper_hands_over_when_argus_updates_under_it() {
     let tmp = tempfile::tempdir().unwrap();
     let lib = tmp.path().join("library");
     argus_engine::library::Library::open(&lib).unwrap();
     let program = tmp.path().join("argus");
-    // Not fs::copy: a helper another test starts meanwhile would hold our copy open for
-    // writing, and a program open for writing can't be run ("Text file busy").
-    let copied = std::process::Command::new("cp")
-        .arg(env!("CARGO_BIN_EXE_argus"))
-        .arg(&program)
-        .status();
-    assert!(copied.unwrap().success());
+    // Put in place by another process: a helper another test starts meanwhile would hold our
+    // file open for writing, and a program open for writing can't be run ("Text file busy").
+    let update = |to: &str| {
+        let put = format!(r#"cd "$1" && {to} && chmod +x new && mv new argus"#);
+        let done = std::process::Command::new("sh")
+            .args(["-c", &put, "sh"])
+            .arg(tmp.path())
+            .arg(env!("CARGO_BIN_EXE_argus"))
+            .status();
+        assert!(done.unwrap().success());
+    };
+    update(r#"cp "$2" new"#);
     let transport = TokioChildProcess::new(tokio::process::Command::new(&program).configure(|c| {
         c.args(["mcp", "--compact", "--library"])
             .arg(&lib)
@@ -154,18 +160,74 @@ async fn a_helper_says_when_argus_was_updated_under_it() {
     }))
     .unwrap();
     let client = ().serve(transport).await.unwrap();
-    let said = async || {
-        // Without arguments, as MCP allows for a tool that needs none.
-        let r = client.call_tool(CallToolRequestParams::new("start_here"));
-        let answer = text(&r.await.unwrap());
-        assert!(answer["guide"].is_string(), "{answer}");
-        answer["argus_was_updated"].clone()
+    // Without arguments, as MCP allows for a tool that needs none.
+    let call = async |name: &'static str| {
+        let r = client.call_tool(CallToolRequestParams::new(name));
+        text(&r.await.unwrap())
     };
-    assert_eq!(said().await, Value::Null);
-    std::fs::remove_file(&program).unwrap();
-    std::fs::write(&program, "the next version").unwrap();
-    assert!(said().await.as_str().unwrap().contains("open it again"));
+    assert!(call("start_here").await["guide"].is_string());
+    assert!(call("list_shoots").await.is_array());
+
+    // One that doesn't start: the helper goes on by itself.
+    update("echo broken > new");
+    assert!(call("list_shoots").await.is_array());
+
+    // The next version, which leaves a mark when it starts.
+    update(
+        r#"printf '#!/bin/sh\necho "$ARGUS_TAKES_OVER" > "%s/ran"\nexec "%s" "$@"\n' "$1" "$2" > new"#,
+    );
+    let told = call("list_shoots").await;
+    assert!(told.as_str().unwrap().contains("start_here"), "{told}");
+    let ran = std::fs::read_to_string(tmp.path().join("ran"));
+    assert_eq!(
+        ran.unwrap().trim(),
+        "1",
+        "the new program knows it takes over"
+    );
+    assert!(call("start_here").await["guide"].is_string());
+    assert!(call("list_shoots").await.is_array());
+    assert!(!client.list_all_tools().await.unwrap().is_empty());
     client.cancel().await.unwrap();
+}
+
+/// After an update the Argus from before it stays open until the person restarts it. A helper
+/// that is to take over leaves the work to the old one until then, which still can; one an AI
+/// app starts by itself says what to do.
+#[test]
+fn a_new_helper_waits_for_the_restart_while_the_last_argus_is_open() {
+    use argus_engine::{jobs, library::Library, tools::Tools};
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = tmp.path().join("library");
+    drop(Library::open(&lib).unwrap());
+    let mut open = jobs::Rounds::default();
+    open.tick(&Tools::new(&lib), jobs::TickOptions::default())
+        .unwrap();
+    let before = argus_engine::library::SCHEMA_VERSION - 1;
+    rusqlite::Connection::open(lib.join("library.db"))
+        .unwrap()
+        .pragma_update(None, "user_version", before)
+        .unwrap();
+    // No input: a helper that starts ends at once, and well.
+    let helper = |takes_over: bool| {
+        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_argus"));
+        c.args(["mcp", "--compact"])
+            .env("ARGUS_CONFIG", tmp.path().join("libraries.json"))
+            .env("ARGUS_LIBRARY", &lib)
+            .env("ARGUS_LOG_DIR", tmp.path())
+            .stdin(std::process::Stdio::null());
+        if takes_over {
+            c.env("ARGUS_TAKES_OVER", "1");
+        }
+        let out = c.output().unwrap();
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    let said = helper(true);
+    assert!(said.contains("Restart to update"), "{said}");
+    let said = helper(false);
+    assert!(said.contains("serving the Library open in Argus"), "{said}");
+    drop(open);
+    let said = helper(true);
+    assert!(said.contains("serving the Library open in Argus"), "{said}");
 }
 
 /// ChatGPT as Codex 0.180.0 speaks it (2026-12-31): no handshake, its name in every request.

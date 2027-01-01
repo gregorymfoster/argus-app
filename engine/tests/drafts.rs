@@ -94,7 +94,8 @@ fn a_draft_holds_masks_and_spots_and_changes_nothing_until_it_is_saved() {
         json!({ "photo_ids": ids, "name": "Editorial", "set": { "contrast": 12 },
             "local": [spotlight(0.8)], "spots": [{ "x": 0.2, "y": 0.2, "r": 0.01 }], "note": "Warm pool of light" }),
     );
-    assert_eq!(r["drafts"][1]["local"], json!({ "glow": "Glow" }), "{r}");
+    assert_eq!(r["drafts"][0]["photo_ids"], json!(ids), "{r}");
+    assert_eq!(r["drafts"][0]["local"], json!({ "glow": "Glow" }), "{r}");
     assert!(saved(&tools, ids[0]).is_null(), "nothing saved yet");
 
     // Another session refines it by id, and branches from it.
@@ -263,7 +264,120 @@ fn staged_drafts_wait_for_the_person() {
 }
 
 #[test]
-fn bad_drafts_say_what_is_wrong_and_save_nothing() {
+fn two_takes_on_a_photo_stay_side_by_side_and_keep_their_names() {
+    let (_tmp, tools, ids) = library(1);
+    for (name, contrast) in [("Natural", 5), ("After Dark", 20)] {
+        draft(
+            &tools,
+            json!({ "photo_ids": ids, "name": name, "set": { "contrast": contrast } }),
+        );
+    }
+    let take = |name: &str| json!({ "photo_ids": ids, "name": name });
+    let offer = |names: &[&str]| {
+        let list: Vec<Value> = names.iter().map(|n| take(n)).collect();
+        json1(&tools, "commit_drafts", json!({ "drafts": list }))["suggestion_ids"].clone()
+    };
+    let titles = || -> Vec<(String, String)> {
+        json1(
+            &tools,
+            "list_suggestions",
+            json!({ "photo_id": ids[0], "all": true }),
+        )
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["status"] != "dismissed")
+        .map(|s| {
+            let text = |k: &str| s[k].as_str().unwrap().to_string();
+            (text("title"), text("status"))
+        })
+        .collect()
+    };
+    let open = |names: [(&str, &str); 2]| names.map(|(t, s)| (t.to_string(), s.to_string()));
+    let contrast = || saved(&tools, ids[0])["recipe"]["global"]["contrast"].clone();
+
+    // Offered in one call or in two, both wait; the same name again replaces its own.
+    offer(&["Natural"]);
+    offer(&["After Dark"]);
+    let offered = offer(&["Natural", "After Dark"]);
+    assert_eq!(
+        titles(),
+        open([("Natural", "open"), ("After Dark", "open")])
+    );
+
+    // The person can take one, then the other: neither goes stale.
+    for (n, want, other) in [
+        (0, 5, "After Dark"),
+        (1, 20, "Natural"),
+        (0, 5, "After Dark"),
+    ] {
+        json1(
+            &tools,
+            "accept_suggestion",
+            json!({ "suggestion_ids": [offered[n]] }),
+        );
+        assert_eq!(contrast().as_f64(), Some(want as f64));
+        assert!(
+            titles().contains(&(other.to_string(), "open".to_string())),
+            "{:?}",
+            titles()
+        );
+    }
+
+    // But never both at once, and never over the person's own edit.
+    json1(
+        &tools,
+        "edit_recipe",
+        json!({ "photo_ids": ids, "set": { "exposure": 1.0 } }),
+    );
+    err(
+        &tools,
+        "accept_suggestion",
+        json!({ "suggestion_ids": [offered[1]] }),
+    );
+    for name in ["Natural", "After Dark"] {
+        draft(
+            &tools,
+            json!({ "photo_ids": ids, "name": name, "from": "saved", "set": { "vibrance": 4 } }),
+        );
+    }
+    let again = offer(&["Natural", "After Dark"]);
+    let e = err(
+        &tools,
+        "accept_suggestion",
+        json!({ "suggestion_ids": again }),
+    );
+    assert!(e.contains("one edit per Photo"), "{e}");
+    let both = json!({ "apply": true, "drafts": [take("Natural"), take("After Dark")] });
+    let e = err(&tools, "commit_drafts", both);
+    assert!(e.contains("one Draft per Photo"), "{e}");
+
+    // Saved straight away, each Version says which take it is, and the ones offered still stand.
+    for name in ["Natural", "After Dark"] {
+        json1(
+            &tools,
+            "commit_drafts",
+            json!({ "apply": true, "drafts": [take(name)] }),
+        );
+    }
+    let history = json1(&tools, "list_versions", json!({ "photo_id": ids[0] }));
+    json1(
+        &tools,
+        "accept_suggestion",
+        json!({ "suggestion_ids": [again[0]] }),
+    );
+    let labels: Vec<&str> = history
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v["label"].as_str())
+        .collect();
+    assert!(labels.ends_with(&["Natural", "After Dark"]), "{history}");
+    assert!(labels.contains(&"Suggestion: After Dark"), "{history}");
+}
+
+#[test]
+fn bad_drafts_say_what_is_wrong_and_the_rest_are_kept() {
     let (_tmp, tools, ids) = library(1);
     for (d, want) in [
         (
@@ -299,16 +413,69 @@ fn bad_drafts_say_what_is_wrong_and_save_nothing() {
             "sliders only",
         ),
     ] {
-        // The good entry in the same call is not kept either.
-        let e = err(
-            &tools,
-            "save_draft",
-            json!({ "drafts": [{ "photo_ids": ids, "name": "Good" }, d] }),
-        );
+        // Alone it fails the call; beside a good one it's listed and the good one is kept.
+        let e = err(&tools, "save_draft", json!({ "drafts": [d] }));
         assert!(e.contains(want), "{d}: {e}");
+        let good = json!({ "photo_ids": ids, "name": "Good" });
+        let r = json1(&tools, "save_draft", json!({ "drafts": [good, d] }));
+        assert_eq!(r["drafts"][0]["name"], "Good", "{r}");
+        let why = r["failed"][0]["error"].as_str().unwrap();
+        assert!(why.contains(want), "{r}");
     }
     let list = json1(&tools, "list_drafts", json!({ "photo_ids": ids }));
-    assert_eq!(list["drafts"], json!([]));
+    assert_eq!(list["drafts"].as_array().unwrap().len(), 1, "{list}");
+}
+
+#[test]
+fn one_bad_photo_doesnt_stop_a_batch_and_the_reply_stays_short() {
+    let (_tmp, tools, mut ids) = library(3);
+    let real = ids.clone();
+    ids.push(999);
+    // "Auto" is a fine name: measured first, refined by name, and shown.
+    let r = draft(
+        &tools,
+        json!({ "photo_ids": ids, "name": "Auto", "from": "auto", "local": [spotlight(0.8)] }),
+    );
+    assert_eq!(
+        r["drafts"],
+        json!([{ "name": "Auto", "photo_ids": real, "local": { "glow": "Glow" }, "spots": 0 }]),
+        "one line for the Photos that came out alike"
+    );
+    assert_eq!(r["failed"][0]["photo_ids"], json!([999]), "{r}");
+    draft(
+        &tools,
+        json!({ "photo_ids": [real[0]], "name": "Auto", "set": { "contrast": 9 } }),
+    );
+    let list = json1(
+        &tools,
+        "list_drafts",
+        json!({ "photo_ids": [real[0]], "full": true }),
+    );
+    let recipe = &list["drafts"][0]["recipe"];
+    assert_eq!(recipe["local"][0]["id"], "glow", "refined, not begun again");
+    assert_eq!(recipe["global"]["contrast"], 9.0);
+
+    // The board shows the Photos it can, and says which it couldn't.
+    draft(
+        &tools,
+        json!({ "photo_ids": [real[1], real[2]], "name": "Warm", "set": { "temp": 9 } }),
+    );
+    let (info, _) = picture(
+        &tools,
+        "render_proofs",
+        json!({ "photo_ids": ids, "edits": ["Auto", "Warm"] }),
+    );
+    let shown: Vec<&Value> = info["cells"].as_array().unwrap().iter().collect();
+    assert_eq!(shown.len(), 4, "two Photos, two edits each: {info}");
+    let failed = info["failed"].as_array().unwrap();
+    let bad: Vec<&Value> = failed.iter().map(|f| &f["photo_ids"][0]).collect();
+    assert_eq!(bad, [&json!(real[0]), &json!(999)], "{info}");
+    let e = err(
+        &tools,
+        "render_proofs",
+        json!({ "photo_ids": [999], "edits": ["saved"] }),
+    );
+    assert!(e.contains("999"), "{e}");
 }
 
 #[test]

@@ -1,7 +1,9 @@
 //! Keeping edits safe (ADR 0009): schema upgrades, backups and restore, and a writer
 //! killed mid-write never losing or tearing what it had committed.
 
+use argus_engine::jobs;
 use argus_engine::library::{Author, ImportOptions, Library, PhotoFilter, Verdict, SCHEMA_VERSION};
+use argus_engine::tools::Tools;
 use rusqlite::Connection;
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -170,6 +172,44 @@ fn a_library_from_a_newer_argus_is_refused_untouched() {
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
     assert_eq!(v, SCHEMA_VERSION + 1);
+}
+
+/// An update is in place while the Argus from before it is still open. A helper of the new
+/// version that upgraded the Library then left the open app unable to read it.
+#[test]
+fn only_the_app_upgrades_a_library_that_is_open_in_argus() {
+    let test = "library_safety::only_the_app_upgrades_a_library_that_is_open_in_argus";
+    crate::alone(test, || {
+        let tmp = tempfile::tempdir().unwrap();
+        let (root, _) = library(tmp.path());
+        let db = Connection::open(root.join("library.db")).unwrap();
+        let version = || -> i64 {
+            db.query_row("PRAGMA user_version", [], |r| r.get(0))
+                .unwrap()
+        };
+        let before = SCHEMA_VERSION - 1;
+        let older = || db.pragma_update(None, "user_version", before).unwrap();
+        let in_argus = || {
+            let mut rounds = jobs::Rounds::default();
+            let tools = Tools::new(&root);
+            rounds.tick(&tools, jobs::TickOptions::default()).unwrap();
+            older();
+            rounds
+        };
+
+        let open = in_argus();
+        let err = Library::open(&root).err().expect("refused").to_string();
+        assert!(err.contains("Restart to update"), "{err}");
+        assert_eq!(version(), before, "left as the open Argus needs it");
+        drop(open);
+        Library::open(&root).unwrap();
+        assert_eq!(version(), SCHEMA_VERSION, "nobody has it open");
+
+        let _open = in_argus();
+        argus_engine::library::this_is_the_app();
+        Library::open(&root).unwrap();
+        assert_eq!(version(), SCHEMA_VERSION, "the app was restarted");
+    });
 }
 
 #[test]

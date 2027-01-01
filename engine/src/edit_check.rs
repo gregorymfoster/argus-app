@@ -133,6 +133,11 @@ const STEP: f32 = 2.0;
 /// How strong a run of such steps must be, on average, to be worth a look. Good edits with
 /// Subject, Background and Sky Masks on nine RAWs reach 2.7; hard Mask edges start at 3.3.
 const NOTICEABLE: f32 = 2.8;
+/// The eye adapts to what's around a pixel, this share of the long edge across: beside a
+/// bright wall, a step in black cloth has to be bigger to be seen. L added to both sides, so
+/// a step in a dark frame counts in full.
+const AROUND: f32 = 0.025;
+const GLARE: f32 = 10.0;
 
 impl Pair {
     /// `before` and `after` show the same framing at the same size.
@@ -303,9 +308,25 @@ impl Pair {
             .collect()
     }
 
+    /// [`Self::unexplained`] as far as the eye can tell: less on the dark side of a bright
+    /// outline. Black clothes against a lit wall had a "halo" on nearly every frame
+    /// (2027-01-01) where a Mask's soft edge met the cloth, and nothing to see there.
+    fn visible(&self) -> Vec<f32> {
+        let (w, h) = (self.width, self.height);
+        let light: Vec<f32> = self.smooth.par_iter().map(|p| p[0]).collect();
+        let around = box_blur(&light, w, h, (w.max(h) as f32 * AROUND) as usize);
+        let mut odd = self.unexplained();
+        odd.par_iter_mut()
+            .zip(light.par_iter().zip(&around))
+            .for_each(|(v, (here, around))| {
+                *v *= ((here + GLARE) / (around + GLARE)).clamp(0.0, 1.0)
+            });
+        odd
+    }
+
     /// Seams and halos.
     fn steps(&self, layers: &[Layer], most: usize) -> Vec<Finding> {
-        let odd = self.unexplained();
+        let odd = self.visible();
         let (w, h) = (self.width, self.height);
         let long = w.max(h);
         // A strong outline close by makes it a halo rather than a seam.
@@ -697,6 +718,21 @@ mod tests {
             "{:?}",
             kinds(&after, &[])
         );
+    }
+
+    #[test]
+    fn a_faint_rim_counts_on_the_lit_wall_and_not_in_the_black_beside_it() {
+        // About 6 L brighter in both, in the 6 px on either side of the door's edge.
+        let rim = |from: usize, by: f32| {
+            let after = map(&scene(), |x, y, v| {
+                let here = (from..from + 6).contains(&x) && y > 90;
+                v + if here { by } else { 0.0 }
+            });
+            kinds(&after, &[])
+        };
+        assert!(rim(324, 17.0).contains(&Kind::Halo), "on the wall");
+        assert_eq!(rim(330, 14.0), [], "in the dark door");
+        assert!(rim(330, 45.0).contains(&Kind::Halo), "a rim anyone sees");
     }
 
     #[test]

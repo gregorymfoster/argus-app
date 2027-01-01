@@ -18,10 +18,10 @@ const LABEL = 'Looking at the whole Shoot';
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 
 /** What the cull changed, in one line. */
-function cullSummary(r: Pick<CullReport, 'picks' | 'rejects' | 'unflagged' | 'stacks' | 'best' | 'kept_person_verdicts' | 'kept_person_ratings'>): string {
+function cullSummary(r: Omit<CullReport, 'summary' | 'rated' | 'stars' | 'batch_id'>): string {
   const parts = [r.picks ? plural(r.picks, 'Pick') : null, plural(r.rejects, 'Reject'), `${r.unflagged} left unflagged`, r.stacks ? plural(r.stacks, 'Stack') : null, r.best?.length ? plural(r.best.length, 'Best Photo') : null];
-  const kept = r.kept_person_verdicts || r.kept_person_ratings ? ' Your own flags and stars stayed.' : '';
-  return `${parts.filter(Boolean).join(', ')}.${kept}`;
+  const kept = [r.kept_person_verdicts || r.kept_person_ratings ? 'Your own' : null, r.kept_app_verdicts || r.kept_app_ratings ? "your AI app's" : null].filter(Boolean).join(' and ');
+  return `${parts.filter(Boolean).join(', ')}.${kept && ` ${kept[0].toUpperCase()}${kept.slice(1)} flags and stars stayed.`}`;
 }
 
 let running = false;
@@ -77,7 +77,7 @@ export function runDemoCull(state: State, dispatch: React.Dispatch<Action>) {
     toast.dismiss(ID);
     toast('Culled the Shoot in 2 s', {
       id: DONE,
-      description: cullSummary({ picks: count('pick'), rejects: count('reject'), unflagged: count('unflagged'), stacks, best: [], kept_person_verdicts: 0, kept_person_ratings: 0 }),
+      description: cullSummary({ picks: count('pick'), rejects: count('reject'), unflagged: count('unflagged'), stacks, best: [], kept_person_verdicts: 0, kept_person_ratings: 0, kept_app_verdicts: 0, kept_app_ratings: 0 }),
       duration: 12000,
       action: { label: 'Undo', onClick: () => dispatch({ type: 'undo' }) },
     });

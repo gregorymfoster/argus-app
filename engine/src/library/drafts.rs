@@ -7,6 +7,7 @@
 //! from this Photo's Drafts since. So the assistant can save Natural, switch to Editorial,
 //! undo and save again, and a person's edit in between stops it (`formal/Drafts.tla`).
 
+use super::suggestions::StagedEdit;
 use super::{db_err, time, Author, BatchId, Library, PhotoId, ShootId};
 use crate::recipe::Recipe;
 use crate::{Error, Result};
@@ -38,8 +39,32 @@ pub struct DraftStart {
     parent: String,
 }
 
-/// Names that mean something else wherever a Draft's name is accepted.
-const RESERVED: &[&str] = &["original", "saved", "auto"];
+impl Draft {
+    /// Start from this Draft: to refine it, or to branch another from it.
+    pub fn start(self) -> DraftStart {
+        DraftStart {
+            recipe: self.recipe,
+            bases: self.bases,
+            parent: self.name,
+        }
+    }
+}
+
+/// A Draft's name as it is kept. `auto` is where a Draft can start, so one called that is
+/// always written `Auto`.
+fn known_as(name: &str) -> &str {
+    match name.trim() {
+        n if n.eq_ignore_ascii_case("auto") => "Auto",
+        n => n,
+    }
+}
+
+/// Names that mean another edit wherever a Draft's name is accepted.
+fn reserved(name: &str) -> bool {
+    let name = name.to_lowercase();
+    let version = name.strip_prefix("version ");
+    name == "original" || name == "saved" || version.is_some_and(|n| n.parse::<i64>().is_ok())
+}
 
 fn draft(r: &Row) -> rusqlite::Result<(Draft, String)> {
     let recipe: String = r.get(2)?;
@@ -62,7 +87,7 @@ fn draft(r: &Row) -> rusqlite::Result<(Draft, String)> {
 const COLS: &str = "d.photo_id, d.name, d.recipe, d.bases, d.parent, d.note, d.at";
 
 impl Library {
-    fn saved_hash(&self, photo: PhotoId) -> Result<String> {
+    pub(super) fn saved_hash(&self, photo: PhotoId) -> Result<String> {
         self.edit_hash(photo, &self.current_recipe(photo)?)
     }
 
@@ -78,14 +103,7 @@ impl Library {
                     crop: lib.current_recipe(photo)?.crop,
                     ..Default::default()
                 },
-                name => {
-                    let d = lib.draft(photo, name)?;
-                    return Ok(DraftStart {
-                        recipe: d.recipe,
-                        bases: d.bases,
-                        parent: d.name,
-                    });
-                }
+                name => return Ok(lib.draft(photo, name)?.start()),
             };
             // On top of one of its own saved Drafts, it may also replace what that one could,
             // so an Undo doesn't strand it.
@@ -118,11 +136,11 @@ impl Library {
         note: &str,
     ) -> Result<()> {
         self.check_blur(photo, &recipe.to_value())?;
-        let name = name.trim();
+        let name = known_as(name);
         if name.is_empty() || name.chars().count() > 40 || name.chars().any(char::is_control) {
             return Err(Error("name a Draft in 1 to 40 characters".into()));
         }
-        if RESERVED.contains(&name.to_lowercase().as_str()) {
+        if reserved(name) {
             return Err(Error(format!(
                 "{name:?} already means something else; name the Draft after its idea, such as Natural"
             )));
@@ -205,7 +223,7 @@ impl Library {
             .db
             .query_row(
                 &format!("SELECT {COLS} FROM drafts d WHERE d.photo_id = ?1 AND d.name = ?2"),
-                params![photo, name.trim()],
+                params![photo, known_as(name)],
                 draft,
             )
             .optional()
@@ -233,7 +251,7 @@ impl Library {
                 .db
                 .execute(
                     "DELETE FROM drafts WHERE photo_id = ?1 AND (?2 IS NULL OR name = ?2)",
-                    params![p, name],
+                    params![p, name.map(known_as)],
                 )
                 .map_err(db_err)?;
         }
@@ -253,11 +271,21 @@ impl Library {
         batch: Option<BatchId>,
     ) -> Result<(BatchId, Vec<Draft>)> {
         self.atomic(|lib| {
+            let mut seen = std::collections::HashSet::new();
+            if !list.iter().all(|(id, _)| seen.insert(*id)) {
+                return Err(Error(
+                    "save one Draft per Photo; offer the others beside it with apply false".into(),
+                ));
+            }
             let drafts = lib.fresh_drafts(list)?;
             lib.check_inspected(&drafts)?;
+            let label = match drafts.as_slice() {
+                [first, rest @ ..] if rest.iter().all(|d| d.name == first.name) => &first.name,
+                _ => "Assistant edits",
+            };
             let batch = match batch {
                 Some(b) => b,
-                None => lib.begin_batch(Author::Ai, "Assistant edits")?,
+                None => lib.begin_batch(Author::Ai, label)?,
             };
             for d in &drafts {
                 // The Drafts that could be saved a moment ago may replace this one too.
@@ -270,8 +298,12 @@ impl Library {
                         Err(e) => Some(Err(e)),
                     })
                     .collect::<Result<_>>()?;
-                lib.write_recipe(d.photo_id, &d.recipe.to_value(), Author::Ai, Some(batch))?;
+                let was = lib.saved_hash(d.photo_id)?;
+                let version =
+                    lib.write_recipe(d.photo_id, &d.recipe.to_value(), Author::Ai, Some(batch))?;
+                lib.name_version(d.photo_id, version, &d.name)?;
                 let now = lib.saved_hash(d.photo_id)?;
+                lib.takes_follow(d.photo_id, &was, &now)?;
                 for mut s in siblings {
                     if !s.bases.contains(&now) {
                         s.bases.push(now.clone());
@@ -288,13 +320,19 @@ impl Library {
         })
     }
 
-    /// Hand Drafts (one per Photo) to the person as Suggestions to review in Argus.
+    /// Hand Drafts to the person as Suggestions to review in Argus, side by side where a
+    /// Photo has several.
     pub fn stage_drafts(&mut self, list: &[(PhotoId, String)]) -> Result<(Vec<i64>, Vec<Draft>)> {
         self.atomic(|lib| {
             let drafts = lib.fresh_drafts(list)?;
             let edits: Vec<_> = drafts
                 .iter()
-                .map(|d| (d.photo_id, d.recipe.to_value(), d.note.clone()))
+                .map(|d| StagedEdit {
+                    photo: d.photo_id,
+                    title: d.name.clone(),
+                    note: d.note.clone(),
+                    recipe: d.recipe.to_value(),
+                })
                 .collect();
             Ok((lib.stage_edits(&edits)?, drafts))
         })
@@ -302,8 +340,12 @@ impl Library {
 
     fn fresh_drafts(&self, list: &[(PhotoId, String)]) -> Result<Vec<Draft>> {
         let mut seen = std::collections::HashSet::new();
-        if list.is_empty() || !list.iter().all(|(id, _)| seen.insert(*id)) {
-            return Err(Error("choose one Draft per Photo".into()));
+        if list.is_empty()
+            || !list
+                .iter()
+                .all(|(id, name)| seen.insert((*id, name.trim())))
+        {
+            return Err(Error("name each Draft once".into()));
         }
         let mut drafts = Vec::new();
         let mut stale = Vec::new();

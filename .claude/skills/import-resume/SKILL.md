@@ -48,6 +48,8 @@ Imports without Copy (rows only); the card going away mid-Import (the `card` pau
 
 ## Coverage record
 
+2027-01-01. A Run counts the files read so far, in the transaction that commits their Photos, and the report names the Shoots that hold the duplicates. The copy, commit and resume steps are the same.
+
 2026-12-30. Gathering a batch moved out of the commit loop into `gather`, unchanged. The copy, commit and resume steps are the same.
 
 2026-12-16. The RAW check reads the TIFF header in one block and still uses checked reads for later tags. The same failures stop the copy. Import registers Suggestions after the Photo rows land. The copy and resume steps are unchanged.
@@ -55,7 +57,7 @@ Imports without Copy (rows only); the card going away mid-Import (the `card` pau
 2026-12-14. The owned Auto step after Import passes no external revision map. The copy, verification and resume steps are unchanged.
 
 model: ImportRun
-sync: ab81ea4c1af79e0a77f471a93f7d13ecaa880cfa
+sync: f9374d331ecb842dbee786936c60e8260b12e740
 
 - covers: engine/src/library/import.rs
 - covers: engine/src/tools/import.rs

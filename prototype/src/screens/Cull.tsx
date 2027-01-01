@@ -520,7 +520,8 @@ export function CullScreen({ onExport, onCull }: { onExport: (ids?: string[]) =>
   };
   const proposals = Object.values(takes).flat().filter((t) => t.proposal && t.status === 'open');
   const latest = proposals.reduce((n, t) => Math.max(n, t.proposal ?? 0), 0);
-  const draft = proposals.filter((t) => t.proposal === latest);
+  // One take per Photo here, the app's first; Edit shows them side by side.
+  const draft = proposals.filter((t, i) => t.proposal === latest && proposals.findIndex((o) => o.proposal === latest && o.photoId === t.photoId) === i);
   const reviewEdits = (edits: Suggestion[]) => openApply({
     kind: 'takes', takes: edits,
     words: { title: 'Review assistant edits', note: 'Each Photo has its own adjustments.', foot: 'will change. The rest stay waiting' },

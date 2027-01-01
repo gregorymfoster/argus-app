@@ -210,12 +210,11 @@ impl Library {
         place: &Place,
         state: &mut State,
         shoot: Option<ShootId>,
-        budget: Option<Duration>,
+        stop: Option<&dyn Fn() -> bool>,
         progress: &dyn Fn(u64, u64),
     ) -> Result<Report> {
         let account = &place.google_drive.as_ref().expect("a Drive place").account;
         let drive = Drive::open(&Config::from_env(), account)?;
-        let started = Instant::now();
         let (mut copy, mut manifest) = self.open_drive_copy(&drive, place)?;
         manifest.library_id = self.library_id()?;
         manifest.library = self.root.display().to_string();
@@ -267,7 +266,7 @@ impl Library {
         let mut repaired = Vec::new();
         let mut last_save = Instant::now();
         for item in items {
-            if budget.is_some_and(|b| started.elapsed() >= b) {
+            if stop.is_some_and(|stop| stop()) {
                 report.done = false;
                 break;
             }

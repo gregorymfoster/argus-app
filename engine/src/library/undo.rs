@@ -31,7 +31,7 @@ impl Library {
         let mut stmt = self
             .db
             .prepare(
-                "SELECT v.version, v.author, v.batch_id, b.label, v.at, v.recipe
+                "SELECT v.version, v.author, v.batch_id, COALESCE(v.name, b.label), v.at, v.recipe
                  FROM recipe_versions v LEFT JOIN batches b ON b.id = v.batch_id
                  WHERE v.photo_id = ?1 ORDER BY v.version",
             )

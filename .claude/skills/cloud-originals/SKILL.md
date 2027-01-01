@@ -25,7 +25,7 @@ Config `CloudOriginals-two`: a free and two downloads, 2 runs each, up to 2 kill
 | `FreedOnlyWhenChecked` | A file is removed only after Drive said, just then, that its copy is there at the same size and MD5 | The only copy lost |
 | `PutBackIsTheOriginal` | A downloaded file takes the original's place only if it has the Photo's blake3 | Edits and Exports from the wrong bytes |
 
-The lock (`Held`, an OS file lock in `cache/cloud-originals.lock`) is what keeps `Tracked`: without it a free can unlink a file a download just renamed in, and the download then drops the row (two mutations show it).
+The lock (`hold`, an OS file lock in `cache/cloud-originals.lock`) is what keeps `Tracked`: without it a free can unlink a file a download just renamed in, and the download then drops the row (two mutations show it).
 
 ## When you change the covered code
 
@@ -37,9 +37,11 @@ Two Photos (they share nothing but the lock); the Drive place removed while it h
 
 ## Coverage record
 
+2027-01-01. An AI app's Shoot is in `busy_originals`, so its originals are skipped while it works, and a free stops between Photos when a download waits (`stop` in place of a time budget). Both only skip a Photo before FStart; the steps for one Photo are unchanged.
+
 model: CloudOriginals
-sync: 584cc52b6e6bc93556ddf968977a86024c0e5b82
+sync: f9374d331ecb842dbee786936c60e8260b12e740
 
 - covers: engine/src/library/places/cloud.rs
 
-Functions: `Library::{free_up_space, download_originals}`, `Held`.
+Functions: `Library::{free_up_space, download_originals}`, `hold`.

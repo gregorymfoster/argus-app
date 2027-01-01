@@ -119,6 +119,77 @@ fn cull_writes_ai_verdicts_and_stacks_but_keeps_person_flags() {
     assert_eq!(again.iter().filter(|p| p.stack.is_some()).count(), 3);
 }
 
+/// 2027-01-01: Claude culled a Shoot while Argus was still preparing it, and Prepare's own
+/// cull then unflagged every Pick. Both write as the AI, so nothing told them apart.
+#[test]
+fn a_cull_leaves_an_ai_apps_flags_and_stars_alone() {
+    let (_tmp, lib, shoot) = library_with(4);
+    let root = lib.root().to_owned();
+    drop(lib);
+    let tools = argus_engine::tools::Tools::new(&root);
+    let photos = || {
+        let lib = Library::open(&root).unwrap();
+        lib.list_photos(&PhotoFilter::default()).unwrap()
+    };
+    let cull = || {
+        let fake = Fake(CullResult {
+            summary: String::new(),
+            photos: (1..=4)
+                .map(|n| rated(photo(n, Verdict::Reject, "soft", None, None), 1, None))
+                .collect(),
+        });
+        cull_shoot(&mut Library::open(&root).unwrap(), shoot, &fake).unwrap()
+    };
+    let marks =
+        || -> Vec<(Verdict, u8)> { photos().iter().map(|p| (p.verdict, p.stars)).collect() };
+    let id: Vec<_> = photos().iter().map(|p| p.id).collect();
+    let app = serde_json::json!({ "decisions": [
+        { "photo_id": id[0], "verdict": "pick", "stars": 5, "reason": "best smile" },
+        { "photo_id": id[1], "verdict": "unflagged", "reason": "close call" },
+        { "photo_id": id[2], "stars": 4 },
+    ]});
+    tools.call("cull_batch", app).unwrap();
+    let (first, _) = Library::open(&root)
+        .unwrap()
+        .last_batch(None)
+        .unwrap()
+        .unwrap();
+
+    let r = cull();
+    assert_eq!(
+        (r.rejects, r.kept_app_verdicts, r.kept_app_ratings),
+        (2, 2, 2)
+    );
+    let (pick, left, reject) = (Verdict::Pick, Verdict::Unflagged, Verdict::Reject);
+    let want = [(pick, 5), (left, 1), (reject, 4), (reject, 1)];
+    assert_eq!(marks(), want);
+
+    // Argus may change its own marks, but still not the app's: not in another cull, not as
+    // it learns from the person's flags, and not once an Undo has written them back.
+    argus_engine::cull::rerate(&mut Library::open(&root).unwrap(), shoot).unwrap();
+    let now = marks();
+    assert_eq!((now[0], now[2].1), ((pick, 5), 4), "learning as you cull");
+    let mut lib = Library::open(&root).unwrap();
+    let batch = lib.begin_batch(Author::Ai, "Assistant cull").unwrap();
+    lib.set_verdict(&id, reject, Author::Ai, None, Some(batch))
+        .unwrap();
+    lib.undo_batch(batch, Author::Person).unwrap();
+    drop(lib);
+    let r = cull();
+    assert_eq!(
+        (r.rejects, r.kept_app_verdicts, r.kept_app_ratings),
+        (2, 2, 2)
+    );
+    assert_eq!(marks(), want, "an Undo keeps whose mark it was");
+
+    // Undoing the app's own cull hands those Photos back.
+    let mut lib = Library::open(&root).unwrap();
+    lib.undo_batch(first, Author::Person).unwrap();
+    drop(lib);
+    assert_eq!(cull().kept_app_verdicts, 0);
+    assert_eq!(marks(), [(reject, 1); 4]);
+}
+
 #[test]
 fn ai_cull_is_cautious_it_never_picks_and_rejects_only_one_star_frames() {
     let (_tmp, mut lib, shoot) = library_with(4);

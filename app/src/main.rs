@@ -235,6 +235,7 @@ async fn selection_clipboard(selection: Option<String>) -> Result<String, String
 }
 
 fn main() {
+    argus_engine::library::this_is_the_app();
     // Launched from Finder, stderr goes nowhere: keep it in ~/Library/Logs/Argus so a stuck
     // or failed run can be traced. `just app` keeps it in the terminal.
     if cfg!(target_os = "macos") && !argus_engine::logs::stderr_is_terminal() {

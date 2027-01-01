@@ -378,6 +378,9 @@ export interface CullReport {
   best: number[];
   kept_person_verdicts: number;
   kept_person_ratings: number;
+  /** Photos an AI app had flagged or rated, left as they were. */
+  kept_app_verdicts: number;
+  kept_app_ratings: number;
   /** The AI batch the cull wrote (its Undo reverts exactly this one). */
   batch_id?: number;
 }

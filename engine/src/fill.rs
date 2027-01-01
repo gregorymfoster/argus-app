@@ -5,7 +5,9 @@
 //! The fill is Wexler, Shechtman and Irani's space-time completion (CVPR 2004) with Barnes et
 //! al.'s PatchMatch (SIGGRAPH 2009) as the nearest-neighbour search: coarse to fine, every
 //! patch that touches the hole finds a patch outside it that matches what's around, and
-//! each hole pixel becomes the average of what those patches say it should be. It works on
+//! each hole pixel becomes the average of what those patches say it should be. The coarsest
+//! level starts from the hole's edge inwards ([`peel`]), as Newson et al. do (IPOL 2017), and
+//! each finer level from the matches of the one before, so detail is never averaged away. It works on
 //! a crop around the hole, at most [`WORK_EDGE`] pixels on its long side, so its cost
 //! follows the hole and not the Photo. A fixed seed makes a render repeatable.
 
@@ -20,6 +22,11 @@ const PATCH: i32 = 7;
 /// How much more a patch's colour counts than its light.
 const HUE: f32 = 4.0;
 const HALF: i32 = PATCH / 2;
+/// How much less a patch counts for each pixel further into the hole (Wexler et al.): what
+/// touches the Photo knows more than what touches only the fill.
+const NEARER: f32 = 1.3;
+/// How much how busy a pixel's surroundings are counts ([`with_busy`]), beside its colour.
+const BUSY: f32 = 20.0;
 
 /// A float image, `c` channels interleaved.
 #[derive(Clone)]
@@ -167,6 +174,8 @@ struct Level {
     img: Plane,
     hole: Vec<bool>,
     valid: Vec<bool>,
+    /// How many pixels inside the hole's edge each pixel is, 0 outside it.
+    depth: Vec<f32>,
 }
 
 impl Level {
@@ -198,10 +207,12 @@ impl Level {
         for (y, r) in rows.into_iter().enumerate() {
             near[y * w as usize..(y + 1) * w as usize].copy_from_slice(&r);
         }
+        let depth = depth(&hole, w as usize, h as usize);
         Level {
             img,
             hole,
             valid: near.into_iter().map(|n| !n).collect(),
+            depth,
         }
     }
 
@@ -220,12 +231,7 @@ impl Level {
                 }
                 let a = self.img.at(ax as usize, ay as usize);
                 let b = self.img.at((sx + dx) as usize, by as usize);
-                let e = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-                // Colour counts more than light: the edge of a chin is dark above and light
-                // below, like a black shirt over a grey sweater, but it isn't grey.
-                let l = (e[0] + e[1] + e[2]) / 3.0;
-                d += 3.0 * l * l
-                    + HUE * ((e[0] - l).powi(2) + (e[1] - l).powi(2) + (e[2] - l).powi(2));
+                d += apart(a, b);
             }
             if d >= best {
                 return d;
@@ -233,6 +239,101 @@ impl Level {
         }
         d
     }
+}
+
+/// How many steps each hole pixel is from the nearest pixel outside it (0 for those).
+fn depth(hole: &[bool], w: usize, h: usize) -> Vec<f32> {
+    let mut d: Vec<f32> = hole
+        .iter()
+        .map(|&x| if x { f32::MAX } else { 0.0 })
+        .collect();
+    let near = |d: &[f32], x: usize, y: usize| {
+        let mut m = d[y * w + x];
+        for ny in y.saturating_sub(1)..=(y + 1).min(h - 1) {
+            for nx in x.saturating_sub(1)..=(x + 1).min(w - 1) {
+                m = m.min(d[ny * w + nx] + 1.0);
+            }
+        }
+        m
+    };
+    for y in 0..h {
+        for x in 0..w {
+            d[y * w + x] = near(&d, x, y);
+        }
+    }
+    for y in (0..h).rev() {
+        for x in (0..w).rev() {
+            d[y * w + x] = near(&d, x, y);
+        }
+    }
+    d
+}
+
+/// The first fill, at the coarsest level: from the hole's edge inwards, one ring of pixels at
+/// a time, each pixel is copied from the patch that best matches what is already there around
+/// it. A smooth start instead settles on whatever is flat and of the average colour (a wall
+/// between string lights, for the lights).
+fn peel(l: &mut Level) {
+    let (w, h) = (l.img.w as i32, l.img.h as i32);
+    let src = sources(l);
+    let deepest = l.depth.iter().fold(0f32, |m, &d| m.max(d)) as i32;
+    for ring in 1..=deepest {
+        let here: Vec<(i32, i32)> = (0..h)
+            .flat_map(|y| (0..w).map(move |x| (x, y)))
+            .filter(|&(x, y)| l.depth[(y * w + x) as usize] == ring as f32)
+            .collect();
+        let filled: Vec<Vec<f32>> = here
+            .par_iter()
+            .map(|&(x, y)| {
+                let known: Vec<(i32, i32)> = (-HALF..=HALF)
+                    .flat_map(|dy| (-HALF..=HALF).map(move |dx| (dx, dy)))
+                    .filter(|&(dx, dy)| {
+                        let (ax, ay) = (x + dx, y + dy);
+                        ax >= 0
+                            && ay >= 0
+                            && ax < w
+                            && ay < h
+                            && l.depth[(ay * w + ax) as usize] < ring as f32
+                    })
+                    .collect();
+                let mut best = (f32::MAX, (x, y));
+                for &(sx, sy) in &src {
+                    let mut d = 0.0;
+                    for &(dx, dy) in &known {
+                        d += apart(
+                            l.img.at((x + dx) as usize, (y + dy) as usize),
+                            l.img.at((sx + dx) as usize, (sy + dy) as usize),
+                        );
+                        if d >= best.0 {
+                            break;
+                        }
+                    }
+                    if d < best.0 {
+                        best = (d, (sx, sy));
+                    }
+                }
+                l.img.at(best.1 .0 as usize, best.1 .1 as usize).to_vec()
+            })
+            .collect();
+        for (&(x, y), c) in here.iter().zip(&filled) {
+            let i = (y * w + x) as usize * c.len();
+            l.img.v[i..i + c.len()].copy_from_slice(c);
+        }
+    }
+}
+
+/// How unlike two colours are. Colour counts more than light: the edge of a chin is dark
+/// above and light below, like a black shirt over a grey sweater, but it isn't grey.
+#[inline]
+fn apart(a: &[f32], b: &[f32]) -> f32 {
+    let (Some(a), Some(b)) = (a.first_chunk::<5>(), b.first_chunk::<5>()) else {
+        return f32::MAX;
+    };
+    let e = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let l = (e[0] + e[1] + e[2]) / 3.0;
+    3.0 * l * l
+        + HUE * ((e[0] - l).powi(2) + (e[1] - l).powi(2) + (e[2] - l).powi(2))
+        + BUSY * ((a[3] - b[3]).powi(2) + (a[4] - b[4]).powi(2))
 }
 
 /// Patch centres that touch the hole: the ones whose matches decide the fill.
@@ -328,10 +429,53 @@ fn patch_match(
     cost
 }
 
+/// `img` with two more channels: how much its light changes from one pixel to the next,
+/// across and down, on average within `r` pixels and outside the hole. Busy things look alike
+/// by it where no two patches do pixel by pixel; by colour alone, the nearest thing to random
+/// specks is a flat patch of their average (Newson et al.'s texture features).
+fn with_busy(img: &Plane, hole: &[bool], r: usize) -> Plane {
+    let (w, h) = (img.w, img.h);
+    let light = |x: usize, y: usize| img.at(x, y).iter().sum::<f32>() / 3.0;
+    // Running sums of both changes and of the pixels they come from.
+    let mut sums = vec![[0f64; 3]; (w + 1) * (h + 1)];
+    for y in 0..h {
+        let mut row = [0f64; 3];
+        for x in 0..w {
+            let (x1, y1) = ((x + 1).min(w - 1), (y + 1).min(h - 1));
+            if !(hole[y * w + x] || hole[y * w + x1] || hole[y1 * w + x]) {
+                row[0] += (light(x1, y) - light(x, y)).abs() as f64;
+                row[1] += (light(x, y1) - light(x, y)).abs() as f64;
+                row[2] += 1.0;
+            }
+            for k in 0..3 {
+                sums[(y + 1) * (w + 1) + x + 1][k] = sums[y * (w + 1) + x + 1][k] + row[k];
+            }
+        }
+    }
+    let mut out = Plane::new(w, h, 5);
+    for y in 0..h {
+        for x in 0..w {
+            let (x0, y0) = (x.saturating_sub(r), y.saturating_sub(r));
+            let (x1, y1) = ((x + r + 1).min(w), (y + r + 1).min(h));
+            let within = |k: usize| {
+                let at = |x: usize, y: usize| sums[y * (w + 1) + x][k];
+                at(x1, y1) - at(x0, y1) - at(x1, y0) + at(x0, y0)
+            };
+            let n = within(2).max(1.0);
+            let i = (y * w + x) * 5;
+            out.v[i..i + 3].copy_from_slice(img.at(x, y));
+            out.v[i + 3] = (within(0) / n) as f32;
+            out.v[i + 4] = (within(1) / n) as f32;
+        }
+    }
+    out
+}
+
 /// Every hole pixel becomes the weighted mean of what the patches covering it copy there.
 fn vote(l: &mut Level, tg: &[(i32, i32)], nnf: &[(i32, i32)], cost: &[f32]) {
     let (w, h) = (l.img.w as i32, l.img.h as i32);
-    let mut acc = vec![0f32; (w * h * 4) as usize];
+    let c = l.img.c;
+    let mut acc = vec![0f32; (w * h) as usize * (c + 1)];
     // Good matches count for more (Wexler et al.'s similarity weights): sigma from the
     // 75th percentile of the match costs, so the weighting adapts to the texture.
     let mut sorted: Vec<f32> = cost.to_vec();
@@ -341,8 +485,9 @@ fn vote(l: &mut Level, tg: &[(i32, i32)], nnf: &[(i32, i32)], cost: &[f32]) {
         .copied()
         .unwrap_or(1.0)
         .max(1e-6);
-    for ((&(x, y), &(sx, sy)), &c) in tg.iter().zip(nnf).zip(cost) {
-        let wt = (-c / (2.0 * sigma2)).exp().max(1e-6);
+    for ((&(x, y), &(sx, sy)), &off) in tg.iter().zip(nnf).zip(cost) {
+        let wt =
+            (-off / (2.0 * sigma2)).exp().max(1e-6) * NEARER.powf(-l.depth[(y * w + x) as usize]);
         for dy in -HALF..=HALF {
             for dx in -HALF..=HALF {
                 let (ax, ay) = (x + dx, y + dy);
@@ -350,18 +495,19 @@ fn vote(l: &mut Level, tg: &[(i32, i32)], nnf: &[(i32, i32)], cost: &[f32]) {
                     continue;
                 }
                 let s = l.img.at((sx + dx) as usize, (sy + dy) as usize);
-                let i = ((ay * w + ax) * 4) as usize;
-                for k in 0..3 {
+                let i = (ay * w + ax) as usize * (c + 1);
+                for k in 0..c {
                     acc[i + k] += s[k] * wt;
                 }
-                acc[i + 3] += wt;
+                acc[i + c] += wt;
             }
         }
     }
     for i in 0..(w * h) as usize {
-        if l.hole[i] && acc[i * 4 + 3] > 0.0 {
-            for k in 0..3 {
-                l.img.v[i * 3 + k] = acc[i * 4 + k] / acc[i * 4 + 3];
+        let sum = &acc[i * (c + 1)..(i + 1) * (c + 1)];
+        if l.hole[i] && sum[c] > 0.0 {
+            for k in 0..c {
+                l.img.v[i * c + k] = sum[k] / sum[c];
             }
         }
     }
@@ -506,9 +652,14 @@ pub fn remove(img: &mut RgbImage, region: &Region, seed: u64) {
         chole.clone()
     };
     // Pyramid: coarsest about 32 px on the hole's long side (at least the patch).
-    let mut imgs = vec![work];
-    let mut holes = vec![work_hole.iter().map(|&v| v > 0.01).collect::<Vec<bool>>()];
     let hole_edge = |l: &Plane| (bw.max(bh) as f32 * s * l.w as f32 / ww as f32) as usize;
+    let hole: Vec<bool> = work_hole.iter().map(|&v| v > 0.01).collect();
+    let mut imgs = vec![with_busy(
+        &work,
+        &hole,
+        (hole_edge(&work) as f32 / 24.0).max(1.0) as usize,
+    )];
+    let mut holes = vec![hole];
     while hole_edge(imgs.last().unwrap()) > 24
         && imgs.last().unwrap().w.min(imgs.last().unwrap().h) > 4 * PATCH as usize
     {
@@ -527,16 +678,7 @@ pub fn remove(img: &mut RgbImage, region: &Region, seed: u64) {
         imgs.push(half);
         holes.push(nhole);
     }
-    // Start: a smooth fill at the coarsest level.
     let n = imgs.len();
-    {
-        let l = &mut imgs[n - 1];
-        let known: Vec<f32> = holes[n - 1]
-            .iter()
-            .map(|&b| if b { 0.0 } else { 1.0 })
-            .collect();
-        membrane(&mut l.v, &known, l.w, l.h, 3);
-    }
     let mut prev: Option<Field> = None;
     let mut filled = imgs[n - 1].clone();
     for li in (0..n).rev() {
@@ -545,10 +687,14 @@ pub fn remove(img: &mut RgbImage, region: &Region, seed: u64) {
             // Upsample the coarser fill into this level's hole.
             let up = filled.resized(img_l.w, img_l.h);
             for (i, _) in holes[li].iter().enumerate().filter(|(_, h)| **h) {
-                img_l.v[i * 3..i * 3 + 3].copy_from_slice(&up.v[i * 3..i * 3 + 3]);
+                let at = i * up.c..(i + 1) * up.c;
+                img_l.v[at.clone()].copy_from_slice(&up.v[at]);
             }
         }
         let mut level = Level::new(img_l, holes[li].clone());
+        if li == n - 1 {
+            peel(&mut level);
+        }
         let tg = targets(&level);
         let src = sources(&level);
         if tg.is_empty() || src.is_empty() {
@@ -592,6 +738,11 @@ pub fn remove(img: &mut RgbImage, region: &Region, seed: u64) {
                 .map(|_| src[rng.next() as usize % src.len()])
                 .collect(),
         };
+        if prev.is_some() {
+            // The coarser level's matches, copied at this level's own detail. Matching
+            // against the scaled-up fill instead finds sources as soft as it is.
+            vote(&mut level, &tg, &nnf, &vec![0.0; tg.len()]);
+        }
         let em = if li == 0 { 3 } else { 5 };
         for e in 0..em {
             let cost = patch_match(
@@ -607,6 +758,11 @@ pub fn remove(img: &mut RgbImage, region: &Region, seed: u64) {
         filled = level.img;
     }
     // Back to crop size, then into the Photo, blended by the region's own softness.
+    let filled = Plane {
+        c: 3,
+        v: filled.v.chunks(5).flat_map(|p| &p[..3]).copied().collect(),
+        ..filled
+    };
     let filled = match (s < 1.0, &prev) {
         (true, Some((tg, nnf, pw))) if *pw == ww => full_size(&crop, &chole, &filled, tg, nnf),
         (true, _) => filled.resized(cw, ch),
@@ -701,6 +857,56 @@ mod tests {
         let mut again = before.clone();
         remove(&mut again, &region, 7);
         assert_eq!(again.data, img.data);
+    }
+
+    /// A thing on a dark, busy background beside a plain wall of the background's average
+    /// colour: the fill is as busy as what's around it. It used to settle on the wall, a flat
+    /// patch of the right average (28 dark spots on test RAWs kept 18% of their detail).
+    #[test]
+    fn a_dark_busy_background_is_filled_as_busy_as_it_was() {
+        let (w, h) = (240, 160);
+        let mut rng = Rng(11);
+        let specks: Vec<u8> = (0..(w / 4 + 1) * (h / 4 + 1))
+            .map(|_| rng.range(4, 56) as u8)
+            .collect();
+        let back = |x: usize, y: usize| {
+            if x >= 190 {
+                30
+            } else {
+                specks[y / 4 * (w / 4 + 1) + x / 4]
+            }
+        };
+        let from = |x: usize, y: usize| (x as f32 - 110.0).hypot(y as f32 - 80.0);
+        let mut img = RgbImage {
+            width: w,
+            height: h,
+            data: (0..w * h)
+                .flat_map(|i| {
+                    let (x, y) = (i % w, i / w);
+                    [if from(x, y) < 27.0 { 220 } else { back(x, y) }; 3]
+                })
+                .collect(),
+        };
+        let region = Region {
+            x0: 0,
+            y0: 0,
+            w,
+            h,
+            alpha: (0..w * h)
+                .map(|i| f32::from(u8::from(from(i % w, i / w) < 30.0)))
+                .collect(),
+        };
+        remove(&mut img, &region, 7);
+        // How much a pixel differs from the one a speck to its right, on average.
+        let busy = |near: f32, far: f32| {
+            let steps: Vec<f32> = (0..w * h)
+                .filter(|i| i % w < 180 && (near..far).contains(&from(i % w, i / w)))
+                .map(|i| (img.data[i * 3] as f32 - img.data[(i + 4) * 3] as f32).abs())
+                .collect();
+            steps.iter().sum::<f32>() / steps.len() as f32
+        };
+        let (inside, around) = (busy(0.0, 24.0), busy(36.0, 66.0));
+        assert!(inside > around * 0.5, "{inside} inside, {around} around");
     }
 
     /// A hole bigger than the work size: the fill keeps the grain and fine pattern around it

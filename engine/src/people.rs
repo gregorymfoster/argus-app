@@ -410,6 +410,48 @@ pub fn group(vectors: &[&[f32]]) -> Vec<Vec<usize>> {
     merged.into_iter().map(|(_, g)| g).collect()
 }
 
+/// [`group`] for the faces of a few Photos side by side, each with its Photo. Nobody is in a
+/// Photo twice, so faces less alike ([`SUGGEST`]) can count as the same person: turned away or
+/// against the light, someone is often no nearer than that to themselves. The most alike are
+/// joined first.
+pub fn group_within(faces: &[(PhotoId, &[f32])]) -> Vec<Vec<usize>> {
+    struct Person {
+        faces: Vec<usize>,
+        photos: HashSet<PhotoId>,
+        mean: Vec<f32>,
+    }
+    let mut people: Vec<Person> = faces
+        .iter()
+        .enumerate()
+        .map(|(i, (photo, v))| Person {
+            faces: vec![i],
+            photos: HashSet::from([*photo]),
+            mean: v.to_vec(),
+        })
+        .collect();
+    loop {
+        let mut nearest: Option<(f32, usize, usize)> = None;
+        for (i, a) in people.iter().enumerate() {
+            for (j, b) in people.iter().enumerate().skip(i + 1) {
+                let like = dot(&a.mean, &b.mean);
+                if like >= nearest.map_or(SUGGEST, |(most, ..)| most)
+                    && a.photos.is_disjoint(&b.photos)
+                {
+                    nearest = Some((like, i, j));
+                }
+            }
+        }
+        let Some((_, i, j)) = nearest else {
+            return people.into_iter().map(|p| p.faces).collect();
+        };
+        let same = people.remove(j);
+        let person = &mut people[i];
+        person.faces.extend(same.faces);
+        person.photos.extend(same.photos);
+        person.mean = mean(person.faces.iter().map(|&f| faces[f].1));
+    }
+}
+
 fn dot(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
@@ -553,5 +595,32 @@ mod tests {
         }
         groups.sort();
         assert_eq!(groups, vec![vec![0, 2, 4], vec![1, 5], vec![3]]);
+    }
+
+    /// Two people side by side in three Photos, one of them turned away in the last. Across the
+    /// Library 0.45 is too far to call the same person, and between Photos of one moment it
+    /// isn't; the other person, as like them as 0.6, is in the same Photo and so is someone else.
+    #[test]
+    fn a_turned_head_keeps_its_letter_and_two_people_in_a_photo_never_share_one() {
+        let at = |x: f32, y: f32| {
+            let mut v = vec![0.0; identity::DIMS];
+            (v[0], v[1], v[2]) = (x, y, (1.0 - x * x - y * y).max(0.0).sqrt());
+            v
+        };
+        let (them, turned, other) = (at(1.0, 0.0), at(0.45, 0.0), at(0.6, 0.8));
+        let faces = [
+            (1, them.as_slice()),
+            (1, other.as_slice()),
+            (2, other.as_slice()),
+            (2, them.as_slice()),
+            (3, turned.as_slice()),
+            (3, other.as_slice()),
+        ];
+        let mut groups = group_within(&faces);
+        for g in &mut groups {
+            g.sort();
+        }
+        groups.sort();
+        assert_eq!(groups, vec![vec![0, 3, 4], vec![1, 2, 5]]);
     }
 }

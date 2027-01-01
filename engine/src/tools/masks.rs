@@ -220,7 +220,8 @@ skin (face and body skin), hair, sky; \
 person {person?: n, parts: [face_skin|body_skin|eyes|teeth|hair|whole]} (Lightroom's Select People: those parts of person n, or of everyone); \
 brush {dots: [{x, y, r}], erase?: [{x, y, r}]}, linear {from: {x, y}, to: {x, y}} (full at from, none at to), \
 radial {x, y, rx, ry, feather? 0..1 (default 0.5)}, \
-luminance {lo, hi, smooth?} (tones of the render between lo and hi, 0..1; smooth 0..1 softens the edges, default 0.25), \
+luminance {lo, hi, smooth?} (tones of the picture as it renders, 0 black to 1 white: render_photo's `light` numbers over 100. It fades out past lo and hi, \
+by 0.06 with the default smooth 0.25, up to 0.25 with 1, and not at all with 0), \
 color {points: [{x, y}], range? 0..1 (default 0.5)} (colours like the render's at those points, Lightroom's Color Range). \
 select {points?: [{x, y, keep?: false to leave out}], box?: {x0, y0, x1, y1}} (Select Object: the thing you click on or box; follows its edges), \
 words {text} (select by words, e.g. \"the sky\" or \"people\"; until the words model is installed it knows sky, hair, faces, skin, people, subject and background). \
@@ -241,7 +242,8 @@ const MASK_KINDS: &str = "Found by models: {\"kind\": \"subject\"}, background, 
 {\"kind\": \"person\", \"person\": 0, \"parts\": [\"face_skin\", \"body_skin\", \"eyes\", \"teeth\", \"hair\", \"whole\"]}. \
 Drawn, 0..1 on the uncropped upright image: {\"kind\": \"radial\", \"x\": 0.5, \"y\": 0.4, \"rx\": 0.2, \"ry\": 0.3, \"feather\": 0.5}; \
 {\"kind\": \"linear\", \"from\": {\"x\": 0.5, \"y\": 0}, \"to\": {\"x\": 0.5, \"y\": 0.4}} (full at from, gone at to); {\"kind\": \"gradient\", \"side\": \"left\" | \"right\" | \"bottom\", \"extent\": 0.4}; {\"kind\": \"brush\", \"dots\": [{\"x\", \"y\", \"r\"}], \"erase\": []}. \
-By tone or color: {\"kind\": \"luminance\", \"lo\": 0.7, \"hi\": 1}; {\"kind\": \"color\", \"points\": [{\"x\", \"y\"}], \"range\": 0.5}. \
+By tone or color: {\"kind\": \"luminance\", \"lo\": 0.7, \"hi\": 1, \"smooth\": 0.25} (tones as they render, 0 black to 1 white: render_photo's `light` numbers over 100. \
+It fades out past lo and hi, by 0.06 here and not at all with smooth 0. In a dark picture that is a lot: most of it can sit under 0.2); {\"kind\": \"color\", \"points\": [{\"x\", \"y\"}], \"range\": 0.5}. \
 What you point at: {\"kind\": \"select\", \"points\": [{\"x\": 0.5, \"y\": 0.4}, {\"x\": 0.2, \"y\": 0.3, \"keep\": false}], \"box\": {\"x0\", \"y0\", \"x1\", \"y1\"}} (clicks to keep or leave out, a box around it, or both); {\"kind\": \"words\", \"text\": \"the red car\"}. \
 invert: true turns it round. components: [{\"op\": \"add\" | \"subtract\" | \"intersect\", \"kind\": ...}] combines it with others.";
 
