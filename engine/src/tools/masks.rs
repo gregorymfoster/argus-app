@@ -504,9 +504,13 @@ pub(super) fn put_local(
     if let Some(m) = &mask {
         check_mask(lib, photo, m)?;
     }
-    let at =
-        c.id.as_ref()
-            .and_then(|id| r.local.iter().position(|l| &l.id == id));
+    // By id, or, without one, the Layer already drawn with this very Mask: saving a Draft again
+    // with the same Layers changes them instead of stacking a second copy on each.
+    let at = match (&c.id, &mask) {
+        (Some(id), _) => r.local.iter().position(|l| &l.id == id),
+        (None, Some(m)) => r.local.iter().position(|l| &l.mask == m),
+        (None, None) => None,
+    };
     let mut l = match (at, mask) {
         (Some(i), mask) => {
             let mut l = r.local[i].clone();

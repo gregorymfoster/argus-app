@@ -100,6 +100,11 @@ await check('smoke-ai-hand', async () => {
   const { p, ctx } = await page(`${DEMO}#/cull`);
   await p.getByTestId('hand-to-ai').click();
   const start = p.getByTestId('hand-start');
+  // The whole flow is the default job, and it says where the files go (Greg, 2027-01-01).
+  const whole = p.getByTestId('hand-job-whole');
+  if ((await whole.getAttribute('aria-checked')) !== 'true') throw new Error('the whole flow isn’t the default job');
+  await whole.getByText('Apple Photos').waitFor();
+  await p.getByTestId('hand-to-ai-panel').screenshot({ path: 'out/shots/smoke-ai-hand-whole.png' });
   await p.getByTestId('hand-job-custom').click();
   if (await start.isEnabled()) throw new Error('an empty job can start');
   await p.getByTestId('hand-note').fill('Remove the sign on the dock');

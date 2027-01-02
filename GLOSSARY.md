@@ -278,8 +278,12 @@ _Avoid_: Policy, permission, guardrail, preference
 A job an AI app has in hand: these Photos of one Shoot, the kind of edit and the person's note. The person hands it over from Argus (**Hand to AI** in the UI) or the app starts it once they've agreed in a chat. One is open at a time; while it is, Argus shows the app's progress and can pause it or undo it all (`engine/src/library/briefs.rs`).
 _Avoid_: Task, session, request, job (a job is the Queue's)
 
+**Whole flow**:
+The default Brief, when the person doesn't ask for something else (Greg, 2027-01-01): find the keepers if there are no Picks, show three styles, edit every Pick in depth, then export them at full size and top quality to their folder and Apple Photos. The last step is the Brief's **Delivery**: export settings and photo apps, never a smaller size (`engine/src/library/briefs.rs`).
+_Avoid_: Pipeline, full edit, autopilot, one-click
+
 **Ask**:
-Edits an AI app puts in front of the person in Argus, full size, for one answer: a few styles to choose between, or finished Photos to check. It keeps each edit as it was shown, and a new one takes the place of one still waiting (`engine/src/library/briefs.rs`).
+Edits an AI app puts in front of the person in Argus, full size, for one answer: a few styles to choose between, or finished Photos to check. It keeps each edit as it was shown, and a new one takes the place of one still waiting (`engine/src/library/briefs.rs`). The person answers in Argus, or in the chat, and the app passes their words on (`answer_from_chat`).
 _Avoid_: Question, approval, prompt, Pick (a Pick is the flag; the person chooses a style)
 
 **Draft**:

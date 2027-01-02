@@ -105,7 +105,17 @@ impl Tools {
         _batch: Option<BatchId>,
     ) -> Result<Vec<Part>> {
         match name {
-            "read_light" => read_light(&lib, parse(args)?),
+            "read_light" => {
+                let a: ReadLight = parse(args)?;
+                let (ids, edit) = (a.photo_ids.clone(), a.edit.clone());
+                let parts = read_light(&lib, a)?;
+                Ok(super::drafts::saved_hint(
+                    &lib,
+                    &ids,
+                    edit.as_deref(),
+                    parts,
+                ))
+            }
             "fit_reference" => fit_reference(&lib, parse(args)?),
             "list_references" => {
                 let refs: Vec<Value> = references::list(&lib)?

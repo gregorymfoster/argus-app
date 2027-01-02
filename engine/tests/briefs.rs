@@ -534,3 +534,129 @@ fn a_whole_shoot_waits_until_the_person_has_seen_a_few_finished() {
     );
     ai(&t, "commit_drafts", commit(&ids[3..]));
 }
+
+/// The whole flow ends in files (Greg, 2027-01-01: "and then export them to high quality and
+/// iPhoto"): a job carries where they go, and once every Photo is saved the app is told to
+/// export them without asking, at full size, into the last folder and Apple Photos.
+#[test]
+fn the_whole_flow_ends_by_exporting_at_full_quality() {
+    let (_tmp, t, ids) = library(2);
+    let start = |more: Value| {
+        let mut args = json!({ "photo_ids": ids, "choose_for_them": true });
+        args.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        ai(&t, "start_brief", args)["export"].clone()
+    };
+    let how = || ai(&t, "start_here", json!({}))["brief"]["how"].clone();
+    let apple = json!(["apple_photos"]);
+
+    // Nothing exported before: Argus's Exports folder.
+    let first = start(json!({}));
+    assert_eq!(
+        first["export"],
+        json!({ "folder": "~/Pictures/Argus/Exports" })
+    );
+    assert_eq!(first["send"], apple);
+    styles(&t, &ids);
+    crate::look(&t, &ids, "Faded");
+    let commit = json!({ "drafts": [{ "photo_ids": ids, "name": "Faded" }], "apply": true });
+    ai(&t, "commit_drafts", commit);
+    let said = how();
+    assert!(said.as_str().unwrap().contains("export them now"), "{said}");
+
+    // After a small share Export, the flow keeps its folder and naming, never its size.
+    let small = json!({ "folder": "/tmp/mine", "naming": "original", "long_edge": 2048, "quality": 70, "max_mb": 2 });
+    json_of(t.call(
+        "start_run",
+        json!({ "kind": "export", "args": { "photo_ids": ids, "export": small } }),
+    ));
+    let again = start(json!({}));
+    assert_eq!(
+        again["export"],
+        json!({ "folder": "/tmp/mine", "naming": "original" })
+    );
+    assert_eq!(again["send"], apple);
+
+    // Told not to export, it doesn't.
+    assert_eq!(start(json!({ "export": false })), Value::Null);
+    let said = how();
+    assert!(
+        !said.as_str().unwrap().contains("export them now"),
+        "{said}"
+    );
+
+    // A job handed over in the window can't shrink the files.
+    let lib = Library::open(t.library()).unwrap();
+    let brief = lib.open_brief().unwrap().unwrap().id;
+    let shrink: argus_engine::library::Delivery =
+        serde_json::from_value(json!({ "export": { "folder": "/tmp/x", "long_edge": 1024 } }))
+            .unwrap();
+    let e = lib.set_brief_delivery(brief, Some(&shrink)).unwrap_err();
+    assert!(e.to_string().contains("long_edge"), "{e}");
+}
+
+/// Headless (Greg, 2027-01-01: "make it so ai can drive the whole thing headless"): the person
+/// chooses the style and says yes to the samples in the chat, and the app passes their words on,
+/// so the whole Shoot is saved with the Argus window never touched. Argus shows the words.
+#[test]
+fn answers_given_in_the_chat_carry_the_whole_flow_without_argus() {
+    let (_tmp, t, ids) = library(8);
+    ai(&t, "start_brief", json!({ "photo_ids": ids }));
+    let shown = &ids[..3];
+    styles(&t, shown);
+    let asked = ai(
+        &t,
+        "ask_person",
+        json!({ "photo_ids": shown, "edits": ["Natural", "Harbor", "Faded"] }),
+    );
+    let e = refused(
+        &t,
+        "answer_from_chat",
+        json!({ "ask_id": asked["ask_id"], "choice": "Harbor", "their_words": "  " }),
+    );
+    assert!(e.contains("word for word"), "{e}");
+    let took = ai(
+        &t,
+        "answer_from_chat",
+        json!({ "ask_id": asked["ask_id"], "choice": "Harbor", "their_words": "the harbor one, a bit warmer" }),
+    );
+    assert_eq!(took["status"], "answered", "{took}");
+    assert_eq!(took["in_chat"], "the harbor one, a bit warmer");
+    // Once answered it stays answered: a second pass can't change what they said.
+    let e = refused(
+        &t,
+        "answer_from_chat",
+        json!({ "ask_id": asked["ask_id"], "choice": "Faded", "their_words": "faded" }),
+    );
+    assert!(e.contains("moved on"), "{e}");
+
+    ai(
+        &t,
+        "save_draft",
+        json!({ "drafts": [{ "photo_ids": ids, "name": "Harbor", "set": { "exposure": -1.2 } }] }),
+    );
+    crate::look(&t, &ids, "Harbor");
+    let commit =
+        |ids: &[i64]| json!({ "drafts": [{ "photo_ids": ids, "name": "Harbor" }], "apply": true });
+    ai(&t, "commit_drafts", commit(shown));
+    let check = ai(
+        &t,
+        "ask_person",
+        json!({ "photo_ids": shown, "edits": ["Harbor"] }),
+    );
+    ai(
+        &t,
+        "answer_from_chat",
+        json!({ "ask_id": check["ask_id"], "choice": "Harbor", "their_words": "yes, do the rest" }),
+    );
+    ai(&t, "commit_drafts", commit(&ids[3..]));
+
+    let status = person(&t, "brief_status", json!({}));
+    assert_eq!(status["progress"]["saved"], 8, "{status}");
+    let said = status["steps"].to_string();
+    assert!(
+        said.contains("in Claude: \u{201c}yes, do the rest\u{201d}"),
+        "{said}"
+    );
+}

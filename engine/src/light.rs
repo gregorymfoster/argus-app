@@ -31,6 +31,13 @@ const POOL_FALL: f32 = -1.2;
 /// room away from people loses.
 const POOL_WARM: [f32; 3] = [1.05, 1.0, 0.93];
 const POOL_DESAT: f32 = 0.2;
+/// Light pools roll the brightest tones off from this sRGB level, so a clipped lamp or a
+/// white wall next to people comes down with the room instead of staying paper white.
+/// The New Year's Eve edits, 2027-01-01: at 100 those stayed 3.4 L* too light at the median
+/// and 8.9 at the 90th percentile until the curve's top was pulled to 80-95%.
+const POOL_KNEE: f32 = 0.8;
+/// At 100, the share of the range above the knee that white gives up: it lands at 0.9.
+const POOL_SHOULDER: f32 = 0.5;
 /// At 100, Face light makes the light and shade already across a face this much stronger.
 const FACE_GAIN: f32 = 0.4;
 /// Face light and Skin match fade out over this many face widths.
@@ -106,9 +113,22 @@ pub fn apply(img: &mut [f32], w: usize, h: usize, faces: &[Face], a: &Adjust) {
                 let keep = 1.0 - POOL_DESAT * room * (1.0 - s);
                 lin = lin.map(|v| l + (v - l) * keep);
             }
-            *p = lin.map(|v| srgb_encode(v.max(0.0)).clamp(0.0, 1.0));
+            *p = lin.map(|v| shoulder(srgb_encode(v.max(0.0)).clamp(0.0, 1.0), pools));
         }
     });
+}
+
+/// The Light pools shoulder: tones above the knee keep less of their height the stronger
+/// the pools. A tone curve, the same at every pixel, so it draws no outline.
+fn shoulder(v: f32, pools: f32) -> f32 {
+    if v <= POOL_KNEE || pools <= 0.0 {
+        return v;
+    }
+    let t = (v - POOL_KNEE) / (1.0 - POOL_KNEE);
+    // Slope 1 at the knee, easing off towards white, and never falling.
+    let c = 2.0 * pools * POOL_SHOULDER;
+    let kept = t - c * t * t / 2.0;
+    POOL_KNEE + (1.0 - POOL_KNEE) * kept
 }
 
 /// How the light falls across one face, in stops per face width: `[x, y]`, x to the
@@ -378,6 +398,37 @@ mod tests {
         assert!(
             luma(&out, w, 2, 2) < luma(&img, w, 2, 2) - 0.05,
             "far corner darker"
+        );
+    }
+
+    #[test]
+    fn light_pools_bring_a_white_lamp_down_and_leave_the_face() {
+        assert_eq!(shoulder(1.0, 0.0), 1.0);
+        assert_eq!(shoulder(0.6, 1.0), 0.6);
+        let top = shoulder(1.0, 1.0);
+        assert!((top - 0.9).abs() < 1e-4, "white lands at {top}");
+        // Smooth at the knee, and still rising to white: no tone swaps places.
+        assert!((shoulder(0.801, 1.0) - 0.801).abs() < 1e-4);
+        let ramp: Vec<f32> = (800..=1000)
+            .map(|i| shoulder(i as f32 / 1000.0, 1.0))
+            .collect();
+        assert!(ramp.windows(2).all(|p| p[1] > p[0]));
+        let (w, h) = (200, 150);
+        let f = face(0.45, 0.35, 0.1);
+        let mut img = scene(w, h, &f, false);
+        // A lamp just beside the head, where the pool is brightest.
+        let (lx, ly) = (
+            ((f.x + f.w * 1.3) * w as f32) as usize,
+            ((f.y + f.h / 2.0) * h as f32) as usize,
+        );
+        let j = (ly * w + lx) * 3;
+        img[j..j + 3].copy_from_slice(&[1.0, 1.0, 1.0]);
+        let mut out = img.clone();
+        apply(&mut out, w, h, &[f], &adjust(json!({"lightPools": 100})));
+        assert!(
+            out[j + 1] <= 0.92,
+            "a lamp beside the face comes down: {}",
+            out[j + 1]
         );
     }
 

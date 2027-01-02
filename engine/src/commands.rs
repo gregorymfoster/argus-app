@@ -16,7 +16,7 @@
 //! | `set_ai_rules` | [`crate::library::Rules`]            | as `ai_rules`                 |
 //! | `ai_apps` | {}                                       | {apps: [{id, name, installed, connected, last_seen}]}: Claude and ChatGPT on this Mac |
 //! | `connect_ai_app` | {app: claude\|chatgpt}           | {file, next}: sets Argus up in it; `next` is what the person does now |
-//! | `hand_to_ai` | {app, photo_ids, kind: edit\|cull_and_edit\|custom, note} | {brief_id}: starts a Brief and opens the app with a message ready to send |
+//! | `hand_to_ai` | {app, photo_ids, kind: edit\|cull_and_edit\|custom, note, export?: {export, send}} | {brief_id}: starts a Brief and opens the app with a message ready to send; `export` is where the finished Photos go ([`crate::library::Delivery`]) |
 //! | `brief_status` | {}                                 | {brief, shoot, ask, photos, progress?, eta_s?, steps?, unread?}: the job an AI app has, what it's asking and how it's going; polled |
 //! | `ask_image` | {ask_id, edit (or `original`), photo_id, long_edge} | {images: [data URL]}: an edit as the Ask holds it |
 //! | `answer_ask` | {ask_id, choice, note?, fixes?: {"<photo>": text}} | {answered}; `choice` null asks for other styles |
@@ -779,10 +779,16 @@ fn run(tools: &Tools, command: &str, a: Value) -> Result<Value> {
                 kind: crate::library::BriefKind,
                 #[serde(default)]
                 note: String,
+                /// Where the finished Photos go; left out, nowhere.
+                export: Option<crate::library::Delivery>,
             }
             let a: Args = args(command, a)?;
             let mut lib = Library::open(tools.library())?;
-            let brief = lib.start_brief(a.app.name(), a.kind, &a.photo_ids, &a.note)?;
+            let brief = lib.atomic(|lib| {
+                let b = lib.start_brief(a.app.name(), a.kind, &a.photo_ids, &a.note)?;
+                lib.set_brief_delivery(b.id, a.export.as_ref())?;
+                Ok(b)
+            })?;
             let link = a.app.link(HAND_OVER);
             if let Err(e) = crate::ai_apps::Places::of_this_mac().open(a.app, Some(&link)) {
                 lib.end_brief()?;

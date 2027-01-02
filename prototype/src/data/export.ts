@@ -124,6 +124,29 @@ export const exportPlace = (): ExportPlace => {
   return { folder: s.folder, shootFolder: s.shootFolder, reveal: s.reveal, addToPhotos: s.addToPhotos, toGoogle: s.toGoogle };
 };
 export const setExportPlace = (patch: Partial<ExportPlace>) => write(KEY, { ...load(), ...patch });
+/** Where the whole flow's finished Photos go ([`Delivery`] in engine/src/library/briefs.rs;
+ * Greg, 2027-01-01: "export them to high quality and iPhoto"): the person's folder, naming,
+ * color and watermark, at full size under 15 MB, into Apple Photos and, when it's on, Google
+ * Photos. Never a smaller size or a lower quality. */
+export interface FlowDelivery {
+  export: Record<string, unknown>;
+  send: ('apple_photos' | 'google_photos')[];
+}
+export function flowDelivery(s: Settings = load()): FlowDelivery {
+  const file = s.format === 'heic' || s.format === 'tiff' ? s.format : 'jpeg';
+  const all = exportArgs({ ...s, format: file, size: 'full', maxMb: DEFAULT_MB }, 0, 1, 1);
+  const kept = ['folder', 'shoot_folder', 'format', 'naming', 'sharpen', 'keep_location', 'color_space', 'watermark'];
+  return {
+    export: Object.fromEntries(Object.entries(all).filter(([k]) => kept.includes(k))),
+    send: ['apple_photos', ...(s.toGoogle ? (['google_photos'] as const) : [])],
+  };
+}
+/** "JPEG under 15 MB · full size to ~/Pictures/Argus/Exports and Apple Photos". */
+export function flowLine(d: FlowDelivery): string {
+  const apps = d.send.map((to) => (to === 'apple_photos' ? 'Apple Photos' : 'Google Photos'));
+  const format = d.export.format === 'heic' ? 'HEIC' : d.export.format === 'tiff' ? 'TIFF' : `JPEG under ${DEFAULT_MB} MB`;
+  return `${format}, full size, to ${String(d.export.folder)} and ${apps.join(' and ')}`;
+}
 /** Your own presets, saved from the Export dialog. One saved before the file-size limit has none. */
 export const savedPresets = () => read<Preset[]>(PRESETS_KEY, []).map((p) => ({ ...p, set: { maxMb: 0, ...p.set } }));
 export const savedExportPresets = (): { id: string; label: string; summary: string }[] =>

@@ -253,11 +253,17 @@ impl Tools {
                 let a: InspectEdit = parse(args)?;
                 let name = a.edit.as_deref().unwrap_or("saved").trim();
                 let other = a.against.as_deref().unwrap_or("original").trim();
-                match (a.photo_id, a.photo_ids) {
+                let ids: Vec<PhotoId> = a
+                    .photo_id
+                    .into_iter()
+                    .chain(a.photo_ids.clone().into_iter().flatten())
+                    .collect();
+                let parts = match (a.photo_id, a.photo_ids) {
                     (Some(id), None) => inspect_edit(&lib, id, name, other),
                     (None, Some(ids)) => inspect_many(&lib, &ids, name, other),
                     _ => Err(Error("pass photo_id, or photo_ids for many".into())),
-                }
+                }?;
+                Ok(saved_hint(&lib, &ids, a.edit.as_deref(), parts))
             }
             "commit_drafts" => {
                 let a: CommitDrafts = parse(args)?;
@@ -436,6 +442,36 @@ impl Failed {
 }
 
 /// A Recipe's local adjustments as `id: name`, enough to address them by.
+/// Said when edit was left out and a Photo has Drafts: the fresh AI of the blind test,
+/// 2027-01-02, inspected the saved edit for its first Draft and took the silence for a pass.
+pub(super) fn saved_hint(
+    lib: &Library,
+    ids: &[PhotoId],
+    edit: Option<&str>,
+    mut parts: Vec<Part>,
+) -> Vec<Part> {
+    if edit.is_some() {
+        return parts;
+    }
+    let mut names: Vec<String> = ids
+        .iter()
+        .filter_map(|&id| lib.drafts(Some(id), None).ok())
+        .flatten()
+        .map(|d| d.name)
+        .collect();
+    names.sort();
+    names.dedup();
+    if let (false, Some(Part::Json(Value::Object(v)))) = (names.is_empty(), parts.first_mut()) {
+        v.insert(
+            "hint".into(),
+            json!(format!(
+                "This measured the saved edit. To check a Draft, pass edit, one of {names:?}"
+            )),
+        );
+    }
+    parts
+}
+
 fn locals(r: &Recipe) -> Value {
     r.local
         .iter()
@@ -840,6 +876,8 @@ const MANY: usize = 8;
 /// core (two at once was 13% faster for twice the memory, 2027-01-01).
 const MANY_TIME: std::time::Duration = std::time::Duration::from_secs(150);
 
+const DENOISE_PENDING: &str = "Denoise is still running, so the close ups show the noise it will take out. Don't raise Denoise for it: look again once it finishes.";
+
 fn inspect_many(lib: &Library, ids: &[PhotoId], name: &str, other: &str) -> Result<Vec<Part>> {
     let start = std::time::Instant::now();
     let (mut rows, mut failed, mut cells) = (Vec::new(), Failed::default(), Vec::new());
@@ -873,6 +911,7 @@ fn inspect_many(lib: &Library, ids: &[PhotoId], name: &str, other: &str) -> Resu
         }
         let mut row = json!({ "photo_id": id, "findings": findings });
         for key in [
+            "denoise_note",
             "simulated_blur",
             "local_with_no_area",
             "plan_check",
@@ -953,10 +992,21 @@ fn inspect(lib: &Library, id: PhotoId, name: &str, other: &str) -> Result<Inspec
         let before = edit_named(lib, &photo, other)?;
         Ok((photo, after, before))
     })?;
-    // The same framing, so the two line up pixel for pixel; and the same noise reduction and
+    // The same framing and lens geometry (Upright, distortion, lens corrections), so the two
+    // line up pixel for pixel; and the same noise reduction and
     // film grain, so a cleaner file isn't mistaken for smoothed skin, or grain for noise.
     before.crop = after.crop;
+    if let Some(lens) = after.global.other.get("lensCorrections") {
+        before
+            .global
+            .other
+            .insert("lensCorrections".into(), lens.clone());
+    } else {
+        before.global.other.remove("lensCorrections");
+    }
     for key in [
+        "upright",
+        "distortion",
         "denoise",
         "noise",
         "colorNoise",
@@ -1028,7 +1078,15 @@ fn inspect(lib: &Library, id: PhotoId, name: &str, other: &str) -> Result<Inspec
         }
         if rank < 2 {
             row["panel"] = json!(panels.len() + 1);
-            panels.push((native(&img_a, cx, cy), format!("face {}, 100%", f.index)));
+            let when = if denoise == "pending" {
+                ", before Denoise"
+            } else {
+                ""
+            };
+            panels.push((
+                native(&img_a, cx, cy),
+                format!("face {}, 100%{when}", f.index),
+            ));
         }
         face_rows.push(row);
     }
@@ -1116,6 +1174,10 @@ fn inspect(lib: &Library, id: PhotoId, name: &str, other: &str) -> Result<Inspec
         "light": crate::signals::light(&small_a).line(), "light_before": crate::signals::light(&small_b).line(),
         "denoise": denoise,
     });
+    if denoise == "pending" {
+        // The New Year's Eve check, 2027-01-01: noisy close ups read as a reason to raise it.
+        info["denoise_note"] = json!(DENOISE_PENDING);
+    }
     // What the light does now, and where it departs from the Draft's plan.
     let reading = crate::light_read::read(&small_a, &faces);
     if let Some(plan) = lib.draft(photo.id, name).ok().and_then(|d| d.plan) {

@@ -1,4 +1,4 @@
 # Written by scripts/ui-gate when the release UI checks passed. Releases check it (scripts/ui-gate --verify).
-prototype 9ffeb53266e97edeaf05d09adf8563aaa7edd649
-engine f81d3aab5ed8add93458a9bb0869e58d4478518c
-passed 2027-01-01 16:45 ET at be69376141c0b31a932b3f73e2e153730bd770b2
+prototype a578094eaea995fc41f5a0623768c66d60869b58
+engine 7dad812ef8f065984145e1bf39df766dc7186d7b
+passed 2027-01-01 20:44 ET at ead29e0b85ce80269fe99c87216dbd9bf5aca418

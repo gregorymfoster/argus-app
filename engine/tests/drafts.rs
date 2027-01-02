@@ -713,6 +713,75 @@ fn inspection_lines_up_under_a_crop() {
     );
 }
 
+/// The fresh AI of the blind test, 2027-01-02: straightening a teamLab photo with Upright, as
+/// read_light prescribed, drew halo and seam findings with nothing else changed, because the
+/// photo it was held against wasn't stood up the same way.
+#[test]
+fn inspection_lines_up_under_upright_and_lens_corrections() {
+    let (_tmp, tools, ids) = library(1);
+    draft(
+        &tools,
+        json!({ "photo_ids": ids, "name": "Straight",
+            "set": { "upright": -2.5, "crop.angle": -2.5, "distortion": 20 } }),
+    );
+    let (v, _) = picture(
+        &tools,
+        "inspect_edit",
+        json!({ "photo_id": ids[0], "edit": "Straight" }),
+    );
+    let found = v["findings"].as_array().unwrap();
+    assert!(found.is_empty(), "geometry alone is no finding: {v}");
+}
+
+/// The blind test's fresh AI, 2027-01-02: saving a Draft again with its falloffs tweaked left
+/// two copies of each, darkening the wall twice, and no reply said so.
+#[test]
+fn saving_a_draft_again_changes_its_layers_instead_of_stacking_copies() {
+    let (_tmp, tools, ids) = library(1);
+    let fall =
+        json!({ "kind": "linear", "from": { "x": 0.5, "y": 0.0 }, "to": { "x": 0.5, "y": 0.3 } });
+    for exposure in [-0.5, -0.3] {
+        draft(
+            &tools,
+            json!({ "photo_ids": ids, "name": "Wall",
+                "local": [{ "name": "Wall", "mask": fall, "adjust": { "exposure": exposure } }] }),
+        );
+    }
+    let listed = json1(
+        &tools,
+        "list_drafts",
+        json!({ "photo_ids": ids, "full": true }),
+    );
+    let local = listed["drafts"][0]["recipe"]["local"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(local.len(), 1, "{listed}");
+    assert_eq!(local[0]["adjust"]["exposure"], -0.3, "{listed}");
+}
+
+/// Left without edit, the checks measure the saved edit, and say so when a Draft is waiting.
+#[test]
+fn a_check_without_edit_says_it_measured_the_saved_edit() {
+    let (_tmp, tools, ids) = library(1);
+    let (v, _) = picture(&tools, "inspect_edit", json!({ "photo_id": ids[0] }));
+    assert!(v.get("hint").is_none(), "no Drafts, nothing to say: {v}");
+    draft(
+        &tools,
+        json!({ "photo_ids": ids, "name": "Warm", "set": { "temp": 10 } }),
+    );
+    let (v, _) = picture(&tools, "inspect_edit", json!({ "photo_id": ids[0] }));
+    assert!(v["hint"].as_str().unwrap().contains("Warm"), "{v}");
+    let (v, _) = picture(
+        &tools,
+        "inspect_edit",
+        json!({ "photo_id": ids[0], "edit": "Warm" }),
+    );
+    assert!(v.get("hint").is_none(), "{v}");
+    let v = json1(&tools, "read_light", json!({ "photo_ids": ids }));
+    assert!(v["hint"].as_str().unwrap().contains("Warm"), "{v}");
+}
+
 /// What a removal left behind is on the board, wherever the crop put it.
 #[test]
 fn inspection_shows_what_a_new_spot_left_behind() {

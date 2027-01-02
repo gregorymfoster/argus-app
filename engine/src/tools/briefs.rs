@@ -5,7 +5,8 @@
 use super::*;
 use crate::ai_apps::AiApp;
 use crate::library::{
-    time, Ask, AskId, Brief, BriefKind, LastAnswer, NewAsk, Offer, Rules, Shown, Step, StepKind,
+    time, Ask, AskId, Brief, BriefKind, Delivery, LastAnswer, NewAsk, Offer, Rules, Shown, Step,
+    StepKind,
 };
 use std::time::{Duration, Instant};
 
@@ -21,12 +22,13 @@ pub(super) fn specs() -> Vec<ToolSpec> {
     vec![
         ToolSpec {
             name: "start_brief",
-            description: "Tell Argus which Photos you're about to edit, once the person has agreed to them: photo_ids, or picks_of for a Shoot's Picks without the ones they edited (edited_by_person). They can then follow, pause or undo it in Argus. Skip it when start_here gave you a brief for them, or to tweak a Photo or two.",
+            description: "Tell Argus which Photos you're about to edit, once the person has agreed to them: photo_ids, or picks_of for a Shoot's Picks without the ones they edited (edited_by_person). They can follow, pause or undo it. Skip it when start_here has a brief, or for a tweak.",
             input_schema: json!({ "type": "object", "additionalProperties": false, "properties": {
                 "photo_ids": { "type": "array", "items": { "type": "integer" }, "minItems": 1 },
                 "picks_of": { "type": "integer", "description": "A Shoot's id" },
                 "note": { "type": "string", "description": "What they asked for, in their words" },
-                "choose_for_them": { "type": "boolean", "default": false, "description": "Only when they told you to choose the style yourself" } } }),
+                "choose_for_them": { "type": "boolean", "default": false, "description": "Only when they told you to choose the style yourself" },
+                "export": { "type": "boolean", "default": true, "description": "false if they said no files" } } }),
             read_only: false,
         },
         ToolSpec {
@@ -37,6 +39,17 @@ pub(super) fn specs() -> Vec<ToolSpec> {
                 "edits": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": MAX_OFFERS, "description": "Draft names, or saved. Each must be on every Photo" },
                 "suggested": { "type": "string", "description": "The one you would pick" },
                 "note": { "type": "string", "description": "One or two short sentences for the person: why you suggest it, or what you did" } } }),
+            read_only: false,
+        },
+        ToolSpec {
+            name: "answer_from_chat",
+            description: "Pass on the person's answer to an open ask_person when they gave it in this chat instead of in Argus, so the job runs with the Argus window closed. Only their own reply to what you showed them: quote it word for word in their_words; Argus shows it to them. choice: the edit they took (null: other styles). Then carry on as read_answer says.",
+            input_schema: json!({ "type": "object", "required": ["ask_id", "their_words"], "additionalProperties": false, "properties": {
+                "ask_id": { "type": "integer" },
+                "their_words": { "type": "string", "minLength": 1, "description": "Their reply, word for word" },
+                "choice": { "type": ["string", "null"] },
+                "note": { "type": "string" },
+                "fixes": { "type": "object", "description": "Photo id to the fix they asked for" } } }),
             read_only: false,
         },
         ToolSpec {
@@ -59,6 +72,12 @@ struct StartBrief {
     note: String,
     #[serde(default)]
     choose_for_them: bool,
+    #[serde(default = "yes")]
+    export: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Deserialize)]
@@ -90,6 +109,7 @@ impl Tools {
             "start_brief" => start_brief(&mut lib, parse(args)?, &self.client),
             "ask_person" => ask_person(&mut lib, parse(args)?, &self.client),
             "read_answer" => read_answer(&lib, parse(args)?),
+            "answer_from_chat" => answer_from_chat(&lib, parse(args)?),
             other => Err(unknown_tool(other)),
         }
     }
@@ -129,10 +149,18 @@ fn start_brief(lib: &mut Library, a: StartBrief, client: &str) -> Result<Vec<Par
         (true, note) => (BriefKind::Custom, note),
     };
     let brief = lib.start_brief(app_name(client), kind, &photos, note)?;
+    let delivery = a.export.then(|| default_delivery(lib)).transpose()?;
+    lib.set_brief_delivery(brief.id, delivery.as_ref())?;
     one(json!({
         "photo_ids": brief.photo_ids, "edited_by_person": by_person,
-        "ask_style": kind == BriefKind::Edit,
+        "ask_style": kind == BriefKind::Edit, "export": delivery,
     }))
+}
+
+/// Where the whole flow's files go when the person didn't say: after their last Export.
+pub(crate) fn default_delivery(lib: &Library) -> Result<Delivery> {
+    let last = lib.last_export()?;
+    Ok(Delivery::after(last.as_ref().map(|l| &l["settings"])))
 }
 
 /// The Photos whose saved edit is the person's own: finished work.
@@ -270,6 +298,40 @@ fn read_answer(lib: &Library, a: ReadAnswer) -> Result<Vec<Part>> {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FromChat {
+    ask_id: AskId,
+    their_words: String,
+    choice: Option<String>,
+    #[serde(default)]
+    note: String,
+    #[serde(default)]
+    fixes: std::collections::BTreeMap<PhotoId, String>,
+}
+
+/// The person answered in the chat: record it as their answer, with their words, so the Rules
+/// that wait on an answer (a chosen style, a yes to samples) see it without a tap in Argus.
+fn answer_from_chat(lib: &Library, a: FromChat) -> Result<Vec<Part>> {
+    let words = a.their_words.trim();
+    if words.is_empty() {
+        return Err(Error(
+            "Pass their reply word for word in their_words. Without one, wait for them to answer."
+                .into(),
+        ));
+    }
+    let answer = crate::library::Answer {
+        choice: a.choice,
+        note: a.note,
+        fixes: a.fixes,
+        in_chat: Some(words.to_string()),
+    };
+    let ask = lib.answer_ask(a.ask_id, &answer)?;
+    log_answer(lib, &ask)?;
+    lib.answer_was_read(ask.id)?;
+    one(answered(&ask))
+}
+
 fn answered(ask: &Ask) -> Value {
     match &ask.answer {
         Some(answer) => {
@@ -290,6 +352,7 @@ fn how(
     p: &Progress,
     open: Option<AskId>,
     last: Option<&LastAnswer>,
+    delivery: bool,
 ) -> String {
     if let Some(id) = open {
         return format!("You asked them about these edits in Argus and they haven't answered yet: call read_answer with ask_id {id} before you change anything.");
@@ -297,10 +360,15 @@ fn how(
     if let Some(a) = last.filter(|a| !a.read) {
         return format!("They answered in Argus while no chat was listening: call read_answer with ask_id {} first, and do what it says.", a.ask);
     }
+    let saved = p.total > 0 && p.saved == p.total;
     match kind {
-        _ if p.total > 0 && p.saved == p.total => {
-            "Every Photo is saved: go to step 6 of the guide."
+        _ if saved && delivery && p.exported.is_some_and(|n| n == p.total) => {
+            "Every Photo is saved and exported: tell them where the files are, by step 6 of the guide."
         }
+        _ if saved && delivery => {
+            "Every Photo is saved: export them now as `export` says, without asking, at step 6 of the guide."
+        }
+        _ if saved => "Every Photo is saved: go to step 6 of the guide.",
         BriefKind::Edit | BriefKind::CullAndEdit if chosen => {
             "The style is chosen: go on with the Photos left, at step 4 of the guide."
         }
@@ -311,7 +379,7 @@ fn how(
             "There are Drafts they haven't been shown: look at them in render_proofs, finish them, then ask_person, at step 3 of the guide."
         }
         BriefKind::Edit => "The Photos are agreed: start at step 3 of the guide.",
-        BriefKind::CullAndEdit => "Start at step 2 of the guide: cull these Photos, tell the person what you kept and wait for their OK, then edit the Picks.",
+        BriefKind::CullAndEdit => "Start at step 2 of the guide: cull these Photos, then go straight on to choosing a style with the Picks, at step 3.",
         BriefKind::Custom => "Do what the note says and nothing else, by steps 4 and 5 of the guide.",
     }
     .into()
@@ -327,10 +395,18 @@ pub(super) fn for_agent(lib: &Library) -> Result<Option<Value>> {
     let progress = progress_of(lib, &b)?;
     let open = lib.open_ask()?.map(|a| a.id);
     let last = lib.last_answer(b.id)?;
-    let how = how(b.kind, chosen.is_some(), &progress, open, last.as_ref());
+    let delivery = lib.brief_delivery(b.id)?;
+    let how = how(
+        b.kind,
+        chosen.is_some(),
+        &progress,
+        open,
+        last.as_ref(),
+        delivery.is_some(),
+    );
     Ok(Some(json!({
         "shoot_id": b.shoot_id, "photo_ids": b.photo_ids, "edited_by_person": by_person, "note": b.note,
-        "how": how, "paused": b.paused, "chosen": chosen, "waiting_ask": open,
+        "how": how, "export": delivery, "paused": b.paused, "chosen": chosen, "waiting_ask": open,
         "progress": progress,
     })))
 }
@@ -491,6 +567,10 @@ pub fn log_answer(lib: &Library, ask: &Ask) -> Result<()> {
         (Some(_), _) if !ask.is_choice() => "You approved the first ones".into(),
         (Some(name), _) => format!("You chose {name}"),
     };
+    let text = match &said.in_chat {
+        Some(words) => format!("{text} in {}: \u{201c}{}\u{201d}", ask.app, short(words)),
+        None => text,
+    };
     lib.log_step(
         brief,
         &Step {
@@ -649,4 +729,14 @@ fn steps(lib: &Library, name: &str, args: &Value, out: &Result<Vec<Part>>) -> Ve
 
 fn counted(n: usize) -> String {
     format!("{n} {}", if n == 1 { "Photo" } else { "Photos" })
+}
+
+/// Their words, cut to a line for the Status bar.
+fn short(words: &str) -> String {
+    const MAX: usize = 80;
+    let one: String = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    match one.char_indices().nth(MAX) {
+        Some((i, _)) => format!("{}…", &one[..i]),
+        None => one,
+    }
 }

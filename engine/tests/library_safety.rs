@@ -451,3 +451,46 @@ fn several_writers_at_once_wait_their_turn_instead_of_failing() {
         w.join().unwrap();
     }
 }
+
+/// Greg's restart into 0.1.50, 2027-01-01 6:26 PM ET: the app, its backup thread and the
+/// queue opened the Library at once, two backups in the same second shared one file name,
+/// one deleted the other's half-written copy, and the log read "Library backup failed:
+/// disk I/O error". Backups made at the same moment each finish, under names of their own.
+#[test]
+fn backups_made_at_the_same_moment_each_finish() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (root, _) = library(tmp.path());
+    for _ in 0..5 {
+        let made: Vec<PathBuf> = std::thread::scope(|s| {
+            let all: Vec<_> = (0..4)
+                .map(|_| s.spawn(|| Library::open(&root).unwrap().backup_now().unwrap()))
+                .collect();
+            all.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        let mut names: Vec<_> = made
+            .iter()
+            .map(|p| p.file_name().unwrap().to_owned())
+            .collect();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), 4, "{made:?}");
+        for p in &made {
+            let db = Connection::open(p).unwrap();
+            let ok: String = db
+                .query_row("PRAGMA quick_check", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(ok, "ok", "{}", p.display());
+        }
+    }
+    let leftovers = std::fs::read_dir(root.join("backups"))
+        .unwrap()
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".tmp")
+        })
+        .count();
+    assert_eq!(leftovers, 0);
+}

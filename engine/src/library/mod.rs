@@ -47,7 +47,8 @@ use std::path::{Path, PathBuf};
 
 pub use backup::Backup;
 pub use briefs::{
-    Answer, Ask, AskId, Brief, BriefId, BriefKind, LastAnswer, NewAsk, Offer, Shown, Step, StepKind,
+    Answer, Ask, AskId, Brief, BriefId, BriefKind, Delivery, LastAnswer, NewAsk, Offer, Shown,
+    Step, StepKind,
 };
 pub use drafts::{Draft, DraftStart, Plan};
 pub(crate) use facts::FactRow;

@@ -7,6 +7,7 @@ import { useEffect, useState } from 'react';
 import { call } from './backend';
 import { LIVE, refreshLivePhotos } from './live';
 import { onAnswer, refreshPolls, usePoll } from './poll';
+import type { FlowDelivery } from './export';
 import { DEMO_STYLES, demoAiWork, demoApps, demoChange, demoConnect, demoPhoto, demoRules } from './aiWorkDemo';
 
 export type AppId = 'claude' | 'chatgpt';
@@ -158,7 +159,7 @@ async function change(command: string, args: Record<string, unknown> = {}): Prom
   return out;
 }
 
-export const handToAi = (a: { app: AppId; photo_ids: number[]; kind: BriefKind; note: string }) => change('hand_to_ai', a);
+export const handToAi = (a: { app: AppId; photo_ids: number[]; kind: BriefKind; note: string; export?: FlowDelivery }) => change('hand_to_ai', a);
 export const answerAsk = (ask_id: number, a: Answer) => change('answer_ask', { ask_id, ...a });
 export const pauseAi = (paused: boolean) => change('pause_ai', { paused });
 export const endBrief = () => change('end_brief');

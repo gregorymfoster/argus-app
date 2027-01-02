@@ -65,6 +65,81 @@ pub struct LastAnswer {
     pub read: bool,
 }
 
+/// Where a Brief's finished Photos go: the flow ends in files, not in a question (Greg,
+/// 2027-01-01: pick the best, show a few styles, edit every one hard, "and then export them to
+/// high quality and iPhoto"). Kept beside the Brief in the Library's settings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Delivery {
+    /// `export_photos`' settings, without photo_ids. No size: the Rule and the 15 MB JPEG
+    /// default decide it.
+    pub export: Value,
+    /// Photo apps the files go to once all are out (`start_run`'s send).
+    #[serde(default)]
+    pub send: Vec<String>,
+}
+
+/// Export settings that only make a smaller or lesser file; the whole flow never carries them
+/// over from an earlier Export (a 2048 px share stays that one Export's).
+const SMALLER: [&str; 6] = [
+    "long_edge",
+    "short_edge",
+    "megapixels",
+    "quality",
+    "max_mb",
+    "allow_small",
+];
+/// Where the whole flow's files go when the person never exported anything.
+pub const EXPORTS_FOLDER: &str = "~/Pictures/Argus/Exports";
+
+impl Delivery {
+    /// The whole flow's files after `last` (`Library::last_export`'s settings): its folder,
+    /// naming and color, at full size and top quality, and into Apple Photos.
+    pub fn after(last: Option<&Value>) -> Self {
+        let mut export = last.and_then(Value::as_object).cloned().unwrap_or_default();
+        for key in SMALLER
+            .iter()
+            .chain(&["photo_ids", "run_id", "record", "learn"])
+        {
+            export.remove(*key);
+        }
+        if export.get("format") == Some(&json!("original")) {
+            export.remove("format");
+        }
+        if !export.get("folder").is_some_and(Value::is_string) {
+            export.insert("folder".into(), json!(EXPORTS_FOLDER));
+        }
+        Self {
+            export: Value::Object(export),
+            send: vec!["apple_photos".into()],
+        }
+    }
+
+    /// Checked before it is kept: a folder, no smaller size, known photo apps.
+    fn check(&self) -> Result<()> {
+        let map = self
+            .export
+            .as_object()
+            .ok_or_else(|| Error("Export settings must be an object.".into()))?;
+        if !map.get("folder").is_some_and(Value::is_string) {
+            return Err(Error("Say which folder the files go to.".into()));
+        }
+        if let Some(k) = SMALLER.iter().find(|k| map.contains_key(**k)) {
+            return Err(Error(format!(
+                "The whole flow exports at full size and top quality; leave {k} out."
+            )));
+        }
+        if let Some(bad) = self
+            .send
+            .iter()
+            .find(|to| !matches!(to.as_str(), "apple_photos" | "google_photos"))
+        {
+            return Err(Error(format!("Unknown photo app: {bad}")));
+        }
+        Ok(())
+    }
+}
+
 /// One edit on offer, on every Photo of the Ask.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Offer {
@@ -95,6 +170,10 @@ pub struct Answer {
     /// Photos that need a fix, and what to change on each.
     #[serde(default)]
     pub fixes: BTreeMap<PhotoId, String>,
+    /// Their own words, when they answered in the chat rather than in Argus: the AI app passed
+    /// the answer on (Greg, 2027-01-01: "make it so ai can drive the whole thing headless").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_chat: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -281,6 +360,28 @@ impl Library {
                 .map_err(db_err)?;
             Ok(())
         })
+    }
+
+    /// Where this Brief's finished Photos go, if anywhere ([`Delivery`]).
+    pub fn brief_delivery(&self, id: BriefId) -> Result<Option<Delivery>> {
+        Ok(self
+            .setting(&delivery_key(id))?
+            .and_then(|v| serde_json::from_value(v).ok()))
+    }
+
+    /// Set where this Brief's finished Photos go; None: nowhere, the person exports.
+    pub fn set_brief_delivery(&self, id: BriefId, d: Option<&Delivery>) -> Result<()> {
+        match d {
+            Some(d) => {
+                d.check()?;
+                self.set_setting(&delivery_key(id), &json!(d))
+            }
+            None => self
+                .db
+                .execute("DELETE FROM settings WHERE key = ?1", [delivery_key(id)])
+                .map(|_| ())
+                .map_err(db_err),
+        }
     }
 
     pub(crate) fn brief_begun(&self, id: BriefId) -> Result<()> {
@@ -574,4 +675,8 @@ impl Library {
             .map_err(db_err)?;
         Ok(())
     }
+}
+
+fn delivery_key(brief: BriefId) -> String {
+    format!("brief.{brief}.delivery")
 }

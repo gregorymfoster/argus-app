@@ -388,6 +388,19 @@ fn an_ai_apps_look_gets_its_denoise_made() {
         v["cells"][0][9].as_str().unwrap().to_owned()
     };
     assert_eq!(look(), "pending");
+    // Its close ups are drawn before Denoise, and the checks say so, one Photo or many.
+    let one = json1(
+        &tools,
+        "inspect_edit",
+        json!({ "photo_id": 1, "edit": "Natural" }),
+    );
+    assert!(one["denoise_note"].is_string(), "{one}");
+    let many = json1(
+        &tools,
+        "inspect_edit",
+        json!({ "photo_ids": [1], "edit": "Natural" }),
+    );
+    assert!(many["photos"][0]["denoise_note"].is_string(), "{many}");
     // Everything an idle Mac would do is held, as while the app renders one proof after another.
     let held = [&jobs::MODEL_KINDS[..], &jobs::SIDE_KINDS[..]].concat();
     while jobs::run_next_holding(&tools, Compute::Gentle, i64::MIN, &held)

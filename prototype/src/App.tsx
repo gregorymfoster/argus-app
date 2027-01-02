@@ -23,6 +23,7 @@ import { recipeOf, useLibrary } from './store/library';
 import { runAuto } from './data/auto';
 import { usePref, type Screen } from './store/variants';
 import { go, routeNow, useRoute } from './router';
+import { openHandToAi } from './ui/HandToAi';
 import { useDeliveries } from './data/exportRun';
 import { reviewCommands } from './data/review';
 import { refreshEditStamps } from './data/editedThumbs';
@@ -125,9 +126,12 @@ export function App() {
       }
       // The finish line: without it a split card landed in its first, smallest Shoot and nothing
       // said the other 80 Photos had come in too (Greg, 2026-11-27).
+      // The whole flow is the default next step (Greg, 2027-01-01): one click hands it over.
       if (end.all) toast(importDoneText(end.all), {
         id: 'import-done', duration: 12000, closeButton: true,
         icon: end.all.imported > 0 ? <SavedTray /> : undefined,
+        description: end.all.imported > 0 ? 'Next: your AI picks the best, shows you three styles, edits every one and exports them.' : undefined,
+        action: end.all.imported > 0 ? { label: 'Hand to AI', onClick: () => { go({ name: 'cull' }); openHandToAi(); } } : undefined,
       });
     });
     return () => {

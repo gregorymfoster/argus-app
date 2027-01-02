@@ -55,23 +55,39 @@ pub fn snapshot(db: &Connection, root: &Path, tag: &str) -> Result<PathBuf> {
             format!("_{tag}")
         },
     );
-    let mut path = dir.join(format!("{stamp}{tag}.db"));
-    let mut n = 2;
-    while path.exists() {
-        path = dir.join(format!("{stamp}-{n}{tag}.db"));
-        n += 1;
-    }
-    let tmp = dir.join(format!(
-        ".{}.tmp",
-        path.file_name().unwrap().to_string_lossy()
-    ));
-    let _ = std::fs::remove_file(&tmp);
+    // A copy of its own first: the app, its backup thread and the queue can open the
+    // Library in the same second (2027-01-01), and a shared temporary name let one delete
+    // the other's copy half written ("disk I/O error").
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let own = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = dir.join(format!(".{stamp}{tag}.{}-{own}.tmp", std::process::id()));
     db.execute("VACUUM INTO ?1", [tmp.to_string_lossy()])
         .map_err(db_err)?;
     std::fs::File::open(&tmp)
         .and_then(|f| f.sync_all())
         .map_err(|e| io(&tmp, e))?;
-    std::fs::rename(&tmp, &path).map_err(|e| io(&path, e))?;
+    // Then a name no other backup has: a hard link fails rather than replace one.
+    let mut n = 1;
+    let path = loop {
+        let path = match n {
+            1 => dir.join(format!("{stamp}{tag}.db")),
+            n => dir.join(format!("{stamp}-{n}{tag}.db")),
+        };
+        match std::fs::hard_link(&tmp, &path) {
+            Ok(()) => break path,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
+            // A drive without hard links (exFAT): a plain rename, to a name free just now.
+            Err(_) if !path.exists() => match std::fs::rename(&tmp, &path) {
+                Ok(()) => return Ok(path),
+                Err(e) => return Err(io(&path, e)),
+            },
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(io(&path, e));
+            }
+        }
+    };
+    std::fs::remove_file(&tmp).map_err(|e| io(&tmp, e))?;
     Ok(path)
 }
 
